@@ -6,7 +6,6 @@
 /// 声明来源不区分 Agent（自然语言翻译）与人类（Studio 沉淀）。
 
 ///|
-///|
 /// 公共注册管线：解析（含内置实例化冒烟）→ 注册（compile 与 import 同一验收）
 fn compile_and_register(
   p : @core.Project,

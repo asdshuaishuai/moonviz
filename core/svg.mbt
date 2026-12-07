@@ -236,7 +236,6 @@ fn font_weight_value(w : String) -> String {
 }
 
 ///|
-///|
 /// 1.0 R1 自适应字号：font_fit="auto" 双向（溢出等比缩 / 单行留白放大，2 倍
 /// preferred 封顶）或 "shrink" 只缩不涨。单次比例计算无循环，下限 8px，永不崩溃。
 fn fit_font_size(

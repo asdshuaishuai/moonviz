@@ -201,9 +201,8 @@ fn DataParser::parse_string(self : DataParser) -> String? {
 
 ///|
 fn DataParser::read_hex4(self : DataParser) -> Char? {
-  if self.pos + 4 >= self.text.length() + 1 && self.pos + 4 > self.text.length() - 1 {
-    // 位置检查：需要 pos+1..pos+4 四个 hex 字符
-  }
+  // 位置检查：需要 pos+1..pos+4 四个 hex 字符；越界交由循环内
+  // get_char 返回 None 统一处理
   if self.pos + 4 >= self.text.length() + 1 {
     return None
   }
@@ -318,27 +317,12 @@ pub fn data_lookup(root : DataValue, path : String) -> DataValue? {
   for seg in parts.iter() {
     match cur {
       Some(DObj(m)) => cur = m.get(seg.to_string())
-      Some(DArr(a)) => {
-        // 数组段：非负十进制
-        let mut idx = 0
-        let mut ok = seg.length() > 0
-        let mut i = 0
-        let segv = seg.to_string()
-        while i < segv.length() {
-          let c = segv.get_char(i)
-          match c {
-            Some(ch) if ch >= '0' && ch <= '9' => {
-              idx = idx * 10 + (ch.to_int() - 48)
-              i = i + 1
-            }
-            _ => {
-              ok = false
-              i = segv.length()
-            }
-          }
+      Some(DArr(a)) =>
+        // 数组段：非负十进制（与写穿侧 data_arr_index 同一解析）
+        cur = match data_arr_index(seg.to_string()) {
+          Some(ix) if ix < a.length() => Some(a[ix])
+          _ => None
         }
-        cur = if ok && idx < a.length() { Some(a[idx]) } else { None }
-      }
       _ => cur = None
     }
     if cur is None {
@@ -346,6 +330,17 @@ pub fn data_lookup(root : DataValue, path : String) -> DataValue? {
     }
   }
   cur
+}
+
+///|
+/// 数字 → 字符串（display 与 JSON 输出同一约定）：整数值不带小数点
+/// （|n| < 1e15 内 to_int 无损），小数走 Double::to_string 去尾零语义。
+fn data_num_to_string(n : Double) -> String {
+  if n == n.floor() && n.abs() < 1000000000000000.0 {
+    n.to_int().to_string()
+  } else {
+    n.to_string()
+  }
 }
 
 ///|
@@ -358,14 +353,7 @@ pub fn data_to_display(v : DataValue) -> String {
       DNull => sb.write_string("—")
       DBool(true) => sb.write_string("true")
       DBool(false) => sb.write_string("false")
-      DNum(n) => {
-        // 整数不带小数点，小数原样（MoonBit Double::to_string 去尾零语义足够）
-        if n == n.floor() && n.abs() < 1000000000000000.0 {
-          sb.write_string(n.to_int().to_string())
-        } else {
-          sb.write_string(n.to_string())
-        }
-      }
+      DNum(n) => sb.write_string(data_num_to_string(n))
       DStr(s) => sb.write_string(s)
       DArr(a) => {
         for i, item in a {
@@ -528,12 +516,7 @@ pub fn data_to_json(v : DataValue) -> String {
     DNull => "null"
     DBool(true) => "true"
     DBool(false) => "false"
-    DNum(n) =>
-      if n == n.floor() && n.abs() < 1000000000000000.0 {
-        n.to_int().to_string()
-      } else {
-        n.to_string()
-      }
+    DNum(n) => data_num_to_string(n)
     DStr(s) => "\"\{json_escape(s)}\""
     DArr(a) => {
       let parts : Array[String] = []

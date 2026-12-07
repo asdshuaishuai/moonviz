@@ -464,7 +464,6 @@ pub fn DesignOp::from_text(spec : String) -> DesignOp? {
 }
 
 ///|
-///|
 /// 合并请求规格（CLI `collab-merge` / MCP `collab_merge` 共用）：
 ///   `<base_rev> <agentA>=<op>[+<op>...] <agentB>=<op>[+<op>...] ...`
 /// 例：`1 a=fill:btn:#000:#111 b=pos:btn:1:2:3:4+gap:btn:8:16`

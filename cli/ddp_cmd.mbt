@@ -72,7 +72,6 @@ fn capture(cmd : String) -> String {
 }
 
 ///|
-///|
 /// UTF-8 Bytes（无 NUL）——文件内容写入用；与 c_bytes（C char* 约定，带 NUL）区分
 fn utf8_bytes(s : String) -> Bytes {
   @utf8.encode(s)
@@ -109,16 +108,10 @@ pub fn cli_ddp_decode(p : @core.Project, parts : Array[String]) -> String {
   if mv_last_rc() != 0 {
     return cli_err("ddp_codec_failed: " + reply)
   }
-  let marker = "\"mbt_b64\":\""
-  match reply.find(marker) {
+  match b64_field_opt(reply, "mbt_b64") {
     None => cli_err("ddp_codec_reply_invalid: " + reply)
-    Some(i) => {
-      let s = i + marker.length()
-      let mut j = s
-      while j < reply.length() && reply.get_char(j) != Some('"') {
-        j = j + 1
-      }
-      let mbt = b64_decode_str(reply.substring(start=s, end=j).to_string())
+    Some(v) => {
+      let mbt = b64_decode_str(v)
       match @decl.load_mbt_project(mbt) {
         Err(e) => cli_err(e)
         Ok(model) => {
@@ -147,7 +140,7 @@ pub fn cli_ddp_save(p : @core.Project, parts : Array[String]) -> String {
     Err(e) => return cli_err(e)
   }
   let canonical = model.to_mbt()
-  let mbt_b64 = @base64.encode(@utf8.encode(canonical)).to_string().to_string()
+  let mbt_b64 = @base64.encode(@utf8.encode(canonical))
   let req = "{\"operation\":\"encrypt\",\"password\":\"" +
     @core.json_escape(password) + "\",\"mbt_b64\":\"" + mbt_b64 + "\"}"
   let req_path = "/tmp/moonviz-ddp-req.json"
@@ -169,17 +162,27 @@ pub fn cli_ddp_save(p : @core.Project, parts : Array[String]) -> String {
 }
 
 ///|
-fn b64_field(reply : String, field : String) -> String {
-  let marker = "\"" + field + "\":\""
+/// 回执 JSON 里字符串字段值（取到下一个 '"'，不处理转义——ddp_codec
+/// 回执字段是 base64，不含引号）。None = 字段缺失；Some(v) = 字段值（可为空串）。
+fn b64_field_opt(reply : String, field : String) -> String? {
+  let marker = "\"" + field + ":\""
   match reply.find(marker) {
-    None => ""
+    None => None
     Some(i) => {
       let s = i + marker.length()
       let mut j = s
       while j < reply.length() && reply.get_char(j) != Some('"') {
         j = j + 1
       }
-      reply.substring(start=s, end=j).to_string()
+      Some(reply.substring(start=s, end=j).to_string())
     }
+  }
+}
+
+///|
+fn b64_field(reply : String, field : String) -> String {
+  match b64_field_opt(reply, field) {
+    Some(v) => v
+    None => ""
   }
 }

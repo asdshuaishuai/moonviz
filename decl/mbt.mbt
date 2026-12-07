@@ -407,7 +407,6 @@ fn mbt_root_size(root : @core.Node) -> (Double, Double) {
 }
 
 ///|
-///|
 /// frontmatter `tokens:` 段解析：`  <role>: "<value>"` 两空格缩进键值对。
 fn mbt_parse_token_overrides(
   front : String,

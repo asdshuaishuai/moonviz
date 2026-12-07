@@ -1273,7 +1273,6 @@ fn index_of_str(s : String, sub : String) -> Int {
 }
 
 ///|
-///|
 /// place 的 w/h 位置 token 是否数字（首字符 0-9；"-" 单独出现表示默认）
 fn place_token_is_number(t : String) -> Bool {
   t.length() > 0 && {

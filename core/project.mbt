@@ -619,7 +619,6 @@ pub fn Project::add_flow(
 }
 
 ///|
-///|
 /// 删除单条导航边（issue #12）：画错一条边不再需要整板删除重建。
 /// trigger 写法与 add_flow 的调用约定对齐（"tap:<node>"）。
 pub fn Project::remove_flow(
