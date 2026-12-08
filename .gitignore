@@ -12,5 +12,7 @@ LLM/
 .workbuddy/
 scripts-gen-bgm.py
 release-media/
+# 无头截图回归产物（本地报告/基线；基线需要入库时用 git add -f）
+artifacts/
 # moonc 0.10.20 生成的包接口快照（构建产物）
 pkg.generated.mbti

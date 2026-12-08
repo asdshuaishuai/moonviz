@@ -369,6 +369,8 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
     "list-ops" => @core.list_ops_json()
     // 交互词表 manifest（CI 产出 moonviz-interactions.json 的单一来源）
     "interaction-manifest" => @core.interaction_manifest_json()
+    // 平台档案（docs/platform-profiles.json 的代码镜像；CI 一致性校验）
+    "platform-standards" => @core.platform_profiles_json()
     "list-tokens" => p.tokens.to_json()
     "list-themes" => {
       let themes = @core.builtin_themes()
@@ -710,12 +712,16 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
       // generate 同款拼接（未加引号的「web 落地页」不能静默截成一词）
       if parts.length() < 3 {
         cli_err(
-          "usage: generate-doc <意图一句话> doc=<base64(设计文档)> [as <name>]",
+          "usage: generate-doc <意图一句话> doc=<base64(设计文档)> [as <name>] [platform_class=<all|web|mobile|wear|pc[,..]>] [include_fold_pad=<none|fold|pad|both>] [harmony_2in1=<true|false>] [standard=<unified|independent>]",
         )
       } else {
         let mut intent = parts[1]
         let mut doc_md = ""
         let mut artboard_name = ""
+        let mut platform_class = ""
+        let mut include_fold_pad = ""
+        let mut harmony_2in1 = ""
+        let mut standard = ""
         let mut i = 2
         while i < parts.length() {
           if parts[i] == "as" && i + 2 == parts.length() {
@@ -727,6 +733,18 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
               Err(e) => return cli_err(e)
             }
             i = i + 1
+          } else if parts[i].has_prefix("platform_class=") {
+            platform_class = parts[i][15:].to_owned()
+            i = i + 1
+          } else if parts[i].has_prefix("include_fold_pad=") {
+            include_fold_pad = parts[i][17:].to_owned()
+            i = i + 1
+          } else if parts[i].has_prefix("harmony_2in1=") {
+            harmony_2in1 = parts[i][13:].to_owned()
+            i = i + 1
+          } else if parts[i].has_prefix("standard=") {
+            standard = parts[i][9:].to_owned()
+            i = i + 1
           } else {
             intent = intent + " " + parts[i]
             i = i + 1
@@ -737,32 +755,47 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
             intent_text=intent,
             doc=doc_md,
             name=artboard_name,
+            platform_class~,
+            include_fold_pad~,
+            harmony_2in1~,
+            standard~,
           ) {
           Ok(json) => json
           Err(e) =>
-            // 缺口信封与 MCP 同形：结构化 {ok:false,error,gaps,spec_draft}
-            //（此前是 {"error":"design_doc_spec_gaps:<分号串>"}，gaps 非
-            // 数组、无草案，宿主无法机读）
-            if e.has_prefix("design_doc_spec_gaps:") {
-              let ex = @core.design_doc_extract(doc_md)
-              let parts_g : Array[String] = []
-              for g in ex.gaps.iter() {
-                parts_g.push("\"" + @core.json_escape(g) + "\"")
-              }
-              "{\"ok\":false,\"error\":\"design_doc_spec_gaps\",\"gaps\":[" +
-              parts_g.join(",") +
-              "],\"spec_draft\":" +
-              ex.spec_json +
-              "}"
-            } else {
-              cli_err(e)
+            // 平台询问信封：直接输出 ask JSON（宿主机读 options/recommended）
+            match @core.platform_ask_payload(e) {
+              Some(payload) => payload
+              None =>
+                if e.has_prefix("layout_audit_failed:") {
+                  e[20:].to_owned()
+                } else if e.has_prefix("design_doc_spec_gaps:") {
+                  // 缺口信封与 MCP 同形：结构化 {ok:false,error,gaps,spec_draft}
+                  //（此前是 {"error":"design_doc_spec_gaps:<分号串>"}，gaps 非
+                  // 数组、无草案，宿主无法机读）
+                  let ex = @core.design_doc_extract(doc_md)
+                  let parts_g : Array[String] = []
+                  for g in ex.gaps.iter() {
+                    parts_g.push("\"" + @core.json_escape(g) + "\"")
+                  }
+                  "{\"ok\":false,\"error\":\"design_doc_spec_gaps\",\"gaps\":[" +
+                  parts_g.join(",") +
+                  "],\"spec_draft\":" +
+                  ex.spec_json +
+                  "}"
+                } else {
+                  cli_err(e)
+                }
             }
         }
       }
+    "layout-audit" => {
+      let ab = if parts.length() >= 2 { parts[1] } else { "" }
+      p.layout_audit_json(artboard=ab)
+    }
     "comply" =>
       if parts.length() < 2 {
         cli_err(
-          "usage: comply <artboard>  （设计规范遵从校验：颜色/字号/圆角/动效）",
+          "usage: comply <artboard>  （遵从校验：颜色/字号/圆角/动效/平台/递归布局）",
         )
       } else {
         p.design_spec_compliance(artboard=parts[1])
@@ -1403,6 +1436,7 @@ fn cli_help() -> String {
   "  list-tools           List all agent tools\n" +
   "  list-tokens          List design tokens\n" +
   "  list-themes          List available themes\n" +
+  "  platform-standards  Dump platform profiles JSON (mirrors docs/platform-profiles.json)\n" +
   "  render-mbt-b64 <b64> Render one complete .mbt.md source\n" +
   "  validate-mbt-b64 <b64> Validate one complete .mbt.md source\n" +
   "  canonical-mbt-b64 <b64> Normalize one complete .mbt.md source\n" +
@@ -1428,9 +1462,10 @@ fn cli_help() -> String {
   "\n" +
   "Generative (execution ladder, always start from the top):\n" +
   "  generate <意图一句话> [spec=<b64>] [as <name>]  One-sentence intent → full artboard + report (autofix/missing/score); \"a+b\" composite → multi-artboard + auto nav flows (max 4)\n" +
-  "  generate-doc <意图一句话> doc=<b64(设计文档)> [as <name>]  Enforced spec workflow: extract spec from a design document, missing key items refuse with design_doc_spec_gaps\n" +
+  "  generate-doc <意图一句话> doc=<b64(设计文档)> [as <name>]  Enforced spec workflow: platform_class/include_fold_pad/harmony_2in1/standard are mandatory (ask envelopes); missing spec items refuse with design_doc_spec_gaps\n" +
   "  spec-extract doc=<b64(设计文档)>  Extract design spec JSON from a design document (palette/typography/radius/motion/touch), gaps reported\n" +
-  "  comply <ab>          Design-spec compliance check (color/type/radius/motion) — the UI must fully obey the spec\n" +
+  "  comply <ab>          Compliance check (color/type/radius/motion/platform/recursive layout) — the UI must obey the spec and be layout-sane\n" +
+  "  layout-audit [ab]    Recursive layout audit JSON (text overflow/image-text collision/overlap/spacing); empty board = all\n" +
   "  ops-batch-b64 <b64>  Apply newline-separated ops in ONE call (base64; aborts at first error with index)\n" +
   "  export-design-system <ab>  Export extracted design system (tokens JSON + CSS custom properties)\n" +
   "  autofill <ab>        Materialize the infer_missing report as real nodes, then auto_fix settles layout\n" +

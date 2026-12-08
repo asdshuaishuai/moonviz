@@ -1306,7 +1306,9 @@ fn Project::template_list_detail(self : Project, name : String) -> String {
       "chat_nm\{ci}",
       x=76.0,
       y=y + 12.0,
-      w=280.0,
+      // 220：姓名右缘 296 < 时间戳左缘 310（旧 280 与时间戳重叠 46px，
+      // 递归布局审计 sibling_overlap hard）
+      w=220.0,
       h=20.0,
     )
     self.set_text(ab, "chat_nm\{ci}", who)

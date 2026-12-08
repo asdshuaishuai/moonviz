@@ -146,7 +146,7 @@ footer{border-top:1px solid var(--line);padding:34px 0;color:var(--ink3);font-si
   <h2 class="sec">0.2.0 新能力：设计规范第一权威 + 强制规范流程</h2>
   <p class="lead">设计规范从「建议」升级为「流程」——引擎从设计文档确定性提取 spec，缺关键项拒绝生成；UI 的设计与交互完全遵守设计规范；Apple HIG / 鸿蒙官方美学为 WCAG 校准一等预设；完整的动画系统与手势交互。</p>
   <div class="grid c3">
-    <div class="card"><h3>🔗 强制规范流程</h3><p><code>generate-doc</code> 从设计文档确定性提取 spec（配色/字号/圆角/间距/动效/触控六章节），缺关键项回 <code>design_doc_spec_gaps</code> 拒绝生成；<code>comply</code> 四项机械校验（color/type/radius/motion）——交互节拍必须等于 spec.motion 令牌。</p></div>
+    <div class="card"><h3>🔗 强制规范流程</h3><p><code>generate-doc</code> 从设计文档确定性提取 spec（配色/字号/圆角/间距/动效/触控六章节），缺关键项回 <code>design_doc_spec_gaps</code> 拒绝生成；<code>comply</code> 六项机械校验（color/type/radius/motion/platform/layout）——交互节拍必须等于 spec.motion 令牌，递归布局审计（文本溢出/图文碰撞/部分重叠）不得有 hard 问题。</p></div>
     <div class="card"><h3>🎨 视觉语言 13 预设</h3><p>apple / apple_dark / harmony / harmony_dark 为官方色板的 WCAG 校准翻译（逐档对比度断言入测）；vivid / editorial / playful 风格画像同权；inverse chrome 从 spec 色相派生，导出 chrome 全由主题令牌派生。</p></div>
     <div class="card"><h3>✨ 动画系统</h3><p>动效单一来源：<code>motion</code> 令牌进 spec/theme，导出不再手写时长/贝塞尔；<code>Spring(k)</code> 过冲随刚度调制；分板过渡 7 型由 <code>FlowEdge.transition</code> 声明；入场级联并发上限 ≤9/板——帧预算有界。</p></div>
     <div class="card"><h3>👆 手势交互</h3><p>long_press（带时长）/ swipe / focus / blur / scroll_end / keyboard_enter 与 tap 同链派发标记与 flow；Action 词表闭环（SubmitForm 可往返、可导出执行）；wasm 经 <code>session_event</code> 送事件。</p></div>

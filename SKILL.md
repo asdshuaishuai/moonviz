@@ -139,7 +139,8 @@ spec workflow**: the design spec is extracted from a DESIGN DOCUMENT
 key items → `design_doc_spec_gaps` (nothing generated, engine does not
 guess); success carries `spec_source:"design_doc"` + `spec_extracted:N`.
 `spec-extract doc=<base64>` previews extraction; `comply <ab>` verifies
-UI+interaction obedience (color/type/radius/motion) ·
+UI+interaction+platform+layout obedience
+(color/type/radius/motion/platform/layout) ·
 `theme <name>` (`light dark high_contrast sepia nord sunset apple apple_dark harmony harmony_dark vivid editorial playful`;
 aliases `ios`/`苹果` → apple, `鸿蒙`/`harmonyos` → harmony, plus a dark word → dark preset) ·
 `token <name> <value>` (COLOR tokens ONLY — `primary`, `on_primary`,

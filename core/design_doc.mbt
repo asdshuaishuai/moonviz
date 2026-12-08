@@ -218,6 +218,9 @@ fn dd_sorted_unique(vals : Array[Double]) -> Array[Double] {
 ///|
 /// 从设计文档提取设计规范。缺失关键项只进 gaps，不用引擎默认值顶替。
 pub fn design_doc_extract(doc : String) -> DesignDocExtract {
+  // 逐平台节是交互/视觉档案，不是全局 spec：剥离后提取，避免平台字号阶/
+  // 触控值混入 palette/typography（§6.5 #6）。
+  let doc = design_doc_strip_platform_sections(doc)
   let palette : Map[String, String] = Map([])
   let extracted : Array[String] = []
   let gaps : Array[String] = []
@@ -661,32 +664,83 @@ pub fn Project::generate_from_doc(
   intent_text~ : String,
   doc~ : String,
   name~ : String = "",
+  platform_class~ : String = "",
+  include_fold_pad~ : String = "",
+  harmony_2in1~ : String = "",
+  standard~ : String = "",
 ) -> Result[String, String] {
+  // ① 设备类询问（强制）：未声明 → platform_class_ask 信封
+  // ② 折叠/pad 询问（含移动时）
+  // ③ 鸿蒙 2in1 询问（全平台或移动+PC 时）
+  // ④ 设计标准询问（含移动时）
+  // 顺序固定，缺一步即返回对应 ask JSON（推荐只是建议）
+  let plan = match
+    platform_plan_or_ask(
+      intent_text,
+      platform_class,
+      include_fold_pad,
+      harmony_2in1,
+      standard,
+    ) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  // ⑤ 文档逐平台独立设计说明节（缺节拒绝生成，docs §5）
+  let pgaps = design_doc_platform_gaps(doc, plan)
+  if pgaps.length() > 0 {
+    return Err("design_doc_platform_gaps:" + pgaps.join("；"))
+  }
   let ex = design_doc_extract(doc)
   if ex.gaps.length() > 0 {
     return Err("design_doc_spec_gaps:" + ex.gaps.join("；"))
   }
+  // 会话态记住平台规范：comply 的平台维度据此判定
+  self.platform_spec = platform_store(plan)
   match self.generate(spec=ex.spec_json, intent_text~, name~) {
     Err(e) => Err(e)
-    Ok(json) =>
-      // 单通道信封恒以 {"ok":true 开头——注入来源字段（同 skipped 前缀手术）
+    Ok(json) => {
+      // 强制验收：递归布局审计 hard 问题 → 拒绝交付（生成物随信封带回）
+      let hard = self.layout_audit_hard_summary()
+      if hard.length() > 0 {
+        let parts_h : Array[String] = []
+        for h in hard.iter() {
+          parts_h.push("\"" + json_escape(h) + "\"")
+        }
+        return Err(
+          "layout_audit_failed:{\"ok\":false,\"error\":\"layout_audit_failed\",\"hard\":[" +
+          parts_h.join(",") +
+          "],\"layout_audit\":" +
+          self.layout_audit_json() +
+          ",\"generated\":" +
+          json +
+          "}",
+        )
+      }
+      // 单通道信封恒以 {"ok":true 开头——注入来源/平台字段（同 skipped 前缀手术）
       Ok(
         "{\"spec_source\":\"design_doc\",\"spec_extracted\":\{ex.extracted.length()}," +
+        platform_envelope_summary(plan) +
+        ",\"platform_sections\":\"" +
+        json_escape(platform_sections_md(plan)) +
+        "\"," +
         json[1:].to_owned(),
       )
+    }
   }
 }
 
 ///|
 /// 规范遵从校验（UI 与交互一起判）：生成物必须完全遵守设计规范文档。
 ///
-/// 四项机械可判：
+/// 六项机械可判：
 /// 1. 颜色：一切用色可追溯到 spec 调色板/语义角色（复用
 ///    `design_spec_color_violations`）；
 /// 2. 字号：节点字号必须落在 spec 的 typography 阶上（±0.5）；
 /// 3. 圆角：节点圆角必须落在 spec 的 radius 三档 + 0/999（±0.5）；
 /// 4. 交互：spec 给了 motion 时，引擎的动效令牌必须与 spec 一致——
-///    交互的节拍/缓动来自设计规范，而不是引擎默认（导出/宿主同源）。
+///    交互的节拍/缓动来自设计规范，而不是引擎默认（导出/宿主同源）；
+/// 5. 平台：触控闸/字号下限/安全区/导航一致性（platform_spec 在场时）；
+/// 6. 布局：递归审计 hard 问题（文本溢出/图文碰撞/部分重叠/越界）。
 pub fn Project::design_spec_compliance(
   self : Project,
   artboard~ : String,
@@ -778,12 +832,37 @@ pub fn Project::design_spec_compliance(
       None => ()
     }
   }
+  // 5) 平台维度（仅 generate_from_doc 记录 platform_spec 时判）
+  match platform_from_store(self.platform_spec) {
+    Some(plan) =>
+      for v in platform_compliance_violations(ab, plan).iter() {
+        violations.push("platform: " + v)
+      }
+    None => ()
+  }
+  // 6) 递归布局验收：只把 hard 问题并入门禁式遵从报告；
+  //    soft 问题留给 layout_audit_json 的完整清单。
+  for issue in layout_audit_document(artboard, ab.doc).iter() {
+    if issue.severity == "hard" {
+      violations.push(
+        "layout: " +
+        issue.code +
+        ": " +
+        issue.node_id +
+        " " +
+        issue.detail,
+      )
+      if violations.length() >= 12 {
+        break
+      }
+    }
+  }
   let ok = violations.length() == 0
   let parts : Array[String] = []
   for v in violations.iter() {
     parts.push("\"" + json_escape(v) + "\"")
   }
-  "{\"ok\":\{ok},\"checked\":[\"color\",\"type\",\"radius\",\"motion\"],\"violations\":[" +
+  "{\"ok\":\{ok},\"checked\":[\"color\",\"type\",\"radius\",\"motion\",\"platform\",\"layout\"],\"violations\":[" +
   parts.join(",") +
   "]}"
 }

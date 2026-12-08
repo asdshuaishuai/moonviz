@@ -909,14 +909,14 @@ Q1 设备类（多选）：[全平台 | Web | 移动 | 穿戴 | PC]
 |---|---|---|---:|---:|---:|
 | `ios` | iPhone | 移动 | apple | 44 / 28 pt | 17pt |
 | `android` | Android 手机 | 移动 | material | 48 / 48 dp | 14px |
-| `harmony_phone` | HarmonyOS 手机 | 移动 | harmony | 40（推荐 48）vp | 16fp |
+| `harmony_phone` | HarmonyOS 手机 | 移动 | harmony | 48 / 40 vp | 16fp |
 | `mac` | macOS | PC | apple | 28 / 20 pt | 13pt |
 | `win` | Windows 11 | PC | fluent | 40（7.5mm）/ 32 px | 14px |
-| `harmony_pc` | HarmonyOS PC（2in1） | PC | harmony | 40（推荐 48）vp | 16fp |
+| `harmony_pc` | HarmonyOS PC（2in1） | PC | harmony | 48 / 40 vp | 16fp |
 | `web` | Web 浏览器 | Web | apple | 44 / 44 px | 16px |
 | `watch_apple` | Apple Watch | 穿戴 | apple | 44 / 28 pt | 16pt |
 | `watch_android` | Wear OS | 穿戴 | material | 48 / 48 dp | 16sp |
-| `harmony_watch` | HarmonyOS Watch | 穿戴 | harmony | 40（推荐 48）vp | 15fp |
+| `harmony_watch` | HarmonyOS Watch | 穿戴 | harmony | 48 / 40 vp | 15fp |
 | `foldable` | 折叠屏 | 移动（声明后） | 随宿主 | 44 / 28–48 | 16–17pt |
 | `tablet` | 平板/宽屏 Pad | 移动（声明后） | apple | 44 / 28 pt | 17pt |
 
@@ -1059,12 +1059,24 @@ generate-doc <意图> doc=<b64> [as <name>]
 | `standard_ask` | 移动已声明、未传 `standard` | options=[unified,independent]/recommended |
 | `design_doc_platform_gaps` | 文档缺逐平台节 | gaps 数组 |
 
-### 6.3 平台遵从维度（design_compliance 第 5 项）
+### 6.3 平台与布局遵从维度（design_compliance 第 5/6 项）
+
+已于 0.3 引擎层落地（`core/platform.mbt` + `core/layout_audit.mbt`）：
 
 - 触控闸：可交互组件 Fixed 尺寸 < 平台 `touch_min` → 违规；
-- 字号下限：正文节点字号 < 平台 `text_floor` → 违规；
+- 字号下限：正文节点字号 < 平台 `text_floor` → 违规（caption/footnote 例外）；
 - 安全区：整宽 `app_bar` 落在顶部安全区 → 违规；
-- 导航一致性：声明 Tab Bar 的平台必须存在 `tab_bar` 组件；声明侧边栏的必须有侧栏容器。
+- 导航一致性：带 `[平台]` 标签的画板，声明 Tab Bar 的平台必须存在
+  `tab_bar`/`bottom_nav`，声明侧边栏的必须有侧栏容器；
+- **递归布局（第 6 项）**：`core/layout_audit.mbt` 对每块画板深度遍历，
+  hard 问题（文本溢出、图文部分相交/贴合 <2px、关键节点部分重叠、子节点越界）
+  并入 `design_compliance` 违规；soft 问题（错位、边缘 <8px、空壳、
+  图文完全覆盖）在 `layout-audit` 完整清单里。
+
+`generate_from_doc` 生成后自动跑递归审计；有 hard 问题返回
+`layout_audit_failed`（生成物随信封带回，Agent 可修）。CLI 另有
+`layout-audit [ab]`；无头截图回归见 `scripts/visual-audit.mjs`（CI 强制跑
+login-demo 的逐板截图 + DOM 几何审计）。
 
 ### 6.4 复用与边界
 
@@ -1074,22 +1086,33 @@ generate-doc <意图> doc=<b64> [as <name>]
   美学族只作判据元数据，不调用 `apply_theme`；
 - **复用** `design_spec.mbt` 的 `norms_profile` / `design_spec_touch_min`，
   平台档案作为可覆盖的上层判据；
-- 新平台档案从 `docs/platform-profiles.json` 转写（附一致性校验脚本）；
+- 新平台档案从 `docs/platform-profiles.json` 转写，`scripts/check-platform-profiles.mjs`
+  逐值校验 docs ↔ `platform-standards` 输出（CI 硬门）；
 - 工具数不变：不给 `generate_from_doc` 新增工具，只加可选参数（58 保持）。
 
-### 6.5 已知代码缺口（开发阶段待办）
+### 6.5 实现状态与剩余缺口（2026-12-09）
 
-1. `core/platform.mbt` 半成品（已 stash）按设备类询问模型重写；
-2. CLI `generate-doc` 未解析 `platform=`/`standard=`（`cli/main.mbt:716–759`）；
-3. MCP `generate_from_doc` 未传平台参数（`mcp/main.mbt:452–479`）；
-4. `design_compliance` 仍四项（`core/design_doc.mbt:706–813`）；
-5. 5 处旧测试需补 platform 参数（`core/design_doc_wbtest.mbt:39/44/63/229/300`）；
-6. `design_doc_extract` 会把逐平台节数字混入全局 spec（需 section 隔离）；
+已落地：
+
+1. `core/platform.mbt` 已按**设备类询问模型**重写（all/web/mobile/wear/pc）；
+2. CLI `generate-doc` 已解析 `platform_class=` / `include_fold_pad=` /
+   `harmony_2in1=` / `standard=`，ask 信封直出 JSON；
+3. MCP `generate_from_doc` 已透传四项参数，ask/layout 失败信封不包 `err_json`；
+4. `design_compliance` 已扩到六项（含 platform + layout）；
+5. 5 处旧测试已补平台参数，全部 437 测试绿；
+6. `design_doc_extract` 已剥离 `## 平台适配` 伞节（平台数值不污染全局 spec）；
+9. HarmonyPC 别名已补 `harmonyos pc`；
+10. 多平台遵从按画板名 `[平台]` 标签选择档案；无标签回退第一个移动平台。
+
+仍待办：
+
 7. `design_doc_extract` 的 `text_primary`/`text_secondary`/`surface_variant`
-   与 `apply_spec_tokens` 的 `text`/`muted`/`surfaceVariant` 键名不一致；
-8. `platform_spec` 不随 canonical MBT 持久化；
-9. HarmonyPC 文档节别名缺 `harmonyos pc`；
-10. 多平台遵从校验只检查 `kinds[0]`。
+   与 `apply_spec_tokens` 的 `text`/`muted`/`surfaceVariant` 键名未统一；
+8. `platform_spec` 仍不随 canonical MBT 持久化（会话态；文档自身带逐平台节）；
+11. 平台专属画板（iOS/Android/Harmony 三套独立产物）尚未自动生成——
+   当前由 Agent 按逐平台节分别 produce，引擎只做遵从校验；
+12. 2in1 只作用于档案/美学标签，尚未自动生成窗口化/分栏变体；
+13. 无头截图基线像素比对为本地能力（CI 只跑几何审计，规避跨平台字体差异）。
 
 ---
 

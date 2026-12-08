@@ -371,8 +371,12 @@ pub fn Project::generate(
     alts.push("\"" + a + "\"")
   }
   let alts_j = alts.join(",")
+  // 强制递归布局验收：每次生成都跑（图文碰撞/文本裁切/部分重叠/越界）。
+  // 生成通道不因 hard 失败（Agent 需要拿到生成物再修）；generate_from_doc
+  // 会把 hard 升级为 layout_audit_failed 拒绝交付。
+  let layout_audit = self.layout_audit_json(artboard=ab)
   Ok(
-    "{\"ok\":true,\"op\":\"generate\",\"artboard\":\"\{ab}\",\"template\":\"\{intent.template_id}\",\"width\":\{actual_w},\"height\":\{actual_h},\"replaced\":\{replaced},\"page_hint\":\"\{json_escape(intent.page_hint)}\",\"theme_applied\":\"\{theme_applied}\",\"alternatives\":[\{alts_j}],\"autofix\":\{autofix_json},\"missing\":\{missing_json},\"score\":\{score_json},\"mock_missing\":\{mg_j},\"spec_violations\":\{sv_j},\"summary\":\"\{json_escape(summary)}\",\"next\":\"autofill \{ab} 一键补缺 → critique 审阅 → ops 精修\"}",
+    "{\"ok\":true,\"op\":\"generate\",\"artboard\":\"\{ab}\",\"template\":\"\{intent.template_id}\",\"width\":\{actual_w},\"height\":\{actual_h},\"replaced\":\{replaced},\"page_hint\":\"\{json_escape(intent.page_hint)}\",\"theme_applied\":\"\{theme_applied}\",\"alternatives\":[\{alts_j}],\"autofix\":\{autofix_json},\"missing\":\{missing_json},\"score\":\{score_json},\"mock_missing\":\{mg_j},\"spec_violations\":\{sv_j},\"layout_audit\":\{layout_audit},\"summary\":\"\{json_escape(summary)}\",\"next\":\"autofill \{ab} 一键补缺 → critique 审阅 → ops 精修\"}",
   )
 }
 
@@ -834,8 +838,9 @@ pub fn Project::generate_multi(
     }
     let sv = json_int_field(score_json, "total", -1)
     let score_total = if sv < 0 { "?" } else { sv.to_string() }
+    let layout_board = self.layout_audit_json(artboard=ids[k])
     arts.push(
-      "{\"id\":\"\{json_escape(ids[k])}\",\"template\":\"\{json_escape(boards[k].template_id)}\",\"page_hint\":\"\{json_escape(hints[k])}\",\"replaced\":\{replaced_flags[k]},\"autofix\":\{autofix_summary},\"missing_count\":\{missing_count},\"score\":\{score_total}}",
+      "{\"id\":\"\{json_escape(ids[k])}\",\"template\":\"\{json_escape(boards[k].template_id)}\",\"page_hint\":\"\{json_escape(hints[k])}\",\"replaced\":\{replaced_flags[k]},\"autofix\":\{autofix_summary},\"missing_count\":\{missing_count},\"score\":\{score_total},\"layout_audit\":\{layout_board}}",
     )
     k = k + 1
   }
@@ -852,6 +857,6 @@ pub fn Project::generate_multi(
     skipped_j.push("\"" + json_escape(s) + "\"")
   }
   Ok(
-    "{\"ok\":true,\"op\":\"generate\",\"mode\":\"multi\",\"count\":\{ids.length()},\"summary\":\"\{json_escape(ms)}\",\"theme_applied\":\"\{theme_applied}\",\"skipped\":[\{skipped_j.join(",")}],\"artboards\":[\{arts_j}],\"flows\":[\{flows_j}],\"mock_missing\":\{mmg_j},\"spec_violations\":\{mv_j},\"next\":\"逐画板 autofill/critique → ops 精修\"}",
+    "{\"ok\":true,\"op\":\"generate\",\"mode\":\"multi\",\"count\":\{ids.length()},\"summary\":\"\{json_escape(ms)}\",\"theme_applied\":\"\{theme_applied}\",\"skipped\":[\{skipped_j.join(",")}],\"artboards\":[\{arts_j}],\"flows\":[\{flows_j}],\"mock_missing\":\{mmg_j},\"spec_violations\":\{mv_j},\"layout_audit\":\{self.layout_audit_json()},\"next\":\"逐画板 autofill/critique → ops 精修\"}",
   )
 }

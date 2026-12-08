@@ -30,10 +30,11 @@
   **确定性提取** spec（配色/字号/圆角/间距/动效/触控六章节），缺关键项返回
   `design_doc_spec_gaps` **拒绝生成**（不静默回退内置规范），信封带
   `spec_source:"design_doc"`；`spec-extract doc=<b64>` 预览提取结果；
-  `comply <ab>`（`design_compliance`）对生成 UI 做四项机械校验
-  （color/type/radius/motion）——交互节拍必须等于 spec.motion 令牌，
-  UI 的设计与交互**完全遵守**设计规范。
-- 测试矩阵：默认目标 407 / `--target native` 426，全绿；双 wasm ABI 断言
+  `comply <ab>`（`design_compliance`）对生成 UI 做六项机械校验
+  （color/type/radius/motion/platform/layout）——交互节拍必须等于 spec.motion
+  令牌，递归布局审计不得有 hard 问题（文本溢出/图文碰撞/部分重叠），
+  UI 的设计、交互与布局**完全遵守**设计规范。
+- 测试矩阵：默认目标 418 / `--target native` 437，全绿；双 wasm ABI 断言
   （classic 78 实导 / gc 77）+ 组件表一致性自校验通过。
 
 ## 0.1.11 新特性
