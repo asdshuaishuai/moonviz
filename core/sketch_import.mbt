@@ -11,6 +11,9 @@ pub(all) struct SketchImportResult {
   warnings : Array[String]
   lossy : Array[String]
   device_classes : Array[String]
+  /// 识别出的 design spec 草案（"source":"sketch"）；缺项进 spec_gaps
+  design_spec : String
+  spec_gaps : Array[String]
 }
 
 ///|
@@ -397,6 +400,29 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   if layout_hard > 0 {
     warnings.push("sketch_layout_hard: " + layout_hard.to_string())
   }
+  let stats : SkSpecStats = {
+    fills: Map([]),
+    texts: Map([]),
+    sizes: Map([]),
+    radii: [],
+    background: "",
+  }
+  for b in boards.iter() {
+    match project.artboards.get(b.bid) {
+      Some(meta) => {
+        match meta.doc.nodes.get(meta.doc.root_id) {
+          Some(root) =>
+            if root.style.fill != "none" && stats.background == "" {
+              stats.background = root.style.fill
+            }
+          None => ()
+        }
+        sk_collect_spec(meta.doc, stats)
+      }
+      None => ()
+    }
+  }
+  let (design_spec, spec_gaps) = sk_build_spec(stats)
   Ok({
     project,
     boards: boards.length(),
@@ -406,6 +432,8 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
     warnings,
     lossy,
     device_classes,
+    design_spec,
+    spec_gaps,
   })
 }
 
@@ -424,6 +452,10 @@ pub fn sketch_import_summary_json(result : SketchImportResult) -> String {
   for d in result.device_classes.iter() {
     devices.push("\"" + json_escape(d) + "\"")
   }
+  let gaps : Array[String] = []
+  for g in result.spec_gaps.iter() {
+    gaps.push("\"" + json_escape(g) + "\"")
+  }
   "{\"ok\":true,\"boards\":" +
   result.boards.to_string() +
   ",\"nodes\":" +
@@ -438,5 +470,267 @@ pub fn sketch_import_summary_json(result : SketchImportResult) -> String {
   warnings.join(",") +
   "],\"lossy\":[" +
   lossy.join(",") +
+  "],\"design_spec\":" +
+  result.design_spec +
+  ",\"spec_gaps\":[" +
+  gaps.join(",") +
   "]}"
+}
+
+
+// ---------------------------------------------------------------------------
+// 设计令牌 / spec 识别（docs/14 §7.4.3）
+// ---------------------------------------------------------------------------
+
+///|
+struct SkSpecStats {
+  fills : Map[String, Int]
+  texts : Map[String, Int]
+  sizes : Map[Double, Int]
+  radii : Array[Double]
+  mut background : String
+}
+
+///|
+fn sk_count(m : Map[String, Int], key : String) -> Unit {
+  if key == "" || key == "none" {
+    return
+  }
+  let n = match m.get(key) {
+    Some(v) => v
+    None => 0
+  }
+  m.set(key, n + 1)
+}
+
+///|
+fn sk_mode_string(m : Map[String, Int]) -> String {
+  let mut best = ""
+  let mut best_n = 0
+  for k in m.keys() {
+    let n = m.get(k).unwrap_or(0)
+    if n > best_n {
+      best = k
+      best_n = n
+    }
+  }
+  best
+}
+
+///|
+fn sk_mode_double(m : Map[Double, Int]) -> Double? {
+  let mut best : Double? = None
+  let mut best_n = 0
+  for k in m.keys() {
+    let n = m.get(k).unwrap_or(0)
+    if n > best_n {
+      best = Some(k)
+      best_n = n
+    }
+  }
+  best
+}
+
+///|
+fn sk_color_chroma(hex : String) -> Int {
+  match sk_hex_rgb(hex) {
+    Some(rgb) => {
+      let (r, g, b) = rgb
+      let mx = if r > g && r > b { r } else if g > b { g } else { b }
+      let mn = if r < g && r < b { r } else if g < b { g } else { b }
+      mx - mn
+    }
+    None => 0
+  }
+}
+
+///|
+fn sk_color_light(hex : String) -> Bool {
+  match sk_hex_rgb(hex) {
+    Some(rgb) => {
+      let (r, g, b) = rgb
+      (r + g + b) / 3 > 200
+    }
+    None => false
+  }
+}
+
+///|
+fn sk_collect_spec(doc : Document, stats : SkSpecStats) -> Unit {
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      None => ()
+      Some(n) => {
+        if n.style.fill != "none" {
+          sk_count(stats.fills, n.style.fill)
+        }
+        let is_text = match n.kind {
+          Text => true
+          _ => false
+        }
+        if is_text {
+          sk_count(stats.texts, n.style.text_color)
+          let size = n.style.font_size
+          if size > 0.0 {
+            let old = stats.sizes.get(size).unwrap_or(0)
+            stats.sizes.set(size, old + 1)
+          }
+        }
+        if n.style.corner_radius > 0.0 && n.style.corner_radius < 999.0 {
+          stats.radii.push(n.style.corner_radius)
+        }
+      }
+    }
+  }
+}
+
+///|
+fn sk_build_spec(stats : SkSpecStats) -> (String, Array[String]) {
+  let gaps : Array[String] = []
+  let background = if stats.background != "" && stats.background != "none" {
+    stats.background
+  } else {
+    gaps.push("palette.background")
+    ""
+  }
+  // 主色：有彩度且非背景的高频填色；没有则留缺口（不臆造品牌色）
+  let mut primary = ""
+  let mut primary_n = 0
+  for k in stats.fills.keys() {
+    if k == background {
+      continue
+    }
+    let n = stats.fills.get(k).unwrap_or(0)
+    if sk_color_chroma(k) >= 24 && n > primary_n {
+      primary = k
+      primary_n = n
+    }
+  }
+  if primary == "" {
+    gaps.push("palette.primary")
+  }
+  // 卡面：浅色高频填色（非背景）
+  let mut surface = ""
+  let mut surface_n = 0
+  for k in stats.fills.keys() {
+    if k == background || k == primary {
+      continue
+    }
+    let n = stats.fills.get(k).unwrap_or(0)
+    if sk_color_light(k) && n > surface_n {
+      surface = k
+      surface_n = n
+    }
+  }
+  if surface == "" {
+    gaps.push("palette.surface")
+  }
+  let text_primary = sk_mode_string(stats.texts)
+  if text_primary == "" {
+    gaps.push("palette.text_primary")
+  }
+  // 次要文字：第二高频且不同于正文
+  let mut text_secondary = ""
+  let mut second_n = 0
+  for k in stats.texts.keys() {
+    if k == text_primary {
+      continue
+    }
+    let n = stats.texts.get(k).unwrap_or(0)
+    if n > second_n {
+      text_secondary = k
+      second_n = n
+    }
+  }
+  if text_secondary == "" {
+    gaps.push("palette.text_secondary")
+  }
+  // 错误色：红显著高于绿/蓝
+  let mut error = ""
+  for k in stats.fills.keys() {
+    match sk_hex_rgb(k) {
+      Some(rgb) => {
+        let (r, g, b) = rgb
+        if r > g + 40 && r > b + 40 {
+          error = k
+        }
+      }
+      None => ()
+    }
+  }
+  let body = sk_mode_double(stats.sizes)
+  if body is None {
+    gaps.push("typography.body")
+  }
+  let mut max_size = 0.0
+  let mut min_size = 1.0e9
+  for k in stats.sizes.keys() {
+    if k > max_size {
+      max_size = k
+    }
+    if k < min_size {
+      min_size = k
+    }
+  }
+  // 圆角三档：min / 中位 / max（同值去重后不足 3 档时复用）
+  let radii = stats.radii.copy()
+  let rn = radii.length()
+  for a in 0..<rn {
+    for b in 0..<(rn - 1 - a) {
+      if radii[b] > radii[b + 1] {
+        let tmp = radii[b]
+        radii[b] = radii[b + 1]
+        radii[b + 1] = tmp
+      }
+    }
+  }
+  let rs = if rn > 0 { radii[0] } else { 0.0 }
+  let rm = if rn > 0 { radii[rn / 2] } else { 0.0 }
+  let rl = if rn > 0 { radii[rn - 1] } else { 0.0 }
+  if rn == 0 {
+    gaps.push("radius.sm")
+  }
+  let pp : Array[String] = []
+  if primary != "" {
+    pp.push("\"primary\":\"" + primary + "\"")
+  }
+  if surface != "" {
+    pp.push("\"surface\":\"" + surface + "\"")
+  }
+  if background != "" {
+    pp.push("\"background\":\"" + background + "\"")
+  }
+  if text_primary != "" {
+    pp.push("\"text_primary\":\"" + text_primary + "\"")
+  }
+  if text_secondary != "" {
+    pp.push("\"text_secondary\":\"" + text_secondary + "\"")
+  }
+  if error != "" {
+    pp.push("\"error\":\"" + error + "\"")
+  }
+  let tp : Array[String] = []
+  if body is Some(v) {
+    tp.push("\"body\":" + v.to_string())
+  }
+  if max_size > 0.0 {
+    tp.push("\"h1\":" + max_size.to_string())
+  }
+  if min_size < 1.0e9 {
+    tp.push("\"caption\":" + min_size.to_string())
+  }
+  let rp : Array[String] = []
+  if rn > 0 {
+    rp.push("\"sm\":" + rs.to_string())
+    rp.push("\"md\":" + rm.to_string())
+    rp.push("\"lg\":" + rl.to_string())
+  }
+  let spec = "{\"v\":1,\"source\":\"sketch\",\"palette\":{" +
+    pp.join(",") +
+    "},\"typography\":{" +
+    tp.join(",") +
+    "},\"radius\":{" +
+    rp.join(",") +
+    "}}"
+  (spec, gaps)
 }

@@ -605,7 +605,10 @@ Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop
 - 平台候选识别已改为**设备类候选**（wear/mobile/wide/pc/web），导入板按
   画布尺寸归组；
 - v1 已支持 artboard/group/text/rect/oval/bitmap/tap flow；symbol/Smart Layout/
-  自由路径/渐变/补丁回写按 `docs/14` 的 lossy 列表降级。
+  自由路径/渐变/补丁回写按 `docs/14` 的 lossy 列表降级；
+- v1 同时识别 `design_spec` 草案（`source:"sketch"`：background/surface/primary/
+  文字色/字号/圆角）与 `spec_gaps` 缺口数组——spec 是配色第一权威，缺失键由
+  Agent 补全，引擎不臆造品牌色。
 
 ---
 

@@ -52,10 +52,13 @@ and breathing room, and a complete animation + interaction system.**
   archive (v123 baseline) into the session; `sketch-inspect-b64` recognizes it
   without loading; `sketch-export-b64` regenerates a deterministic ZIP
   (stable UUIDs/entry order). v1 maps artboards, groups, text, rectangles/ovals,
-  bitmaps (data URL) and tap flows; symbols/Smart Layout/free paths/gradients/
-  patch write-back are reported as `lossy` and deferred. Also available as
-  MCP `import_sketch`/`export_sketch` and SDK `@sdk.import_sketch`/`export_sketch`.
-- Test matrix: default target 430 / `--target native` 449, all green; dual wasm
+  bitmaps (data URL) and tap flows; import also derives a `design_spec` draft
+  (`source:"sketch"`: background/primary/surface/text colors, type sizes,
+  radii) plus a `spec_gaps` array — missing keys are never invented.
+  symbols/Smart Layout/free paths/gradients/patch write-back are reported as
+  `lossy` and deferred. Also available as MCP `import_sketch`/`export_sketch`
+  and SDK `@sdk.import_sketch`/`export_sketch`.
+- Test matrix: default target 431 / `--target native` 450, all green; dual wasm
   ABI assertions (classic 78 exports incl. memory / gc 77) and the component
   table consistency self-check pass.
 

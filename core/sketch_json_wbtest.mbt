@@ -118,6 +118,38 @@ test "sketch: 导入 artboard/text/rect/flow，导出再导入保持结构" {
 }
 
 ///|
+test "sketch: 设计 spec 识别（source=sketch）与缺口上报" {
+  let data = sk_test_archive_bytes()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let spec = imported.design_spec
+  assert_true(spec.contains("\"v\":1"))
+  assert_true(spec.contains("\"source\":\"sketch\""))
+  // 画板背景（白）成为 palette.background；浅色卡面成为 surface
+  assert_true(spec.contains("\"background\":\"#ffffff\""))
+  assert_true(spec.contains("\"surface\":\"#e6f2e6\""))
+  // 字号 24 → body；圆角 8/12 → sm/md
+  assert_true(spec.contains("\"body\":24"))
+  assert_true(spec.contains("\"sm\":8"))
+  assert_true(spec.contains("\"md\":12"))
+  // 无彩色主色时不臆造品牌色，缺口上报
+  let mut has_primary_gap = false
+  for g in imported.spec_gaps.iter() {
+    if g == "palette.primary" {
+      has_primary_gap = true
+    }
+  }
+  assert_true(has_primary_gap)
+  // 摘要信封：spec 为合法对象、缺口为数组（空也必须是 []）
+  let summary = sketch_import_summary_json(imported)
+  assert_true(summary.contains("\"design_spec\":{\"v\":1,\"source\":\"sketch\""))
+  assert_true(summary.contains("\"spec_gaps\":[\"palette.primary\""))
+  assert_false(summary.contains("null"))
+}
+
+///|
 test "sketch: 空集合信封为 []，缺页拒绝" {
   let data = sk_test_archive_bytes()
   let imported = match sketch_import(data) {

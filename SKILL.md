@@ -148,7 +148,8 @@ UI+interaction obedience (color/type/radius/motion/device/layout) including
 recursive layout audit and same-device-class artboard-size consistency ·
 `artboard-consistency` reports grouped canvas-size mismatches ·
 `platform-variants <ab> platform_class=...` generates same-family variants ·
-`sketch-inspect-b64 <b64>` recognizes a .sketch without loading ·
+`sketch-inspect-b64 <b64>` recognizes a .sketch without loading (device classes +
+`design_spec` draft + `spec_gaps`) ·
 `sketch-import-b64 <b64>` imports a .sketch into the session ·
 `sketch-export-b64` exports the current project as a deterministic .sketch ·
 MCP `import_sketch` / `export_sketch` mirror the CLI (tool count 60) ·

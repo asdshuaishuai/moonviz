@@ -132,8 +132,8 @@ validate-mbt-b64 &lt;base64(mbt)&gt;
 <tr><td><code>spec-extract doc=&lt;b64(设计文档)&gt;</code></td><td>预览设计规范提取：返回从设计文档解析出的 spec JSON（palette/typography/radius/motion/touch），缺口随信封上报——先看提取结果再决定是否 generate-doc</td></tr>
 <tr><td><code>comply &lt;ab&gt;</code></td><td><b>design_compliance 六项机械校验</b>（0.2）：color / type / radius / motion / device / layout——配色、字号、圆角、交互节拍、设备闸（触控/字号/安全区/2in1 分栏）与递归布局审计必须<b>完全遵守</b>规范；layout 含 §1.11 画板尺寸一致性 hard 底线（同设备类/同形态页面必须同尺寸）</td></tr>
 <tr><td><code>artboard-consistency</code></td><td>画板尺寸一致性报告：按设备类 + 形态/方向分组，组内出现第二个 <code>(width,height)</code> 即 <code>artboard_size_inconsistent</code> hard；模态/sheet/浮层/组件预览板例外</td></tr>
-<tr><td><code>sketch-import-b64 &lt;b64&gt;</code></td><td>导入 <code>.sketch</code>（v123 基线）到会话：artboard/group/text/rect/oval/bitmap/tap flow → Project；ZIP 限额/路径穿越拒绝；symbol/Smart Layout/渐变进 <code>lossy</code></td></tr>
-<tr><td><code>sketch-inspect-b64 &lt;b64&gt;</code></td><td>只识别不落项目：板/节点/文本/图片/设备类候选 + warnings/lossy（空集为 <code>[]</code>）</td></tr>
+<tr><td><code>sketch-import-b64 &lt;b64&gt;</code></td><td>导入 <code>.sketch</code>（v123 基线）到会话：artboard/group/text/rect/oval/bitmap/tap flow → Project，并识别 <code>design_spec</code> 草案（背景/主色/卡面/文字色/字号/圆角）与 <code>spec_gaps</code>；ZIP 限额/路径穿越拒绝；symbol/Smart Layout/渐变进 <code>lossy</code></td></tr>
+<tr><td><code>sketch-inspect-b64 &lt;b64&gt;</code></td><td>只识别不落项目：板/节点/文本/图片/设备类候选 + <code>design_spec</code>/<code>spec_gaps</code> + warnings/lossy（空集为 <code>[]</code>）</td></tr>
 <tr><td><code>sketch-export-b64</code></td><td>当前项目重新生成确定性 <code>.sketch</code> ZIP（稳定 UUID/条目序），返回 base64 与导出摘要</td></tr>
 <tr><td><code>platform-standards</code></td><td>输出统一设备类档案 JSON（五类 + 2in1 尺寸类/分栏规则），与 <code>docs/platform-profiles.json</code> 逐值对齐（CI 门）</td></tr>
 <tr><td><code>autofill &lt;artboard&gt;</code></td><td>一键补缺：物化 infer_missing 报告为真实节点（幂等），auto_fix 清偿布局</td></tr>

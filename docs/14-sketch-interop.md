@@ -235,29 +235,25 @@ detect(ZIP magic PK\x03\x04)
 
 ### 7.4 识别（语义还原）
 
-#### 7.4.1 平台识别 **[派生]**
+#### 7.4.1 设备类识别（v1 已实现）**[派生]**
 
-按 artboard 尺寸（pt/dp/vp 同数）与名称双通道打分：
+Sketch 板尺寸只映射到 **五类设备类**（不推断 iOS/Android/鸿蒙等具体平台）；
+v1 按画板宽高等距归组：
 
-| 尺寸（宽×高） | 候选 | 备注 |
+| 条件 | 设备类 | 备注 |
 |---|---|---|
-| 390×844 / 393×852 / 402×874 / 430×932 / 440×956 | `ios` | iPhone 16e/16/16 Pro/16 Plus/Pro Max |
-| 320×568 | `ios`（SE） | 小屏基线 |
-| 360×800 / 412×915 | `android` / `harmony_phone` | 二义，看名称/状态栏 |
-| 360×780 | `harmony_phone` | 鸿蒙常见 |
-| 768×1024 / 820×1180 / 834×1194 / 1024×1366 | `tablet`（iPad） | 未声明折叠/pad 时不独立适配 |
-| 1440×900 / 1512×982 / 1728×1117 | `mac` | Mac 窗口/全屏 |
-| 1280×800 / 1366×768 / 1920×1080 | `win` | Windows 窗口 |
-| 1280×800 且名称含 Harmony/鸿蒙 | `harmony_pc` | 2in1 |
-| 396×484 / 416×496 / 466×466 | `watch_*` | 圆屏再分 watchOS/Wear/Harmony |
-| 884×1104 / 673×841 / 626×890 | `foldable` | 展开内屏；需 `include_fold_pad` 声明 |
+| 宽 ≤ 500 且 高 ≤ 600 | `wear` | 表盘/穿戴画布 |
+| 宽 < 600 | `mobile` | 手机竖屏 |
+| 600 ≤ 宽 < 1200 | `wide` | pad / 折叠展开 / 横屏宽画布 |
+| 宽 ≥ 1200 | `pc` | 桌面窗口与全屏 |
+| 无法从尺寸判定 | `web` | 只能由 `platform_class=` 显式声明，不按尺寸猜 |
 
-- 名称关键词优先：`iPhone/iOS`、`Android`、`Harmony/鸿蒙`、`iPad/Tablet/Pad`、
-  `Mac/Desktop`、`Win`、`Watch`、`Fold`。
-- 置信度：尺寸唯一命中 + 名称一致 = high；尺寸二义或名称冲突 = low。
-- **不静默定平台**：high 且用户未声明 → 仍按 §3 追问但给 `recommended`；
-  low → `platform_class_ask` 必答。
-- 一文件多设备类（如 iPhone + Watch）→ 分别聚合，按 §4.4 组合表进询问树。
+- 一文件多尺寸 → 分别聚合为多个设备类，按 `platform_class_ask` 询问树补齐；
+- 同一设备类的板仍须通过 §1.11 画板尺寸一致性（导入阶段只报告
+  `sketch_layout_hard`，不阻断）；
+- 具体平台（apple/material/fluent/harmony 美学）由设备类 + spec 决定，
+  Sketch 名称关键词只作为标签，不产生平台档案；
+- **不静默定设备类**：导入结果只给 `device_classes` 候选；生成前仍按 §3 询问。
 
 #### 7.4.2 组件识别 **[派生]**
 
@@ -276,21 +272,26 @@ detect(ZIP magic PK\x03\x04)
   联系人内容。
 - 组件识别置信度写入 `recognized.components[]`，低于阈值的只报不换。
 
-#### 7.4.3 设计令牌 / spec 识别
+#### 7.4.3 设计令牌 / spec 识别（v1 已实现）
 
-- **颜色**：统计启用实色填充/描边/文本色，按面积加权聚类；主色→`primary`，
-  画布→`background`，卡面→`surface`，正文→`text_primary`，次要→`text_secondary`，
-  错误→`error`，其余进扩展键。
-- **字号阶**：按 `(size, weight)` 聚类，频次 ≥2 的档位进 `typography`；
-  正文锚点 = 面积最大的文本档。
-- **圆角/间距**：圆角聚类进 `radius`；同组子层 gap 众数进 `spacing`。
-- **阴影**：映射到 e1/e2/e3 后写 `elevation` 提示，不写原始参数。
-- 输出 `design_spec` 草案（`v:1`，`source:"sketch"`），键名遵循 spec 契约：
-  `primary/secondary/info/warning/error/success/background/surface/surface_variant/
-  text_primary/text_secondary`（与 `design_doc_extract` 同口径；`text`/`muted`/`danger`
-  别名在 §6.5 #7 统一前先归一化）。
-- spec 与平台档案冲突（如正文 < 平台 `text_floor`）→ 不改 spec，进
-  `design_compliance` 平台维与 `spec_violations`。
+**v1 输出**：`design_spec` 草案（`{"v":1,"source":"sketch",...}`）＋ `spec_gaps`
+（缺口键数组，空集为 `[]`），随导入摘要信封返回。规则是确定性的频次统计，
+不猜测缺失值：
+
+- **background**：首块画板的根填充（`hasBackgroundColor` → 根节点 fill）；
+- **primary**：填色中彩度（max−min）≥ 24 的最高频色；无则记 `palette.primary`
+  缺口，**不臆造品牌色**；
+- **surface**：非背景、平均亮度 > 200 的最高频填色；无则记缺口；
+- **text_primary / text_secondary**：文本色频次第一 / 第二；缺失记缺口；
+- **error**：红显著高于绿、蓝（r > g+40 且 r > b+40）的填色，可缺席；
+- **typography.body**：字号众数；`h1` = 最大字号，`caption` = 最小字号；
+- **radius.sm/md/lg**：圆角（0 < r < 999）排序后的 min / 中位 / max；
+- **gaps**：`palette.*` / `typography.body` / `radius.sm` 等键名，供 Agent
+  按语义补全；引擎不内置领域样例数据（AGENTS 红线）。
+
+**后置（未实现，仍按 §7.4.3 目标口径演进）**：按面积加权聚类、描边/阴影识别、
+`(size,weight)` 联合字号阶、`spacing`/`elevation` 输出、多 run 文本；
+spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断，不覆盖 spec。
 
 #### 7.4.4 结构与流程识别
 
@@ -431,14 +432,14 @@ detect(ZIP magic PK\x03\x04)
 
 ### 7.7 与设备类询问 / 平台标准的关系
 
-- **先识别、后追问**：导入产出 `platform_recommend`，但 §3 询问仍是强制流程——
+- **先识别、后追问**：导入产出 `device_classes` 候选，但 §3 询问仍是强制流程——
   用户未声明设备类时不给最终设计，只给推荐与草案。
-- **导入稿跨类**：一文件含手机+手表 → 按 §4.4 组合表拆板聚合；折叠/pad 未声明 →
-  不独立适配，只保留原板尺寸。
-- **spec 第一权威**：导入识别出的 palette/字号/圆角进 `design_spec`；平台档案只
+- **导入稿跨类**：一文件含手机+手表 → 按设备类拆板聚合；wide 板不自动视为
+  pad/折叠，只按尺寸归组；`mobile+wide+pc` 同时出现时可建议 2in1，仍由用户确认。
+- **spec 第一权威**：导入识别出的 palette/字号/圆角进 `design_spec`；设备档案只
   裁断触控闸/字号下限/安全区/导航，不覆盖配色。
-- **逐平台文档**：导出前若声明了多平台，`## 平台适配` 每平台一节（§5），板名带
-  `[ios]`/`[android]`/`[mac]`/`[win]`/`[harmony_pc]` 后缀作为识别锚。
+- **逐设备类文档**：导出/生成前若声明了多设备类，`## 设备适配` 每类一节（§5），
+  板名带 `[wear]`/`[mobile]`/`[wide]`/`[pc]`/`[web]` 或 `[2in1:NNN]` 后缀作为锚。
 - **回写不豁免双门**：补丁回写同样走 canonical MBT 与门禁；Sketch 原稿的视觉债
   不会被「原样保留」洗白。
 
