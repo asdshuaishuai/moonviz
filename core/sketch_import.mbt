@@ -14,6 +14,8 @@ pub(all) struct SketchImportResult {
   /// 识别出的 design spec 草案（"source":"sketch"）；缺项进 spec_gaps
   design_spec : String
   spec_gaps : Array[String]
+  /// 组件/交互识别（只报告：components/unmatched/interaction_gaps）
+  recognized : String
 }
 
 ///|
@@ -423,6 +425,7 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
     }
   }
   let (design_spec, spec_gaps) = sk_build_spec(stats)
+  let recognized = sketch_recognize(project)
   Ok({
     project,
     boards: boards.length(),
@@ -434,6 +437,7 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
     device_classes,
     design_spec,
     spec_gaps,
+    recognized,
   })
 }
 
@@ -474,7 +478,9 @@ pub fn sketch_import_summary_json(result : SketchImportResult) -> String {
   result.design_spec +
   ",\"spec_gaps\":[" +
   gaps.join(",") +
-  "]}"
+  "],\"recognized\":" +
+  result.recognized +
+  "}"
 }
 
 

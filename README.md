@@ -54,11 +54,12 @@ and breathing room, and a complete animation + interaction system.**
   (stable UUIDs/entry order). v1 maps artboards, groups, text, rectangles/ovals,
   bitmaps (data URL) and tap flows; import also derives a `design_spec` draft
   (`source:"sketch"`: background/primary/surface/text colors, type sizes,
-  radii) plus a `spec_gaps` array — missing keys are never invented.
-  symbols/Smart Layout/free paths/gradients/patch write-back are reported as
-  `lossy` and deferred. Also available as MCP `import_sketch`/`export_sketch`
-  and SDK `@sdk.import_sketch`/`export_sketch`.
-- Test matrix: default target 431 / `--target native` 450, all green; dual wasm
+  radii), a `spec_gaps` array — missing keys are never invented — and
+  report-only component candidates (app_bar/tab_bar/button/text_input/card/
+  list_item + `interaction_gaps`). symbols/Smart Layout/free paths/gradients/
+  patch write-back are reported as `lossy` and deferred. Also available as
+  MCP `import_sketch`/`export_sketch` and SDK `@sdk.import_sketch`/`export_sketch`.
+- Test matrix: default target 432 / `--target native` 451, all green; dual wasm
   ABI assertions (classic 78 exports incl. memory / gc 77) and the component
   table consistency self-check pass.
 

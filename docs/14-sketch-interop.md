@@ -272,6 +272,23 @@ v1 按画板宽高等距归组：
   联系人内容。
 - 组件识别置信度写入 `recognized.components[]`，低于阈值的只报不换。
 
+**v1 已实现（只报告，不改节点/不改组件名）**：`recognized.components[]` 每项
+`{board,node,kind,confidence}`，启发式如下（均基于求解后的绝对 frame）：
+
+| kind | 判据 | 置信度 |
+|---|---|---|
+| `app_bar` | 根级子层、宽 ≥ 板宽 90%、高 44–72、y ≤ 8 | high |
+| `tab_bar` | 根级子层、宽 ≥ 板宽 90%、高 44–96、贴板底 8 内 | high |
+| `button` | 容器高 36–64、宽 72–400、有居中文本、背景子层有实底且圆角 ≥4 | 圆角 ≥8 且单文本 → high，否则 low |
+| `text_input` | 容器高 40–64、宽 ≥160、背景有描边、文本非居中 | low |
+| `card` | 容器 ≥200×90、有文本子层、背景子层圆角 ≥8 | 有阴影/描边或圆角 ≥12 → high，否则 low |
+| `list_item` | 同父 ≥3 个同宽同高的行（40–96 高） | low |
+
+- `unmatched` v1 保持 `[]`（未识别符号仍进 `lossy`）；状态识别
+  （pressed/disabled）与组件替换未实现；
+- 交互缺口：非入口板没有出边 flow → `interaction_gaps[]` 报
+  `{"board":…,"missing":["outgoing_flow"]}`（只报告，norms 仍独立判卡死页）。
+
 #### 7.4.3 设计令牌 / spec 识别（v1 已实现）
 
 **v1 输出**：`design_spec` 草案（`{"v":1,"source":"sketch",...}`）＋ `spec_gaps`
@@ -305,8 +322,10 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 - 同名组件多实例 + 文本/可见性差异 → 候选 `ComponentStateDef`（default/pressed/
   disabled），置信度 low；
 - 图层名含 `pressed/disabled/hover/active` → 直接映射状态；
-- Sketch 不编码手势/长按/滚动终点：识别不到就报 `sketch_interaction_gaps`，
-  由 Agent 按 §3/§5 补，不臆造。
+- Sketch 不编码手势/长按/滚动终点：识别不到就报 `interaction_gaps`，
+  由 Agent 按 §3/§5 补，不臆造；
+- v1 只实现「非入口板无出边 flow」缺口；状态识别（同名多实例文本/可见性差异、
+  图层名 `pressed/disabled/hover/active`）尚未实现，按 §7.8.5 后置。
 
 ### 7.5 修改与回写
 

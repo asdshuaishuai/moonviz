@@ -118,6 +118,157 @@ test "sketch: 导入 artboard/text/rect/flow，导出再导入保持结构" {
 }
 
 ///|
+fn sk_test_component_archive_bytes() -> Bytes {
+  let white = sk_test_color(1.0, 1.0, 1.0)
+  let card_bg = sk_test_color(0.96, 0.96, 0.96)
+  let blue = sk_test_color(0.2, 0.4, 1.0)
+  let text = fn(id : String, name : String, x : Double, y : Double, w : Double, h : Double, s : String) {
+    "{\"_class\":\"text\",\"do_objectID\":\"" +
+    id +
+    "\",\"name\":\"" +
+    name +
+    "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+    x.to_string() +
+    ",\"y\":" +
+    y.to_string() +
+    ",\"width\":" +
+    w.to_string() +
+    ",\"height\":" +
+    h.to_string() +
+    "},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"" +
+    s +
+    "\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":" +
+    s.length().to_string() +
+    ",\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}},\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":2}}}]}}"
+  }
+  let rect = fn(id : String, name : String, x : Double, y : Double, w : Double, h : Double, r : Double, color : String) {
+    "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
+    id +
+    "\",\"name\":\"" +
+    name +
+    "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+    x.to_string() +
+    ",\"y\":" +
+    y.to_string() +
+    ",\"width\":" +
+    w.to_string() +
+    ",\"height\":" +
+    h.to_string() +
+    "},\"fixedRadius\":" +
+    r.to_string() +
+    ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    color +
+    "}]}}"
+  }
+  let group = fn(id : String, name : String, x : Double, y : Double, w : Double, h : Double, layers : String) {
+    "{\"_class\":\"group\",\"do_objectID\":\"" +
+    id +
+    "\",\"name\":\"" +
+    name +
+    "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+    x.to_string() +
+    ",\"y\":" +
+    y.to_string() +
+    ",\"width\":" +
+    w.to_string() +
+    ",\"height\":" +
+    h.to_string() +
+    "},\"layers\":[" +
+    layers +
+    "]}"
+  }
+  let app_bar = group(
+    "APPBAR",
+    "AppBar",
+    0.0,
+    0.0,
+    390.0,
+    56.0,
+    rect("APPBAR_BG", "BarBg", 0.0, 0.0, 390.0, 56.0, 0.0, white) +
+    "," +
+    text("APPBAR_TXT", "Title", 145.0, 16.0, 100.0, 24.0, "Title"),
+  )
+  let card = group(
+    "CARD",
+    "Card",
+    24.0,
+    120.0,
+    342.0,
+    180.0,
+    rect("CARD_BG", "CardBg", 0.0, 0.0, 342.0, 180.0, 12.0, card_bg) +
+    "," +
+    text("CARD_T1", "CardTitle", 16.0, 16.0, 200.0, 24.0, "Card") +
+    "," +
+    text("CARD_T2", "CardBody", 16.0, 52.0, 300.0, 20.0, "Body"),
+  )
+  let button = group(
+    "BTN",
+    "Button",
+    24.0,
+    400.0,
+    342.0,
+    48.0,
+    rect("BTN_BG", "BtnBg", 0.0, 0.0, 342.0, 48.0, 8.0, blue) +
+    "," +
+    text("BTN_TXT", "Label", 121.0, 12.0, 100.0, 24.0, "Continue"),
+  )
+  let tab_bar = group(
+    "TABBAR",
+    "TabBar",
+    0.0,
+    780.0,
+    390.0,
+    64.0,
+    rect("TABBAR_BG", "TabBg", 0.0, 0.0, 390.0, 64.0, 0.0, white) +
+    "," +
+    text("TABBAR_TXT", "HomeTab", 20.0, 20.0, 80.0, 24.0, "Home"),
+  )
+  let art = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Demo\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
+    app_bar +
+    "," +
+    card +
+    "," +
+    button +
+    "," +
+    tab_bar +
+    "]}"
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"Page 1\",\"layers\":[" +
+    art +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"}]}"
+  let meta = "{\"version\":123,\"compatibilityVersion\":99}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode(meta)),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page)),
+  ]
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成组件 sketch 失败：" + e)
+  }
+}
+
+///|
+test "sketch: 组件/交互识别只报告候选（app_bar/card/button/tab_bar）" {
+  let imported = match sketch_import(sk_test_component_archive_bytes()) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let rec = imported.recognized
+  assert_true(rec.contains("\"source\":\"sketch\""))
+  assert_true(rec.contains("\"kind\":\"app_bar\",\"confidence\":\"high\""))
+  assert_true(rec.contains("\"kind\":\"card\",\"confidence\":\"high\""))
+  assert_true(rec.contains("\"kind\":\"button\",\"confidence\":\"high\""))
+  assert_true(rec.contains("\"kind\":\"tab_bar\",\"confidence\":\"high\""))
+  assert_true(rec.contains("\"unmatched\":[]"))
+  // 单板 = 入口板，无出边 flow 不报缺口
+  assert_true(rec.contains("\"interaction_gaps\":[]"))
+  let summary = sketch_import_summary_json(imported)
+  assert_true(summary.contains("\"recognized\":{\"v\":1,\"source\":\"sketch\""))
+}
+
+///|
 test "sketch: 设计 spec 识别（source=sketch）与缺口上报" {
   let data = sk_test_archive_bytes()
   let imported = match sketch_import(data) {

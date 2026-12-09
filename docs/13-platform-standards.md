@@ -530,7 +530,7 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 
 - 跨族重设计（手机→PC/穿戴）仍由 Agent 按 §2/§3 完成，变体只做同族适配；
 - 2in1 的自动窗口化/分栏内容重排仍为脚手架，需 Agent 填入语义；
-- Sketch 导入/导出按 `docs/14` 后续重设计。
+- Sketch 补丁回写（保留未支持图层的原样写回）仍后置，v1 只做再生成导出。
 
 ---
 
@@ -608,7 +608,9 @@ Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop
   自由路径/渐变/补丁回写按 `docs/14` 的 lossy 列表降级；
 - v1 同时识别 `design_spec` 草案（`source:"sketch"`：background/surface/primary/
   文字色/字号/圆角）与 `spec_gaps` 缺口数组——spec 是配色第一权威，缺失键由
-  Agent 补全，引擎不臆造品牌色。
+  Agent 补全，引擎不臆造品牌色；
+- v1 组件识别只报告候选（app_bar/tab_bar/button/text_input/card/list_item +
+  `interaction_gaps`），不替换节点、不改组件名；状态识别与组件替换后置。
 
 ---
 
@@ -641,4 +643,5 @@ Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop
 9. **新增画板尺寸一致性底线（§1.11）**：同设备类/同形态的所有独立页面画板
    必须同尺寸；组内出现第二个 `(width,height)` 即 hard。
 10. **v3.2 引擎落地**：五设备类询问/2in1/六维遵从/同族变体/递归布局审计/
-    画板尺寸一致性已接入；跨族重设计与 Sketch 仍待后续。
+    画板尺寸一致性已接入；Sketch v1（导入/识别/确定性导出）已接入；
+    跨族重设计与 Sketch 补丁回写仍待后续。
