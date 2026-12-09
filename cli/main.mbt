@@ -720,7 +720,7 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
         let mut standard = ""
         let mut i = 2
         while i < parts.length() {
-          if parts[i] == "as" && i + 2 == parts.length() {
+          if parts[i] == "as" && i + 1 < parts.length() {
             artboard_name = parts[i + 1]
             i = i + 2
           } else if parts[i].has_prefix("doc=") && parts[i].length() > 4 {
