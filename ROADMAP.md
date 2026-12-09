@@ -17,7 +17,9 @@
   `artboard-consistency`；`design_compliance` 六维。
 - **Sketch v1**：`.sketch` ↔ Project（artboard/group/text/rect/oval/bitmap/
   tap flow），CLI `sketch-import-b64` / `sketch-inspect-b64` /
-  `sketch-export-b64`；确定性 ZIP 导出，symbol/Smart Layout/渐变/回写后置。
+  `sketch-export-b64` / `sketch-patch-b64`；确定性 ZIP 导出 + 原稿补丁回写
+  （未知字段保留）；识别 `design_spec`/`spec_gaps` 与组件候选。
+  symbol/Smart Layout/自由路径/渐变仍按 lossy 降级。
 
 ## 0.1.9 · 组件规范（norms）——弱模型的"能用但不精致"三类根因
 
@@ -141,7 +143,7 @@ Status Dot / Hover Lift……90+ 词汇）。dev 线的深化目标与之对齐�
 | 维度 | 现状 |
 |---|---|
 | 引擎内核 | 100% MoonBit，52 个核心模块、300+ 公开函数；不崩谓词 5 项 + 双门禁 |
-| 工具面 | CLI 75 命令（cli_help 文档化口径，含 generate-doc/spec-extract/comply 强制规范流程）· MCP 60 工具（含 inputSchema 字典）· WASM 双产物 77/77 导出· Node SDK |
+| 工具面 | CLI 76 命令（cli_help 文档化口径，含 generate-doc/spec-extract/comply 强制规范流程）· MCP 61 工具（含 inputSchema 字典）· WASM 双产物 77/77 导出· Node SDK |
 | 组件与模板 | 65 组件 × 118 变体 · 17 个整页模板（移动 + Web/桌面） |
 | 分发 | npm 7 包 + GitHub Releases 全产物 10 项（4 平台 tarball + 双 wasm + npm 全家族） |
 | 人类体验 | Playground 设计工作台（设计/预览双模式）+ deepDesign Studio 画布 |
@@ -175,7 +177,7 @@ Status Dot / Hover Lift……90+ 词汇）。dev 线的深化目标与之对齐�
   「显式声明 A 压 B」需要节点级 layer 声明或 reorder 感知豁免；
   设计约束：声明走双门、序列化/decl 往返保持、不复活视觉债遮蔽。
 
-**4. deepDesign Studio 全面接入新引擎。** 引擎能力面（60 工具/27 op/组件库/交互面板/主题令牌）与 Studio 画布对齐：画布撤销/重做（引擎 revision + journal 已就绪）、组件库拖放、交互面板、源码视图直读 `.mbt.md`。
+**4. deepDesign Studio 全面接入新引擎。** 引擎能力面（61 工具/27 op/组件库/交互面板/主题令牌）与 Studio 画布对齐：画布撤销/重做（引擎 revision + journal 已就绪）、组件库拖放、交互面板、源码视图直读 `.mbt.md`。
 
 **5. Playground 能力补全。** 动画系统接入（`animation.mbt` → 预览模式实时动效）；用户组件编译入口（MCP `component_compile` 已有，Playground 缺 UI）；原型测试面板（`protest.mbt` 断言可视化运行）。
 

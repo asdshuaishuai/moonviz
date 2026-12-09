@@ -530,7 +530,8 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 
 - 跨族重设计（手机→PC/穿戴）仍由 Agent 按 §2/§3 完成，变体只做同族适配；
 - 2in1 的自动窗口化/分栏内容重排仍为脚手架，需 Agent 填入语义；
-- Sketch 补丁回写（保留未支持图层的原样写回）仍后置，v1 只做再生成导出。
+- Sketch 的 symbol/Smart Layout/自由路径/渐变仍按 lossy 降级，补丁回写只覆盖
+  已映射字段。
 
 ---
 
@@ -594,14 +595,15 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 ## 7. Sketch 互操作（v1 已落地）
 
 Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop.md`。
-**v1 已实现**：`core/sketch_archive/json/import/export` + CLI
-`sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64`；MCP
-`import_sketch` / `export_sketch`（工具 60）；SDK 同名门面。
+**v1 已实现**：`core/sketch_archive/json/import/export/patch` + CLI
+`sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64` /
+`sketch-patch-b64`；MCP `import_sketch` / `export_sketch` / `patch_sketch`
+（工具 61）；SDK 同名门面。
 
 - `.sketch` 是适配器，不是第二事实源；`.mbt.md` 仍是唯一事实源；
-- 导入 → 统一设备类识别 → 生成 → 导出，不按平台分叉；
-- 实现顺序：ZIP/JSON 读写 → 导入映射 → 导出 → 回写；v1 已完成前三步，
-  补丁回写后置；
+- 导入 → 统一设备类识别 → 生成 → 导出/补丁回写，不按平台分叉；
+- 实现顺序：ZIP/JSON 读写 → 导入映射 → 导出 → 回写；v1 四步全通
+  （补丁回写保留未知 JSON 字段，节点按 `do_objectID` 锚定）；
 - 平台候选识别已改为**设备类候选**（wear/mobile/wide/pc/web），导入板按
   画布尺寸归组；
 - v1 已支持 artboard/group/text/rect/oval/bitmap/tap flow；symbol/Smart Layout/
@@ -643,5 +645,5 @@ Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop
 9. **新增画板尺寸一致性底线（§1.11）**：同设备类/同形态的所有独立页面画板
    必须同尺寸；组内出现第二个 `(width,height)` 即 hard。
 10. **v3.2 引擎落地**：五设备类询问/2in1/六维遵从/同族变体/递归布局审计/
-    画板尺寸一致性已接入；Sketch v1（导入/识别/确定性导出）已接入；
-    跨族重设计与 Sketch 补丁回写仍待后续。
+    画板尺寸一致性已接入；Sketch v1（导入/识别/确定性导出/补丁回写）已接入；
+    跨族重设计仍待后续。

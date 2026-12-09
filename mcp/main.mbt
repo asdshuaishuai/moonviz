@@ -531,6 +531,25 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
         }
       }
     }
+    "patch_sketch" => {
+      let data_b64 = extract_arg_string(request_line, "data_b64")
+      if data_b64 == "" {
+        return err_json("missing data_b64 (original .sketch base64)")
+      }
+      let bytes = @base64.decode(data_b64) catch {
+        _ => return err_json("sketch_transport_invalid_base64")
+      }
+      match @core.sketch_patch_export(bytes, g_project) {
+        Err(e) => err_json(e)
+        Ok(result) => {
+          let summary = @core.sketch_patch_summary_json(result)
+          "{\"b64\":\"" +
+          @base64.encode(result.bytes.exact_view()) +
+          "\"," +
+          summary[1:].to_owned()
+        }
+      }
+    }
     "spec_extract" => {
       // 提取不生成：宿主可在 generate_from_doc 前验证/预演文档
       //（与 CLI spec-extract 命令同一输出形状）

@@ -124,13 +124,14 @@ test "ops_batch：一次提交与断点即停" {
 ///|
 /// 工具字典：生成式工具族在单一事实源（MCP tools/list 同源自动可见）
 test "agent_api：generate/batch_apply 注册" {
-  assert_true(list_tools().length() == 60)
+  assert_true(list_tools().length() == 61)
   let json = list_tools_json()
   assert_true(json.contains("\"name\":\"generate\""))
   assert_true(json.contains("\"name\":\"batch_apply\""))
   assert_true(json.contains("\"name\":\"spec_extract\""))
   assert_true(json.contains("\"name\":\"import_sketch\""))
   assert_true(json.contains("\"name\":\"export_sketch\""))
+  assert_true(json.contains("\"name\":\"patch_sketch\""))
 }
 
 ///|

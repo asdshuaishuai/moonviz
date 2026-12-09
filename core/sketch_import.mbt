@@ -122,7 +122,15 @@ fn sk_import_layer(
   let cls = sk_jclass(layer)
   let (x, y, w, h) = sk_frame(layer)
   let name = sk_layer_name(layer, cls)
-  let nid = sk_import_node_id(doc, "n_" + doc.nodes.length().to_string())
+  // 节点 id 锚定 do_objectID：补丁回写按 `sanitize_id("sk_" + objectID)` 反查；
+  // 无 objectID 的生成节点退回序号（补丁按缺失处理）。
+  let object_id = sk_jstr(layer, "do_objectID")
+  let seed = if object_id == "" {
+    "n_" + doc.nodes.length().to_string()
+  } else {
+    "sk_" + object_id
+  }
+  let nid = sk_import_node_id(doc, seed)
   let kind = match cls {
     "text" => Text
     "bitmap" => Image

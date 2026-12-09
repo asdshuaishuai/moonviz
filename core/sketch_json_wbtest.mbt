@@ -18,7 +18,7 @@ fn sk_test_archive_bytes() -> Bytes {
   let text1 = "{\"_class\":\"text\",\"do_objectID\":\"TXT1\",\"name\":\"Title\",\"frame\":{\"_class\":\"rect\",\"x\":24,\"y\":100,\"width\":300,\"height\":40},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Hello\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":5,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":24}},\"MSAttributedStringColorAttribute\":" +
     text_color +
     ",\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":0}}}]}}"
-  let rect = "{\"_class\":\"rectangle\",\"do_objectID\":\"RECT1\",\"name\":\"Card\",\"frame\":{\"_class\":\"rect\",\"x\":24,\"y\":160,\"width\":342,\"height\":120},\"fixedRadius\":12,\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+  let rect = "{\"_class\":\"rectangle\",\"do_objectID\":\"RECT1\",\"name\":\"Card\",\"frame\":{\"_class\":\"rect\",\"x\":24,\"y\":160,\"width\":342,\"height\":120},\"fixedRadius\":12,\"userInfo\":{\"plugin\":\"keep-me\"},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
     color +
     "}],\"borders\":[]}}"
   let flow = "{\"_class\":\"rectangle\",\"do_objectID\":\"BTN1\",\"name\":\"Go\",\"frame\":{\"_class\":\"rect\",\"x\":24,\"y\":700,\"width\":342,\"height\":44},\"fixedRadius\":8,\"flow\":{\"_class\":\"flowConnection\",\"destinationArtboardID\":\"ART2\",\"animationType\":0},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
@@ -54,6 +54,20 @@ fn sk_test_archive_bytes() -> Bytes {
     Ok(b) => b
     Err(e) => abort("合成 sketch 失败：" + e)
   }
+}
+
+///|
+fn sk_find_node_by_name(doc : Document, want : String) -> Node? {
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      Some(n) =>
+        if n.name == want {
+          return Some(n)
+        }
+      None => ()
+    }
+  }
+  None
 }
 
 ///|
@@ -156,7 +170,7 @@ fn sk_test_component_archive_bytes() -> Bytes {
     h.to_string() +
     "},\"fixedRadius\":" +
     r.to_string() +
-    ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    ",\"userInfo\":{\"plugin\":\"keep-me\"},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
     color +
     "}]}}"
   }
@@ -298,6 +312,86 @@ test "sketch: 设计 spec 识别（source=sketch）与缺口上报" {
   assert_true(summary.contains("\"design_spec\":{\"v\":1,\"source\":\"sketch\""))
   assert_true(summary.contains("\"spec_gaps\":[\"palette.primary\""))
   assert_false(summary.contains("null"))
+}
+
+///|
+test "sketch: 补丁回写保留原稿未知字段，更新/新增/删除生效" {
+  let data = sk_test_archive_bytes()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  let login = project.artboards.get("sk_board_0").unwrap()
+  let doc = login.doc
+  let title = match sk_find_node_by_name(doc, "Title") {
+    Some(n) => n
+    None => fail("缺少 Title")
+  }
+  let _ = doc.update_node(title.id, fn(n) { { ..n, text: "Welcome" } })
+  let card = match sk_find_node_by_name(doc, "Card") {
+    Some(n) => n
+    None => fail("缺少 Card")
+  }
+  let _ = doc.update_node(card.id, fn(n) {
+    { ..n, style: { ..n.style, fill: "#ff0000", corner_radius: 20.0, } }
+  })
+  let added = {
+    ..Node::make("added_node", Text),
+    name: "Added",
+    text: "New",
+    width: Fixed(120.0),
+    height: Fixed(24.0),
+    x: Fixed(16.0),
+    y: Fixed(60.0),
+  }
+  let _ = doc.insert_node(added, doc.root_id)
+  // 删除 Home 板的文本，验证补丁删除分支
+  let home = project.artboards.get("sk_board_1").unwrap()
+  let home_text = match sk_find_node_by_name(home.doc, "Home") {
+    Some(n) => n
+    None => fail("缺少 Home")
+  }
+  match project.delete_node(artboard="sk_board_1", node_id=home_text.id) {
+    Ok(_) => ()
+    Err(e) => fail("删除失败：" + e)
+  }
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(patched.updated >= 4)
+  assert_eq(patched.added, 1)
+  assert_eq(patched.removed, 1)
+  // 原稿未知字段保留（userInfo/第三方插件数据）
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  assert_true(page.stringify().contains("\"plugin\":\"keep-me\""))
+  // 回写结果再导入：文本/样式/新增/删除全部生效
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.boards, 2)
+  assert_true(again.texts >= 2)
+  let login2 = again.project.artboards.get("sk_board_0").unwrap()
+  assert_true(sk_find_text(login2.doc, "Welcome"))
+  assert_true(sk_find_text(login2.doc, "New"))
+  assert_false(sk_find_text(login2.doc, "Hello"))
+  let card2 = match sk_find_node_by_name(login2.doc, "Card") {
+    Some(n) => n
+    None => fail("补丁后缺少 Card")
+  }
+  assert_eq(card2.style.fill, "#ff0000")
+  assert_eq(card2.style.corner_radius, 20.0)
+  let home2 = again.project.artboards.get("sk_board_1").unwrap()
+  assert_false(sk_find_text(home2.doc, "Home"))
 }
 
 ///|

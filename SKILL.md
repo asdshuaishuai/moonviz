@@ -18,7 +18,7 @@ owns page structure, component choice, spacing norms, and visual consistency.
   The default path for anything a page recipe can express.
 - **tool mode（兜底 / fallback, 以前的不抛弃）** — the full per-node
   vocabulary (`create` / `place` / `update` / `move` / `align` / `group` /
-  `flip` / `reorder` …, 60 tools / 27 ops) is retained unchanged and is the
+  `flip` / `reorder` …, 61 tools / 27 ops) is retained unchanged and is the
   legitimate channel for everything genUI does not cover: freeform
   artboards, layouts no template matches, surgical single-node edits, and
   exploratory probing.
@@ -152,7 +152,8 @@ recursive layout audit and same-device-class artboard-size consistency ·
 `design_spec` draft + `spec_gaps` + report-only component candidates) ·
 `sketch-import-b64 <b64>` imports a .sketch into the session ·
 `sketch-export-b64` exports the current project as a deterministic .sketch ·
-MCP `import_sketch` / `export_sketch` mirror the CLI (tool count 60) ·
+`sketch-patch-b64 <b64>` patches the original archive (unknown fields preserved) ·
+MCP `import_sketch` / `export_sketch` / `patch_sketch` mirror the CLI (tool count 61) ·
 `theme <name>` (`light dark high_contrast sepia nord sunset apple apple_dark harmony harmony_dark vivid editorial playful`;
 aliases `ios`/`苹果` → apple, `鸿蒙`/`harmonyos` → harmony, plus a dark word → dark preset) ·
 `token <name> <value>` (COLOR tokens ONLY — `primary`, `on_primary`,

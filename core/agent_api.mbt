@@ -304,8 +304,17 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "export_sketch",
-    "Export the current Project as a deterministic .sketch ZIP (v123, stable UUIDs/entry order): returns base64 in b64 plus boards/nodes/images counts and warnings/lossy. Regenerate semantics; patch write-back is deferred.",
+    "Export the current Project as a deterministic .sketch ZIP (v123, stable UUIDs/entry order): returns base64 in b64 plus boards/nodes/images counts and warnings/lossy. Regenerate semantics. Use patch_sketch instead when the original archive should keep its unknown fields/unmapped layers.",
     [],
+  )
+  add(
+    "patch_sketch",
+    "Patch the ORIGINAL .sketch archive with the current Project: mapped layers are rewritten (frame/style/text/visibility/rotation), mapped-but-missing layers are removed, new Project nodes are appended, and unknown JSON fields (userInfo/plugin data/future fields) are preserved. Boards pair in import order. Returns base64 in b64 plus boards/updated/added/removed counts and warnings/lossy; use the original bytes returned by import_sketch.",
+    [
+      s(
+        "data_b64", "base64 of the ORIGINAL .sketch ZIP that was imported (patch base)",
+      ),
+    ],
   )
   add(
     "spec_extract",

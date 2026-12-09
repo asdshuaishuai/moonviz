@@ -98,6 +98,16 @@ pub fn export_sketch(p : @core.Project) -> Result[@core.SketchExportResult, Stri
 }
 
 ///|
+/// 补丁回写：以原 `.sketch` 字节为底，只覆盖 Project 能映射的字段，
+/// 保留未知 JSON 字段；返回新字节与 updated/added/removed 计数。
+pub fn patch_sketch(
+  original : Bytes,
+  p : @core.Project,
+) -> Result[@core.SketchPatchResult, String] {
+  @core.sketch_patch_export(original, p)
+}
+
+///|
 /// 只识别 `.sketch`：不落项目，返回导入摘要 JSON（warnings/lossy 空集为 []）。
 pub fn inspect_sketch(data : Bytes) -> Result[String, String] {
   match @core.sketch_import(data) {

@@ -3,10 +3,12 @@
 > 状态：**v1 已实现（2026-12-09）**。已按统一设备类模型落地：
 > `core/sketch_archive.mbt`（ZIP/JSON/限额/路径校验）、`core/sketch_json.mbt`
 > （字段/颜色/样式/UUID）、`core/sketch_import.mbt`（artboard/group/text/rect/
-> oval/bitmap/flow → Project）、`core/sketch_export.mbt`（Project → v123 archive，
-> 确定性 UUID/条目序）；CLI `sketch-import-b64` / `sketch-inspect-b64` /
-> `sketch-export-b64`；MCP `import_sketch` / `export_sketch`；SDK
-> `@sdk.import_sketch` / `export_sketch` / `inspect_sketch`。
+> oval/bitmap/flow → Project）、`core/sketch_recognize.mbt`（组件/交互候选）、
+> `core/sketch_export.mbt`（Project → v123 archive，确定性 UUID/条目序）、
+> `core/sketch_patch.mbt`（原稿 JSON 合并回写，保留未知字段）；CLI
+> `sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64` /
+> `sketch-patch-b64`；MCP `import_sketch` / `export_sketch` / `patch_sketch`；
+> SDK `@sdk.import_sketch` / `export_sketch` / `inspect_sketch` / `patch_sketch`。
 >
 > v1 已支持：artboard、group、text、rectangle/oval、bitmap（data URL）、tap flow、
 > 背景色、基础填充/描边/圆角/透明度/可见性、ZIP 限额与路径穿越拒绝。
@@ -341,14 +343,27 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 | 模式 | 输入 | 保真 | 适用 |
 |---|---|---|---|
 | **再生成**（默认） | 当前 Project | 仅 §7.2 可映射项 | 设计已重构、跨平台重排 |
-| **补丁回写**（可选） | 原 `.sketch` + sketch-map + 当前 Project | 未改图层逐字节保留；改动层覆盖已知字段 | 原稿小改、保留未支持特性 |
+| **补丁回写**（v1 已实现） | 原 `.sketch` + 当前 Project | 未知 JSON 字段保留；映射层覆盖已知字段 | 原稿小改、保留未支持特性 |
 
-- 补丁回写判定：node id 在 map 中且 `content_hash` 未变 → 原 JSON 原样写回；
-  变了 → 用当前节点重建该层；新增 → 追加；删除 → 移除。
-- 未知字段（`userInfo`、第三方插件数据、未来字段）在「原样写回」分支保留；
-  重建分支丢弃并上报 `sketch_unknown_field_dropped`。
+**v1 实现（`sketch-patch-b64` / MCP `patch_sketch` / SDK `patch_sketch`）**：
 
-#### 7.5.3 sketch-map（派生 sidecar）
+- 导入时 node id 锚定 `do_objectID`（`sanitize_id("sk_" + objectID)`），无需
+  sidecar 即可反查；无 objectID 的生成节点不参与回写；
+- 映射层：覆盖 frame（求解后相对坐标）/ 样式（实色填充、描边、透明度）/
+  文本（字符串、字号、颜色、对齐）/ 圆角 / 显隐 / 旋转；
+- 原稿有、Project 无 → 移除；Project 有、原稿无 → 追加（新 UUID）；
+- 未知字段（`userInfo`、第三方插件数据、未来字段）通过原对象逐键合并保留；
+- 画板按导入顺序（页序 + 页内板序）配对，尺寸以 Project 为准；多出的画板
+  追加到最后一页并登记 `meta.pagesAndArtboards`；
+- **缺口**：原稿渐变填充保留不覆盖（`sketch_patch_gradient_kept`）；Smart Layout
+  原样保留但子层 frame 可能与约束冲突；追加节点的 flow 不写；无 artboard 的
+  整页导入板只报 `sketch_patch_page_without_artboard` 不原地改写；sidecar
+  `sketch-map` / `content_hash` 未实现（node id 锚定已覆盖匹配需求）。
+
+#### 7.5.3 sketch-map（派生 sidecar，v1 暂不需要）
+
+v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`content_hash`
+与增量判定后置。以下为完整设计（v2 若需要跨文件稳定 id 时启用）：
 
 路径：项目旁 `.moonviz/sketch-map.json`（可 gitignore；不含设计语义）。
 
@@ -371,7 +386,7 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 | 文本内容/字号/字重/颜色/对齐 | 渐变（首色） | Smart Layout 精确约束 |
 | 实底填充/描边/圆角/透明度 | 符号覆盖（文本/可见性） | 多 run 富文本 |
 | 显隐/旋转/模糊 | 约束（统一 lt） | 原型动画类型 |
-| 新增/删除节点、板、flow | 组件识别替换 | 插件/第三方 userInfo（重建分支） |
+| 新增/删除节点、板、flow | 组件识别替换 | 插件/第三方 userInfo（补丁分支保留，重建分支丢弃） |
 
 ### 7.6 导出（.sketch 生成）
 
@@ -496,10 +511,11 @@ sketch-inspect <file.sketch>        # 只识别，不落项目
 ```
 
 - v1 已落 CLI（行协议用 `*_b64` 命令，见 docs/13 §7）+ SDK
-  （`@sdk.import_sketch/export_sketch/inspect_sketch`）+ MCP
-  `import_sketch` / `export_sketch`（工具数 58→60，README×2 / site /
-  ROADMAP / SKILL 计数已同步）；
-- 不新增 ops（导入/导出不是文档 op，不入 journal）。
+  （`@sdk.import_sketch/export_sketch/inspect_sketch/patch_sketch`）+ MCP
+  `import_sketch` / `export_sketch` / `patch_sketch`（工具数 61，
+  README×2 / site / ROADMAP / SKILL 计数同批清扫）；
+- 补丁模式的行协议为 `sketch-patch-b64 <原稿 base64>`（会话 Project 为改动侧）；
+- 不新增 ops（导入/导出/回写不是文档 op，不入 journal）。
 
 #### 7.8.3 信封与空集合
 
