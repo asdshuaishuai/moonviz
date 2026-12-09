@@ -284,22 +284,6 @@ pub fn list_tools() -> Array[AgentTool] {
         "doc", "design document markdown text (sections: 配色/字号/圆角/间距/动效/交互 or English equivalents)",
       ),
       so("name", "artboard name (default = template id)"),
-      so(
-        "platform_class",
-        "device classes to adapt (comma-separated): all|web|mobile|wear|pc. all = mobile+pc+wear (web excluded). Omit → engine returns platform_class_ask (mandatory inquiry).",
-      ),
-      so(
-        "include_fold_pad",
-        "when mobile is included: none|fold|pad|both (foldable/tablet are NOT adapted unless declared). Omit → fold_pad_ask.",
-      ),
-      so(
-        "harmony_2in1",
-        "for all or mobile+pc: true|false — HarmonyOS mobile(pad+phone)+PC share one 2in1 standard. Omit → harmony_2in1_ask.",
-      ),
-      so(
-        "standard",
-        "mobile design standard: unified|independent (or per-platform: ios:independent,android:independent). PC/wear are always independent; omitting for mobile → standard_ask.",
-      ),
     ],
   )
   add(
@@ -313,7 +297,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "design_compliance",
-    "Design-spec + platform + layout compliance check (0.3): six machine checks — color (every fill/text must trace to the spec palette/roles), type (font sizes on the spec scale), radius (corners on the spec tiers), motion (engine motion tokens equal spec.motion), platform (touch gate/text floor/safe area/nav for the declared device classes), layout (recursive hard issues: text overflow, image-text collision, partial sibling overlap, out-of-bounds). Use after any generation/edit to prove the UI fully obeys the design spec and is layout-sane.",
+    "Design-spec compliance check (0.2): four machine checks — color (every fill/text must trace to the spec palette/roles), type (font sizes on the spec scale), radius (corners on the spec tiers), motion (engine motion tokens equal spec.motion, so interaction beats follow the document). Use after any generation/edit to prove the UI fully obeys the design spec.",
     [s("artboard", "artboard id")],
   )
   add(

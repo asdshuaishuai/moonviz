@@ -40,11 +40,10 @@ and breathing room, and a complete animation + interaction system.**
   missing key items refuse generation with `design_doc_spec_gaps` (no silent
   fallback to built-in specs), and the envelope carries
   `spec_source:"design_doc"`. `spec-extract doc=<b64>` previews the extraction;
-  `comply <ab>` (`design_compliance`) runs six mechanical checks on the
-  generated UI (color/type/radius/motion/platform/layout) — interaction timing
-  must equal the spec's motion tokens, and the recursive layout audit must be
-  free of hard issues (text overflow / image-text collision / partial overlap).
-- Test matrix: default target 421 / `--target native` 440, all green; dual wasm
+  `comply <ab>` (`design_compliance`) runs four mechanical checks on the
+  generated UI (color/type/radius/motion) — interaction timing must equal the
+  spec's motion tokens, so both design and interaction fully obey the spec.
+- Test matrix: default target 407 / `--target native` 426, all green; dual wasm
   ABI assertions (classic 78 exports incl. memory / gc 77) and the component
   table consistency self-check pass.
 

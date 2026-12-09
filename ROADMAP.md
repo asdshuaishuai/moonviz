@@ -98,8 +98,7 @@ Status Dot / Hover Lift……90+ 词汇）。dev 线的深化目标与之对齐�
   norms visual 容器可辨性扩到 tinted 全族（对比 < 1.10 且无阴影无描边）。
 - ✅ 强制规范流程：`generate_from_doc` 从设计文档确定性提取 spec（缺关键项
   `design_doc_spec_gaps` 拒绝生成，来源 `spec_source:"design_doc"`）；
-  `design_compliance` 六检（color/type/radius/motion/platform/layout）证明
-  UI、交互与布局完全遵从；递归布局 hard 问题阻断 generate-doc 交付。
+  `design_compliance` 四检（color/type/radius/motion）证明 UI 与交互完全遵从。
 - ✅ 主题系统第三批：vivid/editorial/playful 风格画像为一等预设（13 套），
   spec `style` 三通道同权；动画 `Spring(k)` 过冲随刚度调制（k=1 兼容旧导出）。
 - ✅ H5/CSS/JS：导出 chrome 全部令牌化为 CSS 变量（明暗随主题、theme-color、

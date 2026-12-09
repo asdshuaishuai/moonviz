@@ -124,17 +124,10 @@ moonbitlang/moonbit-native-runtime 装入 `~/.moon/lib/runtime`），ci.yml 有�
 moon check                                              # 类型检查
 moon test --target native                               # 全量测试（含 wasm 契约测试）
 node scripts/check-wasm-abi.mjs                         # classic ABI 断言（本地）
-node scripts/check-platform-profiles.mjs                # 平台档案 docs ↔ 引擎逐值一致
-node scripts/visual-audit.mjs examples/login-demo.mbt.md # 无头截图 + 递归布局验收（CI 强制）
 moon build --release --target native cli mcp            # 仅本地验证用；产物发布走 CI
 # 发布渠道以 GitHub Releases 为准（npm 仓库暂不入驻，
 # scripts/publish-all.sh 仅在用户显式要求发 npm 时使用，浏览器 passkey）
 ```
-
-**布局硬门（0.3 起）**：`core/layout_audit.mbt` 递归检查文本溢出/图文碰撞/
-部分重叠/越界；`generate_from_doc` 有 hard 即 `layout_audit_failed`，
-`comply` 并入第 6 维，模板测试要求全部 hard=0；`scripts/visual-audit.mjs`
-在无头 Chrome 中逐板截图 + DOM 几何复检（CI 强制，本地有基线时做像素回归）。
 ## 组件规范（norms，0.1.9 起随版生效）
 
 `core/norms.mbt` 是组件质量规范的单一定义点，五类根因各有检测 + auto_fix 修复，

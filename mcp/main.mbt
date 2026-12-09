@@ -458,42 +458,22 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       if doc == "" {
         return err_json("missing doc (design document markdown)")
       }
-      let platform_class = extract_arg_string(request_line, "platform_class")
-      let include_fold_pad = extract_arg_string(request_line, "include_fold_pad")
-      let harmony_2in1 = extract_arg_string(request_line, "harmony_2in1")
-      let standard = extract_arg_string(request_line, "standard")
-      match
-        p.generate_from_doc(
-          intent_text=intent,
-          doc~,
-          name~,
-          platform_class~,
-          include_fold_pad~,
-          harmony_2in1~,
-          standard~,
-        ) {
+      match p.generate_from_doc(intent_text=intent, doc~, name~) {
         Ok(json) => json
         Err(e) =>
-          // 平台询问信封：直接返回 ask JSON（不包 err_json）
-          match @core.platform_ask_payload(e) {
-            Some(payload) => payload
-            None =>
-              if e.has_prefix("layout_audit_failed:") {
-                e[20:].to_owned()
-              } else if e.has_prefix("design_doc_spec_gaps:") {
-                let ex = @core.design_doc_extract(doc)
-                let parts_g : Array[String] = []
-                for g in ex.gaps.iter() {
-                  parts_g.push("\"" + @core.json_escape(g) + "\"")
-                }
-                "{\"ok\":false,\"error\":\"design_doc_spec_gaps\",\"gaps\":[" +
-                parts_g.join(",") +
-                "],\"spec_draft\":" +
-                ex.spec_json +
-                "}"
-              } else {
-                err_json(e)
-              }
+          if e.has_prefix("design_doc_spec_gaps:") {
+            let ex = @core.design_doc_extract(doc)
+            let parts_g : Array[String] = []
+            for g in ex.gaps.iter() {
+              parts_g.push("\"" + @core.json_escape(g) + "\"")
+            }
+            "{\"ok\":false,\"error\":\"design_doc_spec_gaps\",\"gaps\":[" +
+            parts_g.join(",") +
+            "],\"spec_draft\":" +
+            ex.spec_json +
+            "}"
+          } else {
+            err_json(e)
           }
       }
     }

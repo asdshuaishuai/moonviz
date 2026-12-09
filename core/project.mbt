@@ -51,10 +51,6 @@ pub(all) struct Project {
   /// issue #24：当前生效的 design spec（JSON 文本；空 = 未注入）。
   /// norms 的档位判定以 spec 为准（内置仅补 spec 未覆盖的项）。
   mut design_spec : String
-  /// 0.3 平台规范：`platform=...|standard=...` 的会话态存储。
-  /// generate_from_doc 成功时写入；design_compliance 的平台维度读取它。
-  /// 不随 canonical MBT 序列化（文档自身携带逐平台设计说明节）。
-  mut platform_spec : String
 }
 
 ///|
@@ -80,7 +76,6 @@ pub fn Project::new() -> Project {
     doc_comments: [],
     extra_front_matter: [],
     design_spec: "",
-    platform_spec: "",
   }
 }
 
@@ -197,7 +192,6 @@ pub fn Project::clone(self : Project) -> Project {
     copy.extra_front_matter.push(line)
   }
   copy.design_spec = self.design_spec
-  copy.platform_spec = self.platform_spec
   copy
 }
 
@@ -221,7 +215,6 @@ pub fn Project::replace_with(self : Project, source : Project) -> Unit {
   self.doc_comments = source.doc_comments
   self.extra_front_matter = source.extra_front_matter
   self.design_spec = source.design_spec
-  self.platform_spec = source.platform_spec
 }
 
 // ---------------------------------------------------------------------------
