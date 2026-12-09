@@ -294,6 +294,20 @@ pub fn list_tools() -> Array[AgentTool] {
     ],
   )
   add(
+    "import_sketch",
+    "Import a .sketch archive (v123 baseline) into the session: artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap flows become a Project. ZIP limits and path traversal are enforced; symbols/Smart Layout/free paths/gradients are reported in lossy. Returns board/node/text/image counts + device_classes + warnings/lossy (empty arrays are []).",
+    [
+      s(
+        "data_b64", "base64 of the .sketch ZIP bytes (line protocol safe; no file path needed)",
+      ),
+    ],
+  )
+  add(
+    "export_sketch",
+    "Export the current Project as a deterministic .sketch ZIP (v123, stable UUIDs/entry order): returns base64 in b64 plus boards/nodes/images counts and warnings/lossy. Regenerate semantics; patch write-back is deferred.",
+    [],
+  )
+  add(
     "spec_extract",
     "Extract a design spec from a DESIGN DOCUMENT (markdown: palette/typography/radius/motion/touch sections) WITHOUT generating — deterministic keyword+number scan; missing key items are listed in gaps (the engine never guesses). Use it to validate or dry-run a document before generate_from_doc, or to produce a spec the agent can persist and pass to generate. Same output shape as the CLI spec-extract command: {ok, spec, extracted[], gaps[]}.",
     [

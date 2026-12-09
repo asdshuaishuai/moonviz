@@ -499,6 +499,38 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
           }
       }
     }
+    "import_sketch" => {
+      let data_b64 = extract_arg_string(request_line, "data_b64")
+      if data_b64 == "" {
+        return err_json("missing data_b64 (.sketch base64)")
+      }
+      let bytes = @base64.decode(data_b64) catch {
+        _ => return err_json("sketch_transport_invalid_base64")
+      }
+      match @core.sketch_import(bytes) {
+        Err(e) => err_json(e)
+        Ok(result) => {
+          g_project.replace_with(result.project)
+          let summary = @core.sketch_import_summary_json(result)
+          "{\"revision\":" +
+          g_project.revision.to_string() +
+          "," +
+          summary[1:].to_owned()
+        }
+      }
+    }
+    "export_sketch" => {
+      match @core.sketch_export(g_project) {
+        Err(e) => err_json(e)
+        Ok(result) => {
+          let summary = @core.sketch_export_summary_json(result)
+          "{\"b64\":\"" +
+          @base64.encode(result.bytes.exact_view()) +
+          "\"," +
+          summary[1:].to_owned()
+        }
+      }
+    }
     "spec_extract" => {
       // 提取不生成：宿主可在 generate_from_doc 前验证/预演文档
       //（与 CLI spec-extract 命令同一输出形状）

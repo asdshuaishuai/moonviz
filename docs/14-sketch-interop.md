@@ -5,12 +5,13 @@
 > （字段/颜色/样式/UUID）、`core/sketch_import.mbt`（artboard/group/text/rect/
 > oval/bitmap/flow → Project）、`core/sketch_export.mbt`（Project → v123 archive，
 > 确定性 UUID/条目序）；CLI `sketch-import-b64` / `sketch-inspect-b64` /
-> `sketch-export-b64`。
+> `sketch-export-b64`；MCP `import_sketch` / `export_sketch`；SDK
+> `@sdk.import_sketch` / `export_sketch` / `inspect_sketch`。
 >
 > v1 已支持：artboard、group、text、rectangle/oval、bitmap（data URL）、tap flow、
 > 背景色、基础填充/描边/圆角/透明度/可见性、ZIP 限额与路径穿越拒绝。
 > v1 未支持：symbol 覆盖（摊平为 Group）、Smart Layout、自由路径/布尔/蒙版
-> （外接框降级）、渐变（首色）、补丁回写、MCP 工具、官方 schema/golden fixtures。
+> （外接框降级）、渐变（首色）、补丁回写、官方 schema/golden fixtures。
 > 以下编号沿用原 v2 §7，作为字段参考。
 
 ## 7. Sketch 文件格式互操作（导入 / 修改 / 识别 / 导出）
@@ -474,10 +475,10 @@ sketch-export [project] out=<file.sketch> [mode=regenerate|patch]
 sketch-inspect <file.sketch>        # 只识别，不落项目
 ```
 
-- v1 先落 CLI + SDK（`@sdk.import_sketch/export_sketch`），MCP 后置；
-- 若 MCP 同时落：新增 `import_sketch` / `export_sketch` 两工具，**工具数 58→60**，
-  按 AGENTS 检查单同步 `README×2`、`site/docs.html`、`site/index.html`、
-  `ROADMAP.md`、`SKILL.md`、`core/agent_test.mbt` 目录数量断言；
+- v1 已落 CLI（行协议用 `*_b64` 命令，见 docs/13 §7）+ SDK
+  （`@sdk.import_sketch/export_sketch/inspect_sketch`）+ MCP
+  `import_sketch` / `export_sketch`（工具数 58→60，README×2 / site /
+  ROADMAP / SKILL 计数已同步）；
 - 不新增 ops（导入/导出不是文档 op，不入 journal）。
 
 #### 7.8.3 信封与空集合

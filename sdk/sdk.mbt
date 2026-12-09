@@ -83,3 +83,25 @@ pub fn auto_fix(
 ) -> Result[String, String] {
   p.auto_fix(artboard~)
 }
+
+///|
+/// 导入 `.sketch`（v123 基线）为 Project；返回板/节点/文本/图片计数、
+/// 设备类候选与 warnings/lossy。调用方用 `canonical` 取回唯一事实源。
+pub fn import_sketch(data : Bytes) -> Result[@core.SketchImportResult, String] {
+  @core.sketch_import(data)
+}
+
+///|
+/// 把当前 Project 重新生成 `.sketch` 字节（确定性 UUID/条目序）。
+pub fn export_sketch(p : @core.Project) -> Result[@core.SketchExportResult, String] {
+  @core.sketch_export(p)
+}
+
+///|
+/// 只识别 `.sketch`：不落项目，返回导入摘要 JSON（warnings/lossy 空集为 []）。
+pub fn inspect_sketch(data : Bytes) -> Result[String, String] {
+  match @core.sketch_import(data) {
+    Ok(result) => Ok(@core.sketch_import_summary_json(result))
+    Err(e) => Err(e)
+  }
+}

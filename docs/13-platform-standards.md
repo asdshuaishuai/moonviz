@@ -595,12 +595,13 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 
 Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop.md`。
 **v1 已实现**：`core/sketch_archive/json/import/export` + CLI
-`sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64`（MCP 后置）。
+`sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64`；MCP
+`import_sketch` / `export_sketch`（工具 60）；SDK 同名门面。
 
 - `.sketch` 是适配器，不是第二事实源；`.mbt.md` 仍是唯一事实源；
 - 导入 → 统一设备类识别 → 生成 → 导出，不按平台分叉；
 - 实现顺序：ZIP/JSON 读写 → 导入映射 → 导出 → 回写；v1 已完成前三步，
-  补丁回写与 MCP 工具后置；
+  补丁回写后置；
 - 平台候选识别已改为**设备类候选**（wear/mobile/wide/pc/web），导入板按
   画布尺寸归组；
 - v1 已支持 artboard/group/text/rect/oval/bitmap/tap flow；symbol/Smart Layout/
