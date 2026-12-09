@@ -14,3 +14,6 @@ scripts-gen-bgm.py
 release-media/
 # moonc 0.10.20 生成的包接口快照（构建产物）
 pkg.generated.mbti
+
+# 无头视觉回归产物（scripts/visual-audit.mjs）
+artifacts/

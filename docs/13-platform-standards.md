@@ -14,8 +14,8 @@
 > 具体平台的品牌差异（iOS 的 SF、Material 的动效曲线等）降级为**主题/风格预设**，
 > 不再进入遵从性硬门。
 
-- 状态：v3.1（2026-12-09 重写；取代 v2 的 12 平台档案；+§1.11 画板尺寸底线）
-- **本轮交付：只出设计标准；不改引擎代码。** §5 是后续接入契约，尚未实现。
+- 状态：v3.2（2026-12-09 标准 + 引擎落地；取代 v2 的 12 平台档案）
+- 落地：五设备类询问/2in1/遵从未检/变体/递归布局审计/画板尺寸一致性已接入引擎。
 - 适用：设计评审、设计文档、生成物验收、Agent 提示
 - 机器可读档案：`docs/platform-profiles.json`（五设备类 + 2in1，无 12 平台）
 
@@ -446,10 +446,9 @@ Q1 设备类（多选）：[wear | mobile | wide | pc | web]
 
 ---
 
-## 5. 引擎接入契约（后续实现，本轮不落地）
+## 5. 引擎接入契约
 
-> 本节只声明标准如何被引擎消费，**不代表本轮已实现**。实现前需先确认
-> 第 1–4 节的统一值；本轮不新增/修改 `core/`、`cli/`、`mcp/` 代码。
+> 本节声明标准如何被引擎消费；当前实现状态见 §5.5。
 
 ### 5.1 输入参数
 
@@ -473,7 +472,7 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 | radius | 圆角档（0/4/8/12/16/24/pill/full） |
 | motion | 时长/曲线（100/200/300/400–500ms） |
 | device | 触控/指针闸、安全区、断点/分栏（按设备类/输入方式） |
-| layout | 递归布局审计（见 §6） |
+| layout | 递归布局审计 + 画板尺寸一致性（见 §6） |
 
 ### 5.3 设备类变体
 
@@ -506,7 +505,31 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 - 窗口尺寸类 / 分栏 / 输入切换 / 状态连续
 ```
 
-缺关键项时 `design_doc_spec_gaps` 拒绝生成。
+缺关键项时 `design_doc_spec_gaps` 拒绝生成；缺设备类节/2in1 节时
+`design_doc_platform_gaps` 拒绝生成。
+
+### 5.5 实现状态（v3.2）
+
+已落地：
+
+1. `core/platform.mbt`：五设备类档案 + 询问（`platform_class_ask`）+
+   2in1 自动判定（mobile+wide+pc）/ `standard=independent` 退出；
+2. `generate_from_doc` / CLI `generate-doc` / MCP `generate_from_doc`
+   接 `platform_class` + `standard`，设备类节缺失即拒绝；
+3. `design_compliance` 六维：color/type/radius/motion/device/layout；
+4. `generate` 信封携带 `layout_audit`；`generate_from_doc` 对布局 hard 与
+   画板尺寸 hard 返回 `layout_audit_failed`；
+5. CLI `platform-standards` / `platform-variants` / `layout-audit` /
+   `artboard-consistency`；
+6. `docs/platform-profiles.json` ↔ 引擎档案一致性脚本（CI 门）；
+7. §1.11 画板尺寸一致性：分组（设备类 + 形态/方向）、辅助板例外、
+   `artboard_size_inconsistent` hard。
+
+待办（不阻塞本版）：
+
+- 跨族重设计（手机→PC/穿戴）仍由 Agent 按 §2/§3 完成，变体只做同族适配；
+- 2in1 的自动窗口化/分栏内容重排仍为脚手架，需 Agent 填入语义；
+- Sketch 导入/导出按 `docs/14` 后续重设计。
 
 ---
 
@@ -607,3 +630,5 @@ Sketch 的格式调研与 v1 契约已归档到 `docs/14-sketch-interop.md`。
 8. **保留并强化**：递归布局审计、无头截图回归、状态连续、无障碍底线。
 9. **新增画板尺寸一致性底线（§1.11）**：同设备类/同形态的所有独立页面画板
    必须同尺寸；组内出现第二个 `(width,height)` 即 hard。
+10. **v3.2 引擎落地**：五设备类询问/2in1/六维遵从/同族变体/递归布局审计/
+    画板尺寸一致性已接入；跨族重设计与 Sketch 仍待后续。

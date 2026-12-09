@@ -247,7 +247,7 @@ fn landing_tablet(t : DesignTokens) -> LT {
 /// 手机结构：汉堡导航 + 竖排 Hero + 单列卡
 fn landing_mobile(t : DesignTokens) -> LT {
   lt_v(id="page", kids=[
-    lt_h(id="nav", pad=16.0, gap=12.0, kids=[
+    lt_h(id="nav", pad=9.0, gap=12.0, kids=[
       lt_dot(id="nav_logo", fill="primary", d=30.0, tokens=t),
       lt_text(id="nav_name", role="h4", s="MoonViz", tokens=t),
       lt_flex(id="nav_sp"),
@@ -325,7 +325,7 @@ fn landing_mobile(t : DesignTokens) -> LT {
         ],
         tokens=t,
       ),
-    ]).h(Fixed(260.0)),
+    ]).h(Fixed(276.0)),
     lt_h(id="footer", pad=16.0, kids=[
       lt_text(id="foot_l", role="caption", s="© 2026 MoonViz", tokens=t).color(
         t.resolve_color("text_secondary"),

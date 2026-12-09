@@ -710,12 +710,14 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
       // generate 同款拼接（未加引号的「web 落地页」不能静默截成一词）
       if parts.length() < 3 {
         cli_err(
-          "usage: generate-doc <意图一句话> doc=<base64(设计文档)> [as <name>]",
+          "usage: generate-doc <意图一句话> doc=<base64(设计文档)> [as <name>] platform_class=<wear|mobile|wide|pc|web[,..]> [standard=auto|2in1|independent]",
         )
       } else {
         let mut intent = parts[1]
         let mut doc_md = ""
         let mut artboard_name = ""
+        let mut platform_class = ""
+        let mut standard = ""
         let mut i = 2
         while i < parts.length() {
           if parts[i] == "as" && i + 2 == parts.length() {
@@ -727,6 +729,13 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
               Err(e) => return cli_err(e)
             }
             i = i + 1
+          } else if parts[i].has_prefix("platform_class=") &&
+            parts[i].length() > 15 {
+            platform_class = parts[i][15:].to_owned()
+            i = i + 1
+          } else if parts[i].has_prefix("standard=") && parts[i].length() > 9 {
+            standard = parts[i][9:].to_owned()
+            i = i + 1
           } else {
             intent = intent + " " + parts[i]
             i = i + 1
@@ -737,6 +746,8 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
             intent_text=intent,
             doc=doc_md,
             name=artboard_name,
+            platform_class=platform_class,
+            standard=standard,
           ) {
           Ok(json) => json
           Err(e) =>
@@ -754,11 +765,59 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
               "],\"spec_draft\":" +
               ex.spec_json +
               "}"
+            } else if e.has_prefix("platform_class_ask:") {
+              e[19:].to_owned()
+            } else if e.has_prefix("design_doc_platform_gaps:") {
+              let raw = e[25:].to_owned()
+              let gaps : Array[String] = []
+              for g in raw.split("；").iter() {
+                gaps.push("\"" + @core.json_escape(g.to_owned()) + "\"")
+              }
+              "{\"ok\":false,\"error\":\"design_doc_platform_gaps\",\"gaps\":[" +
+              gaps.join(",") +
+              "]}"
+            } else if e.has_prefix("layout_audit_failed:") {
+              e[20:].to_owned()
             } else {
               cli_err(e)
             }
         }
       }
+    "platform-standards" => @core.platform_profiles_json()
+    "artboard-consistency" => p.artboard_consistency_json()
+    "layout-audit" => {
+      let ab = if parts.length() >= 2 { parts[1] } else { "" }
+      p.layout_audit_json(artboard=ab)
+    }
+    "platform-variants" => {
+      if parts.length() < 3 {
+        cli_err(
+          "usage: platform-variants <artboard> platform_class=<wear|mobile|wide|pc|web[,..]> [standard=auto|2in1|independent]",
+        )
+      } else {
+        let mut platform_class = ""
+        let mut standard = "auto"
+        let mut j = 2
+        while j < parts.length() {
+          if parts[j].has_prefix("platform_class=") &&
+            parts[j].length() > 15 {
+            platform_class = parts[j][15:].to_owned()
+          } else if parts[j].has_prefix("standard=") && parts[j].length() > 9 {
+            standard = parts[j][9:].to_owned()
+          }
+          j = j + 1
+        }
+        match @core.platform_plan_or_ask("", platform_class, standard) {
+          Err(e) => cli_err(e)
+          Ok(plan) =>
+            match
+              p.generate_platform_variants(source=parts[1], plan=plan) {
+              Ok(json) => json
+              Err(e) => cli_err(e)
+            }
+        }
+      }
+    }
     "comply" =>
       if parts.length() < 2 {
         cli_err(
@@ -1403,6 +1462,10 @@ fn cli_help() -> String {
   "  list-tools           List all agent tools\n" +
   "  list-tokens          List design tokens\n" +
   "  list-themes          List available themes\n" +
+  "  platform-standards  Dump unified device profiles JSON (mirrors docs/platform-profiles.json)\n" +
+  "  artboard-consistency Check artboard-size consistency (same device class/form factor; hard)\n" +
+  "  layout-audit [ab]    Recursive layout audit JSON (text overflow/image-text collision/overlap/out-of-bounds)\n" +
+  "  platform-variants <ab> platform_class=...  Generate same-family device-class variants\n" +
   "  render-mbt-b64 <b64> Render one complete .mbt.md source\n" +
   "  validate-mbt-b64 <b64> Validate one complete .mbt.md source\n" +
   "  canonical-mbt-b64 <b64> Normalize one complete .mbt.md source\n" +

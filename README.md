@@ -33,17 +33,22 @@ and breathing room, and a complete animation + interaction system.**
   two-tier type scale / grouped spacing systematized; catalog 65x118.
 - **Playground** — five requirement-spec presets plus side-by-side comparison of
   one intent under two specs (independent sessions).
-- **Enforced spec workflow (0.2 close-out)** — the design spec moves from
-  "advisory" to "process": CLI `generate-doc <intent> doc=<b64(design doc)>
-  [as <name>]` has the engine DETERMINISTICALLY extract a spec from a design
-  document (palette / typography / radius / spacing / motion / touch sections);
-  missing key items refuse generation with `design_doc_spec_gaps` (no silent
-  fallback to built-in specs), and the envelope carries
-  `spec_source:"design_doc"`. `spec-extract doc=<b64>` previews the extraction;
-  `comply <ab>` (`design_compliance`) runs four mechanical checks on the
-  generated UI (color/type/radius/motion) — interaction timing must equal the
-  spec's motion tokens, so both design and interaction fully obey the spec.
-- Test matrix: default target 407 / `--target native` 426, all green; dual wasm
+- **Enforced spec workflow + unified device standards (0.2 close-out)** — the
+  design spec moves from "advisory" to "process": CLI `generate-doc <intent>
+  doc=<b64(design doc)> [as <name>] platform_class=...` has the engine
+  DETERMINISTICALLY extract a spec from a design document (palette /
+  typography / radius / spacing / motion / touch sections) and requires one
+  section per declared device class. Device standards are unified, not
+  per-platform: `wear` / `mobile` / `wide` / `pc` / `web`, with
+  `mobile+wide+pc` auto-enabling the 2in1 adaptive standard. Missing key
+  items refuse generation (`design_doc_spec_gaps` / `design_doc_platform_gaps`,
+  no silent fallback); success carries `spec_source:"design_doc"` +
+  `platform_class`/`two_in_one`. `comply <ab>` (`design_compliance`) runs six
+  checks (color/type/radius/motion/device/layout), including recursive layout
+  audit and the §1.11 artboard-size consistency hard gate: all independent
+  page artboards in the same device class/form factor must share the exact
+  same canvas size.
+- Test matrix: default target 424 / `--target native` 443, all green; dual wasm
   ABI assertions (classic 78 exports incl. memory / gc 77) and the component
   table consistency self-check pass.
 

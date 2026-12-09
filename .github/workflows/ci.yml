@@ -52,6 +52,15 @@ jobs:
           printf 'load-mbt-b64 %s\nlist\nexit\n' "$B64" \
             | _build/native/debug/build/cli/cli.exe | grep -q '"t_login"'
 
+      - name: Headless visual layout regression (login-demo)
+        run: |
+          # 强制无头验收：逐画板截图 + DOM 几何审计（文本溢出/图文碰撞/
+          # 兄弟重叠/越界）。CI 不跑像素基线（跨平台字体差异）；本地默认
+          # 有基线即比对，--update-baseline 更新。
+          export PATH="$HOME/.moon/bin:$PATH"
+          moon build --target native cli
+          node scripts/visual-audit.mjs examples/login-demo.mbt.md --no-baseline --ci
+
       - name: README Quick Start repro
         run: |
           set -o pipefail
@@ -69,6 +78,14 @@ jobs:
           printf 'interaction-manifest\nexit\n' \
             | _build/native/debug/build/cli/cli.exe | sed -n 2p > moonviz-interactions.json
           node scripts/check-interaction-parity.mjs moonviz-interactions.json
+
+      - name: Unified device profiles parity (docs ↔ engine)
+        run: |
+          # docs/platform-profiles.json 是声明面，core/platform.mbt 是执行面；
+          # 五设备类 + 2in1 + 画板一致性规则逐值对齐。
+          export PATH="$HOME/.moon/bin:$PATH"
+          moon build --target native cli
+          node scripts/check-platform-profiles.mjs
 
       - name: Setup Node 24 (wasm-gc + js-string builtins 断言需 ≥ 24)
         uses: actions/setup-node@v4

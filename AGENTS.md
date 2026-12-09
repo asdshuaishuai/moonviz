@@ -175,8 +175,14 @@ moon build --release --target native cli mcp            # 仅本地验证用；�
    `generate_from_doc`（CLI `generate-doc`）从设计文档确定性提取 spec
    （配色/字号/圆角/间距/动效/触控章节），缺关键项返回
    `design_doc_spec_gaps` 拒绝生成；信封带 `spec_source:"design_doc"`。
-   `design_compliance`（CLI `comply`）四项机械校验 UI 与交互的遵从性
-   （color/type/radius/motion）——交互节拍必须等于 spec.motion 令牌。
+   **设备标准统一为五类**（wear/mobile/wide/pc/web），不再按具体平台分化；
+   `platform_class` 必填，`mobile+wide+pc` 自动启用 2in1；文档必须有
+   `## 设备适配` 逐类小节，缺失回 `design_doc_platform_gaps`。
+   `design_compliance`（CLI `comply`）六项机械校验 UI 与交互的遵从性
+   （color/type/radius/motion/device/layout）——交互节拍必须等于
+   spec.motion 令牌；layout 含递归布局审计与 §1.11 画板尺寸一致性
+   （同设备类/同形态的独立页面画板必须同尺寸，`artboard_size_inconsistent`
+   为 hard）。
    容器色角色：info/success_container/
    warning_container/info_container 已进全部预设（text_primary 压每只 ≥4.5）。
 

@@ -1,4 +1,12 @@
 ///|
+/// 统一设备类流程的最小设计文档：追加 `## 设备适配 / ### mobile`。
+/// generate_from_doc 强制设备类声明，测试用移动类锚定。
+fn dd_with_mobile(doc : String) -> String {
+  doc +
+  "\n## 设备适配\n### mobile\n- 画布 390×844\n- 触控 44\n- 正文 15 / 最小 11\n- 断点 600 / 840 / 1200 / 1600\n"
+}
+
+///|
 /// 设计文档 → 规范提取（0.2 规范流程）：中文文档的配色/字号/圆角/间距/
 /// 动效/触控按关键词确定性归类；缺关键项进 gaps，引擎不猜。
 test "design_doc：完整设计文档提取出可用的规范" {
@@ -36,12 +44,22 @@ test "design_doc：缺关键项只报 gaps，不落引擎默认" {
 test "design_doc：generate_from_doc 强制流程与来源可见" {
   let incomplete = "主色 #123456\n"
   let p = Project::new()
-  match p.generate_from_doc(intent_text="登录页", doc=incomplete) {
+  match
+    p.generate_from_doc(
+      intent_text="登录页",
+      doc=dd_with_mobile(incomplete),
+      platform_class="mobile",
+    ) {
     Err(e) => assert_true(e.contains("design_doc_spec_gaps"))
     Ok(_) => assert_true(false)
   }
   let doc = "## 配色\n主色 #0F766E\n背景 #F2FBF8\n卡片 #FFFFFF\n正文 #0B2A26\n## 字号\n正文 15\n## 圆角\n圆角 8 / 12 / 16\n"
-  match p.generate_from_doc(intent_text="登录页", doc~) {
+  match
+    p.generate_from_doc(
+      intent_text="登录页",
+      doc=dd_with_mobile(doc),
+      platform_class="mobile",
+    ) {
     Ok(j) => {
       assert_true(j.contains("\"spec_source\":\"design_doc\""))
       assert_true(j.contains("\"spec_extracted\":"))
@@ -60,7 +78,12 @@ test "design_doc：generate_from_doc 强制流程与来源可见" {
 test "design_doc：design_spec_compliance 四检（颜色/字号/圆角/动效）" {
   let p = Project::new()
   let doc = "## 配色\n主色 #0F766E\n背景 #F2FBF8\n卡片 #FFFFFF\n正文 #0B2A26\n## 字号\n标题 24\n正文 14\n说明 12\n## 圆角\n圆角 8 / 12 / 16\n## 动效\n时长 120 / 240 / 360 ms\n"
-  match p.generate_from_doc(intent_text="登录页", doc~) {
+  match
+    p.generate_from_doc(
+      intent_text="登录页",
+      doc=dd_with_mobile(doc),
+      platform_class="mobile",
+    ) {
     Ok(_) => ()
     Err(_) => assert_true(false)
   }
@@ -226,7 +249,12 @@ test "design_doc：夹杂角色词不抢对位（generate-doc 不再被拒）" {
   // 端到端：含夹杂词的完整文档不再被 background gap 拒绝
   let p = Project::new()
   let doc = "主色 #123456（卡片强调），背景 #FFFFFF\n正文色 #111111\n正文 15\n圆角 8 12 16\n"
-  match p.generate_from_doc(intent_text="登录页", doc~) {
+  match
+    p.generate_from_doc(
+      intent_text="登录页",
+      doc=dd_with_mobile(doc),
+      platform_class="mobile",
+    ) {
     Ok(j) => {
       assert_true(j.contains("\"spec_source\":\"design_doc\""))
       assert_eq(p.tokens.resolve_color("background"), "#ffffff")
@@ -297,7 +325,12 @@ test "design_doc：色值在前/覆盖淘汰按次/emoji 紧贴三类回归" {
   // 端到端：色值在前的 markdown 表文档不再被 generate-doc 拒绝
   let p = Project::new()
   let doc = "| 角色 | 色值 |\n| #123456 | 主色 |\n| #FFFFFF | 背景 |\n正文色 #111111\n正文 15\n圆角 8 12 16\n"
-  match p.generate_from_doc(intent_text="登录页", doc~) {
+  match
+    p.generate_from_doc(
+      intent_text="登录页",
+      doc=dd_with_mobile(doc),
+      platform_class="mobile",
+    ) {
     Ok(j) => {
       assert_true(j.contains("\"spec_source\":\"design_doc\""))
       assert_eq(p.tokens.resolve_color("primary"), "#123456")

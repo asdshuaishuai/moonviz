@@ -277,13 +277,20 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "generate_from_doc",
-    "Enforced spec workflow (0.2): extract the design spec from a DESIGN DOCUMENT (markdown: palette/typography/radius/motion/touch sections), then generate. The engine never guesses: missing key items (primary/background/text/body/radius) return design_doc_spec_gaps and nothing is generated. On success the envelope carries spec_source:\"design_doc\" + spec_extracted count; UI and interaction must then fully obey that spec (verify with design_compliance). Three words of design doc beat ten words of improvisation: the document is the provenance of the palette, type scale, radius tiers and motion beat.",
+    "Enforced spec workflow: extract the design spec from a DESIGN DOCUMENT (palette/typography/radius/motion + device section), then generate. Missing platform_class returns platform_class_ask (options wear/mobile/wide/pc/web); mobile+wide+pc auto-enables the 2in1 adaptive standard. The document must contain ## 设备适配 with one section per declared device class; missing key items return design_doc_spec_gaps/design_doc_platform_gaps and nothing is generated. On success the envelope carries spec_source:\"design_doc\" + platform_class/two_in_one; recursive layout audit hard issues and artboard-size inconsistency block delivery. Verify with design_compliance.",
     [
       s("intent", "one-sentence page intent (same grammar as generate)"),
       s(
         "doc", "design document markdown text (sections: 配色/字号/圆角/间距/动效/交互 or English equivalents)",
       ),
       so("name", "artboard name (default = template id)"),
+      s(
+        "platform_class",
+        "device classes, comma-separated: wear | mobile | wide | pc | web. Missing = platform_class_ask; mobile+wide+pc auto-enables 2in1.",
+      ),
+      so(
+        "standard", "auto (default) | 2in1 | independent — opt out of automatic 2in1",
+      ),
     ],
   )
   add(
@@ -297,7 +304,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "design_compliance",
-    "Design-spec compliance check (0.2): four machine checks — color (every fill/text must trace to the spec palette/roles), type (font sizes on the spec scale), radius (corners on the spec tiers), motion (engine motion tokens equal spec.motion, so interaction beats follow the document). Use after any generation/edit to prove the UI fully obeys the design spec.",
+    "Compliance check: six machine checks — color (fills/text trace to the spec palette/roles), type (font sizes on the spec scale), radius (corners on spec tiers), motion (engine motion tokens equal spec.motion), device (touch/pointer target, text floor, safe area, 2in1 panes by device class), layout (recursive audit hard issues + same-device-class artboard-size consistency). Use after any generation/edit to prove the UI obeys the spec and is layout-sane.",
     [s("artboard", "artboard id")],
   )
   add(

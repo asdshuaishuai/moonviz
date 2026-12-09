@@ -218,6 +218,9 @@ fn dd_sorted_unique(vals : Array[Double]) -> Array[Double] {
 ///|
 /// 从设计文档提取设计规范。缺失关键项只进 gaps，不用引擎默认值顶替。
 pub fn design_doc_extract(doc : String) -> DesignDocExtract {
+  // 逐设备类节是交互/视觉档案，不是全局 spec：剥离后提取，避免设备字号/
+  // 触控值混入 palette/typography。
+  let doc = design_doc_strip_platform_sections(doc)
   let palette : Map[String, String] = Map([])
   let extracted : Array[String] = []
   let gaps : Array[String] = []
@@ -661,19 +664,67 @@ pub fn Project::generate_from_doc(
   intent_text~ : String,
   doc~ : String,
   name~ : String = "",
+  platform_class~ : String = "",
+  standard~ : String = "auto",
 ) -> Result[String, String] {
+  // ① 设备类询问（强制）：未声明 → platform_class_ask 信封。
+  // ② 2in1：mobile+wide+pc 同时声明时自动启用（standard=independent 可退出）。
+  let plan = match
+    platform_plan_or_ask(intent_text, platform_class, standard) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  // ③ 文档逐设备类独立设计说明节（缺节拒绝生成，docs §5.4）
+  let pgaps = design_doc_platform_gaps(doc, plan)
+  if pgaps.length() > 0 {
+    return Err("design_doc_platform_gaps:" + pgaps.join("；"))
+  }
   let ex = design_doc_extract(doc)
   if ex.gaps.length() > 0 {
     return Err("design_doc_spec_gaps:" + ex.gaps.join("；"))
   }
+  // 会话态记住设备规范：comply 的 device 维度据此判定
+  self.platform_spec = platform_store(plan)
   match self.generate(spec=ex.spec_json, intent_text~, name~) {
     Err(e) => Err(e)
-    Ok(json) =>
-      // 单通道信封恒以 {"ok":true 开头——注入来源字段（同 skipped 前缀手术）
+    Ok(json) => {
+      // 强制验收：
+      // ① 递归布局审计 hard（文本溢出/图文碰撞/重叠/越界）；
+      // ② §1.11 画板尺寸一致性 hard（同设备类/同形态的页面不同尺寸）。
+      let hard = self.layout_audit_hard_summary()
+      let size_hard = self.artboard_consistency_hard_summary()
+      for h in size_hard.iter() {
+        hard.push(h)
+      }
+      if hard.length() > 0 {
+        let parts_h : Array[String] = []
+        for h in hard.iter() {
+          parts_h.push("\"" + json_escape(h) + "\"")
+        }
+        return Err(
+          "layout_audit_failed:{\"ok\":false,\"error\":\"layout_audit_failed\",\"hard\":[" +
+          parts_h.join(",") +
+          "],\"layout_audit\":" +
+          self.layout_audit_json() +
+          ",\"artboard_consistency\":" +
+          self.artboard_consistency_json() +
+          ",\"generated\":" +
+          json +
+          "}",
+        )
+      }
+      // 单通道信封恒以 {"ok":true 开头——注入来源/设备字段
       Ok(
         "{\"spec_source\":\"design_doc\",\"spec_extracted\":\{ex.extracted.length()}," +
+        platform_envelope_summary(plan) +
+        ",\"platform_sections\":\"" +
+        json_escape(platform_sections_md(plan)) +
+        "\",\"artboard_consistency\":" +
+        self.artboard_consistency_json() +
+        "," +
         json[1:].to_owned(),
       )
+    }
   }
 }
 
@@ -778,12 +829,58 @@ pub fn Project::design_spec_compliance(
       None => ()
     }
   }
+  // 5) 设备维度（仅 generate_from_doc 记录 platform_spec 时判）
+  match platform_from_store(self.platform_spec) {
+    Some(plan) =>
+      for v in platform_compliance_violations(ab, plan).iter() {
+        violations.push("device: " + v)
+      }
+    None => ()
+  }
+  // 6) 递归布局验收：只把 hard 问题并入门禁式遵从报告；
+  //    soft 问题留给 layout_audit_json 的完整清单。
+  for issue in layout_audit_document(artboard, ab.doc).iter() {
+    if issue.severity == "hard" {
+      violations.push(
+        "layout: " +
+        issue.code +
+        ": " +
+        issue.node_id +
+        " " +
+        issue.detail,
+      )
+      if violations.length() >= 12 {
+        break
+      }
+    }
+  }
+  // 7) §1.11 画板尺寸一致性（项目级 hard）
+  for issue in self.artboard_size_consistency_issues().iter() {
+    violations.push(
+      "layout: artboard_size_inconsistent: " +
+      issue.artboard +
+      " " +
+      issue.width.to_int().to_string() +
+      "×" +
+      issue.height.to_int().to_string() +
+      "（组 " +
+      issue.group +
+      " 基线 " +
+      issue.baseline_width.to_int().to_string() +
+      "×" +
+      issue.baseline_height.to_int().to_string() +
+      "）",
+    )
+    if violations.length() >= 12 {
+      break
+    }
+  }
   let ok = violations.length() == 0
   let parts : Array[String] = []
   for v in violations.iter() {
     parts.push("\"" + json_escape(v) + "\"")
   }
-  "{\"ok\":\{ok},\"checked\":[\"color\",\"type\",\"radius\",\"motion\"],\"violations\":[" +
+  "{\"ok\":\{ok},\"checked\":[\"color\",\"type\",\"radius\",\"motion\",\"device\",\"layout\"],\"violations\":[" +
   parts.join(",") +
   "]}"
 }

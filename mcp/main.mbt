@@ -458,10 +458,32 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       if doc == "" {
         return err_json("missing doc (design document markdown)")
       }
-      match p.generate_from_doc(intent_text=intent, doc~, name~) {
+      let platform_class = extract_arg_string(request_line, "platform_class")
+      let standard = extract_arg_string(request_line, "standard")
+      match
+        p.generate_from_doc(
+          intent_text=intent,
+          doc~,
+          name~,
+          platform_class~,
+          standard=if standard == "" { "auto" } else { standard },
+        ) {
         Ok(json) => json
         Err(e) =>
-          if e.has_prefix("design_doc_spec_gaps:") {
+          if e.has_prefix("platform_class_ask:") {
+            e[19:].to_owned()
+          } else if e.has_prefix("design_doc_platform_gaps:") {
+            let raw = e[25:].to_owned()
+            let parts_p : Array[String] = []
+            for g in raw.split("；").iter() {
+              parts_p.push("\"" + @core.json_escape(g.to_owned()) + "\"")
+            }
+            "{\"ok\":false,\"error\":\"design_doc_platform_gaps\",\"gaps\":[" +
+            parts_p.join(",") +
+            "]}"
+          } else if e.has_prefix("layout_audit_failed:") {
+            e[20:].to_owned()
+          } else if e.has_prefix("design_doc_spec_gaps:") {
             let ex = @core.design_doc_extract(doc)
             let parts_g : Array[String] = []
             for g in ex.gaps.iter() {
