@@ -499,5 +499,21 @@
       "editorial",
       "playful"
     ]
+  },
+  "rules": {
+    "artboard_consistency": {
+      "scope": "same device class + same form factor/orientation",
+      "rule": "all independent page artboards must have exactly equal width and height",
+      "baseline": "first declared board or device-class canvas; project baseline overrides",
+      "exceptions": [
+        "modal",
+        "sheet",
+        "overlay",
+        "component preview"
+      ],
+      "violation": "artboard_size_inconsistent",
+      "severity": "hard",
+      "group_key": "device_class + form_factor"
+    }
   }
 }
