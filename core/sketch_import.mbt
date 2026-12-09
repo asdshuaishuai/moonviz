@@ -433,6 +433,8 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
     }
   }
   let (design_spec, spec_gaps) = sk_build_spec(stats)
+  // spec 第一权威：识别稿随项目生效（critique/norms/重生成读 project.design_spec）
+  project.design_spec = design_spec
   let recognized = sketch_recognize(project)
   Ok({
     project,

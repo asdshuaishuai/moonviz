@@ -290,6 +290,8 @@ test "sketch: 设计 spec 识别（source=sketch）与缺口上报" {
     Err(e) => fail("导入失败：" + e)
   }
   let spec = imported.design_spec
+  // 识别稿随项目生效（后续 critique/norms/重生成读 project.design_spec）
+  assert_eq(imported.project.design_spec, spec)
   assert_true(spec.contains("\"v\":1"))
   assert_true(spec.contains("\"source\":\"sketch\""))
   // 画板背景（白）成为 palette.background；浅色卡面成为 surface

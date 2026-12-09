@@ -306,7 +306,9 @@ v1 按画板宽高等距归组：
 - **typography.body**：字号众数；`h1` = 最大字号，`caption` = 最小字号；
 - **radius.sm/md/lg**：圆角（0 < r < 999）排序后的 min / 中位 / max；
 - **gaps**：`palette.*` / `typography.body` / `radius.sm` 等键名，供 Agent
-  按语义补全；引擎不内置领域样例数据（AGENTS 红线）。
+  按语义补全；引擎不内置领域样例数据（AGENTS 红线）；
+- 识别稿同时写入 `project.design_spec`，后续 critique / norms / 重生成按同一份
+  spec 判定，不需要宿主手工转存。
 
 **后置（未实现，仍按 §7.4.3 目标口径演进）**：按面积加权聚类、描边/阴影识别、
 `(size,weight)` 联合字号阶、`spacing`/`elevation` 输出、多 run 文本；
