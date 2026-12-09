@@ -34,7 +34,7 @@
   （color/type/radius/motion/platform/layout）——交互节拍必须等于 spec.motion
   令牌，递归布局审计不得有 hard 问题（文本溢出/图文碰撞/部分重叠），
   UI 的设计、交互与布局**完全遵守**设计规范。
-- 测试矩阵：默认目标 418 / `--target native` 437，全绿；双 wasm ABI 断言
+- 测试矩阵：默认目标 421 / `--target native` 440，全绿；双 wasm ABI 断言
   （classic 78 实导 / gc 77）+ 组件表一致性自校验通过。
 
 ## 0.1.11 新特性

@@ -1047,6 +1047,10 @@ generate-doc <意图> doc=<b64> [as <name>]
   include_fold_pad=<none|fold|pad|both>
   harmony_2in1=<true|false>
   standard=<unified|independent|[platform:independent,...]>
+
+platform-variants <source_ab> platform_class=… [include_fold_pad=…]
+  [harmony_2in1=…] [standard=…]   # 同族平台变体（三套画布 + [平台] 标签）
+layout-audit [ab]                  # 递归布局审计 JSON
 ```
 
 ### 6.2 追问信封
@@ -1099,20 +1103,29 @@ login-demo 的逐板截图 + DOM 几何审计）。
    `harmony_2in1=` / `standard=`，ask 信封直出 JSON；
 3. MCP `generate_from_doc` 已透传四项参数，ask/layout 失败信封不包 `err_json`；
 4. `design_compliance` 已扩到六项（含 platform + layout）；
-5. 5 处旧测试已补平台参数，全部 437 测试绿；
+5. 5 处旧测试已补平台参数，全部 440 测试绿；
 6. `design_doc_extract` 已剥离 `## 平台适配` 伞节（平台数值不污染全局 spec）；
+7. spec 键别名已统一：`apply_spec_tokens` 同时接受 `text`/`text_primary`、
+   `muted`/`text_secondary`、`surfaceVariant`/`surface_variant`（测试锚点
+   `design_spec：text_primary/...`）；
+8. `platform_spec` 随**项目 JSON** 往返（宿主保存/恢复）；canonical MBT 仍不
+   承载（文档自身带逐平台节，平台态是会话/工程元数据）；
 9. HarmonyPC 别名已补 `harmonyos pc`；
-10. 多平台遵从按画板名 `[平台]` 标签选择档案；无标签回退第一个移动平台。
+10. 多平台遵从按画板名 `[平台]` 标签选择档案；无标签回退第一个移动平台；
+11. `platform-variants <ab>` 已能同族生成平台变体：正确画布尺寸 +
+    `[平台]` 板名 + 几何/字号等比适配 + 逐板布局审计（移动三套、PC 三套、
+    穿戴三套）；跨族（手机→PC）不自动克隆；
+12. 2in1 已作用于档案选择/美学标签/逐平台节；鸿蒙手机/pad/PC 标 `2in1`。
 
 仍待办：
 
-7. `design_doc_extract` 的 `text_primary`/`text_secondary`/`surface_variant`
-   与 `apply_spec_tokens` 的 `text`/`muted`/`surfaceVariant` 键名未统一；
-8. `platform_spec` 仍不随 canonical MBT 持久化（会话态；文档自身带逐平台节）；
-11. 平台专属画板（iOS/Android/Harmony 三套独立产物）尚未自动生成——
-   当前由 Agent 按逐平台节分别 produce，引擎只做遵从校验；
-12. 2in1 只作用于档案/美学标签，尚未自动生成窗口化/分栏变体；
-13. 无头截图基线像素比对为本地能力（CI 只跑几何审计，规避跨平台字体差异）。
+- **跨族重设计**：手机内容不会自动变成 PC/穿戴设计；`platform-variants`
+  只做同族画布适配，跨族由 Agent 按 §5 逐平台节重设计；
+- **2in1 窗口化/分栏变体**：当前只有统一标准标签与美学，不自动生成
+  多窗口/分栏布局；
+- **平台专属内容语义**：变体继承源板文案/结构，平台差异化文案与信息架构
+  仍需 Agent 填写；
+- **像素基线**：CI 只跑几何审计；本地有基线时做像素回归，规避跨平台字体差异。
 
 ---
 

@@ -1572,3 +1572,289 @@ pub fn platform_from_store(s : String) -> PlatformPlan? {
     Err(_) => None
   }
 }
+
+///|
+/// 平台典型画板尺寸（宽×高）：逐平台产物的画布基准。
+pub fn platform_canvas(kind : PlatformKind) -> (Double, Double) {
+  match kind {
+    IOS => (390.0, 844.0)
+    Android => (360.0, 800.0)
+    HarmonyPhone => (360.0, 780.0)
+    Mac => (1440.0, 900.0)
+    Win => (1280.0, 800.0)
+    HarmonyPC => (1280.0, 800.0)
+    Web => (1440.0, 900.0)
+    WatchApple => (396.0, 484.0)
+    WatchAndroid => (454.0, 454.0)
+    HarmonyWatch => (466.0, 466.0)
+    Foldable => (884.0, 1104.0)
+    Tablet => (768.0, 1024.0)
+  }
+}
+
+///|
+/// 变体族：跨族不自动克隆（手机内容不能直接当 PC 设计），只做同族
+/// 平台间的画布/尺寸适配；跨族由 Agent 重设计。
+fn platform_variant_family(kind : PlatformKind) -> String {
+  if platform_is_pc(kind) {
+    "pc"
+  } else if platform_is_wear(kind) {
+    "wear"
+  } else if platform_index(kind) == platform_index(Web) {
+    "web"
+  } else {
+    "mobile"
+  }
+}
+
+///|
+fn pv_scale_size(s : SizeSpec, f : Double) -> SizeSpec {
+  match s {
+    Fixed(v) => Fixed(v * f)
+    _ => s
+  }
+}
+
+///|
+fn pv_scale_pos_x(p : PosSpec, f : Double) -> PosSpec {
+  match p {
+    Fixed(v) => Fixed(v * f)
+    AlignStart(v) => AlignStart(v * f)
+    _ => p
+  }
+}
+
+///|
+fn pv_scale_pos_y(p : PosSpec, f : Double) -> PosSpec {
+  match p {
+    Fixed(v) => Fixed(v * f)
+    AlignStart(v) => AlignStart(v * f)
+    _ => p
+  }
+}
+
+///|
+/// 递归复制子树（保持父子层级；节点 id 在各自 Document 内唯一即可）。
+fn pv_copy_subtree(
+  src : Document,
+  dst : Document,
+  id : String,
+  parent_id : String,
+) -> Unit {
+  match src.nodes.get(id) {
+    None => ()
+    Some(n) => {
+      let _ = dst.insert_node({ ..n, children: [] }, parent_id)
+      for cid in n.children.iter() {
+        pv_copy_subtree(src, dst, cid, id)
+      }
+    }
+  }
+}
+
+///|
+/// 样式随几何等比缩放：字号/圆角/描边/模糊跟着走，避免「盒缩字不缩」
+/// 造成文本裁切（布局审计 hard）。
+fn pv_scale_styles(doc : Document, f : Double) -> Unit {
+  if f <= 0.0 || (f - 1.0).abs() < 0.001 {
+    return
+  }
+  for id in doc.nodes.keys() {
+    if id == doc.root_id {
+      continue
+    }
+    let _ = doc.update_node(id, fn(n) {
+      let st = n.style
+      {
+        ..n,
+        style: {
+          ..st,
+          font_size: st.font_size * f,
+          corner_radius: st.corner_radius * f,
+          stroke_width: st.stroke_width * f,
+          blur: st.blur * f,
+        },
+      }
+    })
+  }
+}
+
+///|
+/// 从 source 板生成同族平台变体：正确画布尺寸 + `[平台标签]` 板名 +
+/// 几何/样式等比适配。跨族（手机→PC）不生成，留给 Agent 重设计。
+/// 变体仍走递归布局审计，hard 数随信封上报（不阻断：这是待精修稿）。
+pub fn Project::generate_platform_variants(
+  self : Project,
+  source~ : String,
+  plan~ : PlatformPlan,
+) -> Result[String, String] {
+  let src = match self.artboards.get(source) {
+    None => return Err("unknown_artboard:" + source)
+    Some(a) => a
+  }
+  // 源族：优先读板名 [key] 标签，否则按画布宽度猜（>=1000 → pc）
+  let mut src_family = if src.width >= 1000.0 { "pc" } else { "mobile" }
+  let lower = src.name.to_lower()
+  for k in plan.kinds.iter() {
+    let tag = "[" + platform_key(k) + "]"
+    if lower.contains(tag) {
+      src_family = platform_variant_family(k)
+    }
+  }
+  let variants : Array[String] = []
+  let skipped : Array[String] = []
+  for kind in plan.kinds.iter() {
+    let fam = platform_variant_family(kind)
+    if fam != src_family {
+      skipped.push("\"" + platform_key(kind) + "\"")
+      continue
+    }
+    let (tw, th) = platform_canvas(kind)
+    let display_name = src.name + " [" + platform_key(kind) + "]"
+    let vid = sanitize_id(source + "_" + platform_key(kind))
+    if self.artboards.contains(vid) {
+      // 重跑幂等：先删旧板再建
+      self.artboards.remove(vid)
+    }
+    let legacy = sanitize_id(display_name)
+    if legacy != vid && self.artboards.contains(legacy) {
+      self.artboards.remove(legacy)
+    }
+    let ab = self.create_artboard(name=vid, width=tw, height=th)
+    match self.artboards.get(ab) {
+      None => ()
+      Some(vab) => {
+        // 板名带 [平台] 标签（comply 按标签选档案），id 保持稳定短名
+        self.artboards.set(ab, { ..vab, name: display_name })
+        // 复制源树
+        match src.doc.nodes.get(src.doc.root_id) {
+          None => ()
+          Some(r) =>
+            for cid in r.children.iter() {
+              pv_copy_subtree(src.doc, vab.doc, cid, vab.doc.root_id)
+            }
+        }
+        // 根尺寸
+        let _ = vab.doc.update_node(vab.doc.root_id, fn(n) {
+          { ..n, width: Fixed(tw), height: Fixed(th) }
+        })
+        let root_layout = match vab.doc.nodes.get(vab.doc.root_id) {
+          Some(rn) => rn.layout
+          None => None
+        }
+        match root_layout {
+          None => {
+            // 绝对定位：复用响应式等比缩放 + 居中
+            let bp : Breakpoint = {
+              name: "platform",
+              width: tw,
+              height: th,
+              columns: 12,
+              description: "",
+            }
+            // 先算缩放因子（与 adapt_absolute 同口径：margin 24 / cap 3）
+            let layout = solve(vab.doc)
+            let mut min_x = 1.0e18
+            let mut min_y = 1.0e18
+            let mut max_x = -1.0e18
+            let mut max_y = -1.0e18
+            let mut has = false
+            for id in vab.doc.nodes.keys() {
+              if id != vab.doc.root_id {
+                match layout.rect_of(id) {
+                  Some(r) => {
+                    has = true
+                    if r.x < min_x {
+                      min_x = r.x
+                    }
+                    if r.y < min_y {
+                      min_y = r.y
+                    }
+                    if r.x + r.width > max_x {
+                      max_x = r.x + r.width
+                    }
+                    if r.y + r.height > max_y {
+                      max_y = r.y + r.height
+                    }
+                  }
+                  None => ()
+                }
+              }
+            }
+            if has && max_x > min_x && max_y > min_y {
+              let sx = (tw - 48.0) / (max_x - min_x)
+              let sy = (th - 48.0) / (max_y - min_y)
+              let mut f = if sx < sy { sx } else { sy }
+              if f > 3.0 {
+                f = 3.0
+              }
+              adapt_absolute(vab.doc, bp)
+              pv_scale_styles(vab.doc, f)
+            }
+          }
+          Some(_) => {
+            // 栈布局：根改尺寸即重排；宽高/字号按比例缩放
+            let sx = if src.width > 0.0 { tw / src.width } else { 1.0 }
+            let sy = if src.height > 0.0 { th / src.height } else { 1.0 }
+            let mut f = if sx < sy { sx } else { sy }
+            if f > 1.5 {
+              f = 1.5
+            }
+            for id in vab.doc.nodes.keys() {
+              if id == vab.doc.root_id {
+                continue
+              }
+              let _ = vab.doc.update_node(id, fn(n) {
+                {
+                  ..n,
+                  width: pv_scale_size(n.width, sx),
+                  height: pv_scale_size(n.height, sy),
+                  x: pv_scale_pos_x(n.x, sx),
+                  y: pv_scale_pos_y(n.y, sy),
+                }
+              })
+            }
+            pv_scale_styles(vab.doc, f)
+          }
+        }
+        // 变体审计（只报不阻断）
+        let audit = layout_audit_document(vid, vab.doc)
+        let mut hard = 0
+        for i in audit.iter() {
+          if i.severity == "hard" {
+            hard = hard + 1
+          }
+        }
+        variants.push(
+          "{\"artboard\":\"" +
+          json_escape(vid) +
+          "\",\"platform\":\"" +
+          platform_key(kind) +
+          "\",\"width\":" +
+          tw.to_int().to_string() +
+          ",\"height\":" +
+          th.to_int().to_string() +
+          ",\"hard\":" +
+          hard.to_string() +
+          "}",
+        )
+      }
+    }
+  }
+  if variants.length() == 0 {
+    return Err("platform_variants_empty:同族平台不在 plan 内")
+  }
+  Ok(
+    "{\"ok\":true,\"source\":\"" +
+    json_escape(source) +
+    "\",\"family\":\"" +
+    src_family +
+    "\",\"harmony_2in1\":" +
+    (if plan.harmony_2in1 { "true" } else { "false" }) +
+    ",\"variants\":[" +
+    variants.join(",") +
+    "],\"skipped\":[" +
+    skipped.join(",") +
+    "]}",
+  )
+}

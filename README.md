@@ -44,7 +44,7 @@ and breathing room, and a complete animation + interaction system.**
   generated UI (color/type/radius/motion/platform/layout) — interaction timing
   must equal the spec's motion tokens, and the recursive layout audit must be
   free of hard issues (text overflow / image-text collision / partial overlap).
-- Test matrix: default target 418 / `--target native` 437, all green; dual wasm
+- Test matrix: default target 421 / `--target native` 440, all green; dual wasm
   ABI assertions (classic 78 exports incl. memory / gc 77) and the component
   table consistency self-check pass.
 

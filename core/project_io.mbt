@@ -23,7 +23,9 @@ pub fn Project::to_project_json(self : Project) -> String {
       None => ()
     }
   }
-  sb.write_string("]}")
+  sb.write_string(
+    "],\"platform_spec\":\"" + json_escape(self.platform_spec) + "\"}",
+  )
   sb.to_string()
 }
 
@@ -85,6 +87,8 @@ pub fn Project::from_project_json(
         None => ()
       }
     }
+    // 平台会话态随项目 JSON 往返（canonical MBT 不承载；宿主保存/恢复用）
+    self.platform_spec = jstr_field(text, "platform_spec")
     self.revision = self.revision + 1
     Ok(())
   }

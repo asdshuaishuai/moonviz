@@ -175,3 +175,65 @@ test "platform: 触控闸与字号下限违规定位" {
     Err(e) => fail(e)
   }
 }
+
+///|
+/// platform_spec 随项目 JSON 往返（宿主保存/恢复；canonical MBT 不承载）。
+test "platform: platform_spec 项目 JSON 往返" {
+  let p = Project::new()
+  let _ = p.create_artboard(name="a")
+  p.platform_spec = "platform_class=mobile;include_fold_pad=none;harmony_2in1=false;standard=unified"
+  let js = p.to_project_json()
+  let q = Project::new()
+  match q.from_project_json(js) {
+    Ok(_) => assert_eq(q.platform_spec, p.platform_spec)
+    Err(e) => fail("项目 JSON 载入失败：" + e)
+  }
+}
+
+///|
+/// 平台变体：同族克隆 + 画布尺寸 + [平台] 标签；跨族跳过。
+test "platform: 同族平台变体生成（移动/PC）" {
+  let p = Project::new()
+  let base = match p.apply_template(template_id="login", width=390.0, height=844.0) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  match platform_plan_or_ask("登录页", "mobile", "none", "", "unified") {
+    Ok(plan) => {
+      let j = match p.generate_platform_variants(source=base, plan~) {
+        Ok(x) => x
+        Err(e) => fail(e)
+      }
+      assert_true(j.contains("\"login_ios\""))
+      assert_true(j.contains("\"login_android\""))
+      assert_true(j.contains("\"login_harmony_phone\""))
+      assert_true(j.contains("\"hard\":0"))
+      let ios = match p.artboards.get(base + "_ios") {
+        Some(a) => a
+        None => fail("缺 t_ios")
+      }
+      assert_eq(ios.width, 390.0)
+      assert_true(ios.name.contains("[ios]"))
+    }
+    Err(e) => fail(e)
+  }
+  // PC 三套独立画布
+  let p2 = Project::new()
+  let base2 = match p2.apply_template(template_id="pc_app", width=1280.0, height=800.0) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  match platform_plan_or_ask("后台", "pc", "", "", "") {
+    Ok(plan) => {
+      let j = match p2.generate_platform_variants(source=base2, plan~) {
+        Ok(x) => x
+        Err(e) => fail(e)
+      }
+      assert_true(j.contains("\"pc_app_mac\""))
+      assert_true(j.contains("\"pc_app_win\""))
+      assert_true(j.contains("\"pc_app_harmony_pc\""))
+      assert_eq(p2.artboards.get(base2 + "_mac").unwrap().width, 1440.0)
+    }
+    Err(e) => fail(e)
+  }
+}

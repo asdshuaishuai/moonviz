@@ -331,3 +331,17 @@ test "design_doc：色值在前/覆盖淘汰按次/emoji 紧贴三类回归" {
     }
   }
 }
+
+///|
+/// 提取文档用 text_primary/text_secondary/surface_variant 键；apply_spec_tokens
+/// 必须同时认基础 7 键与提取键（§6.5 #7 别名统一）。
+test "design_spec：text_primary/text_secondary/surface_variant 别名落令牌" {
+  let p = Project::new()
+  let spec = "{\"v\":1,\"palette\":{\"primary\":\"#0f766e\",\"background\":\"#f2fbf8\",\"surface\":\"#ffffff\",\"text_primary\":\"#0b2a26\",\"text_secondary\":\"#3f5d57\",\"surface_variant\":\"#e8eaf6\",\"error\":\"#c2410c\"}}"
+  let applied = p.apply_spec_tokens(spec)
+  assert_true(applied >= 6)
+  assert_eq(p.tokens.resolve_color("text_primary"), "#0b2a26")
+  assert_eq(p.tokens.resolve_color("text_secondary"), "#3f5d57")
+  assert_eq(p.tokens.resolve_color("surface_variant"), "#e8eaf6")
+  assert_eq(p.tokens.resolve_color("error"), "#c2410c")
+}

@@ -788,6 +788,50 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
             }
         }
       }
+    "platform-variants" =>
+      if parts.length() < 2 {
+        cli_err(
+          "usage: platform-variants <source_ab> platform_class=<all|web|mobile|wear|pc[,..]> [include_fold_pad=<none|fold|pad|both>] [harmony_2in1=<true|false>] [standard=<unified|independent>]",
+        )
+      } else {
+        let source = parts[1]
+        let mut platform_class = ""
+        let mut include_fold_pad = ""
+        let mut harmony_2in1 = ""
+        let mut standard = ""
+        let mut i = 2
+        while i < parts.length() {
+          if parts[i].has_prefix("platform_class=") {
+            platform_class = parts[i][15:].to_owned()
+          } else if parts[i].has_prefix("include_fold_pad=") {
+            include_fold_pad = parts[i][17:].to_owned()
+          } else if parts[i].has_prefix("harmony_2in1=") {
+            harmony_2in1 = parts[i][13:].to_owned()
+          } else if parts[i].has_prefix("standard=") {
+            standard = parts[i][9:].to_owned()
+          }
+          i = i + 1
+        }
+        match
+          @core.platform_plan_or_ask(
+            "",
+            platform_class,
+            include_fold_pad,
+            harmony_2in1,
+            standard,
+          ) {
+          Err(e) =>
+            match @core.platform_ask_payload(e) {
+              Some(payload) => payload
+              None => cli_err(e)
+            }
+          Ok(plan) =>
+            match p.generate_platform_variants(source~, plan~) {
+              Ok(json) => json
+              Err(e) => cli_err(e)
+            }
+        }
+      }
     "layout-audit" => {
       let ab = if parts.length() >= 2 { parts[1] } else { "" }
       p.layout_audit_json(artboard=ab)
@@ -1466,6 +1510,7 @@ fn cli_help() -> String {
   "  spec-extract doc=<b64(设计文档)>  Extract design spec JSON from a design document (palette/typography/radius/motion/touch), gaps reported\n" +
   "  comply <ab>          Compliance check (color/type/radius/motion/platform/recursive layout) — the UI must obey the spec and be layout-sane\n" +
   "  layout-audit [ab]    Recursive layout audit JSON (text overflow/image-text collision/overlap/spacing); empty board = all\n" +
+  "  platform-variants <ab> platform_class=…  Generate same-family platform variants (tagged [key], resized + scaled)\n" +
   "  ops-batch-b64 <b64>  Apply newline-separated ops in ONE call (base64; aborts at first error with index)\n" +
   "  export-design-system <ab>  Export extracted design system (tokens JSON + CSS custom properties)\n" +
   "  autofill <ab>        Materialize the infer_missing report as real nodes, then auto_fix settles layout\n" +
