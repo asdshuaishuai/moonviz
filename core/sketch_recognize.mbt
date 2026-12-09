@@ -242,10 +242,69 @@ fn sk_rec_board(
 }
 
 ///|
-/// 识别整个导入项目：组件候选 + 无出边 flow 板的交互缺口。
+fn sk_rec_trim_seps(text : String) -> String {
+  let mut start = 0
+  let mut end = text.length()
+  while start < end {
+    let c = text[start:start + 1].to_owned()
+    if c == "_" || c == "-" || c == "/" || c == ":" || c == " " {
+      start = start + 1
+    } else {
+      break
+    }
+  }
+  while end > start {
+    let c = text[end - 1:end].to_owned()
+    if c == "_" || c == "-" || c == "/" || c == ":" || c == " " {
+      end = end - 1
+    } else {
+      break
+    }
+  }
+  text[start:end].to_owned()
+}
+
+///|
+/// 状态候选（docs/14 §7.4.5）：图层名含 pressed/disabled/hover/active 时，
+/// 上报 base 名称与状态，交给 Agent 建 ComponentStateDef；只报告不落模型。
+fn sk_rec_states(
+  board_id : String,
+  doc : Document,
+  out : Array[String],
+) -> Unit {
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      Some(n) => {
+        let lower = n.name.to_lower()
+        for token in ["pressed", "disabled", "hover", "active"] {
+          if lower.contains(token) {
+            let base = sk_rec_trim_seps(lower.split(token).collect().join(""))
+            out.push(
+              "{\"board\":\"" +
+              board_id +
+              "\",\"node\":\"" +
+              id +
+              "\",\"state\":\"" +
+              token +
+              "\",\"base\":\"" +
+              base +
+              "\",\"confidence\":\"low\"}",
+            )
+            break
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+///|
+/// 识别整个导入项目：组件候选 + 状态候选 + 无出边 flow 板的交互缺口。
 /// 输出 JSON（数组空集为 `[]`），供 `sketch_import_summary_json` 复用。
 pub fn sketch_recognize(project : Project) -> String {
   let hits : Map[String, (String, String)] = Map([])
+  let states : Array[String] = []
   let board_ids : Array[String] = []
   for bid in project.artboards.keys() {
     board_ids.push(bid)
@@ -264,6 +323,18 @@ pub fn sketch_recognize(project : Project) -> String {
   for bid in board_ids.iter() {
     let meta = project.artboards.get(bid).unwrap()
     sk_rec_board(meta.width, meta.height, meta.doc, meta.doc.root_id, hits)
+    sk_rec_states(bid, meta.doc, states)
+  }
+  // 状态候选按 board/node 稳定排序
+  let sn = states.length()
+  for a in 0..<sn {
+    for b in 0..<(sn - 1 - a) {
+      if states[b] > states[b + 1] {
+        let tmp = states[b]
+        states[b] = states[b + 1]
+        states[b + 1] = tmp
+      }
+    }
   }
   // 组件候选按 node id 排序输出
   let ids : Array[String] = []
@@ -324,6 +395,8 @@ pub fn sketch_recognize(project : Project) -> String {
   }
   "{\"v\":1,\"source\":\"sketch\",\"components\":[" +
   comps.join(",") +
+  "],\"states\":[" +
+  states.join(",") +
   "],\"unmatched\":[],\"interaction_gaps\":[" +
   gaps.join(",") +
   "]}"

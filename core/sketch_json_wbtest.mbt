@@ -237,12 +237,25 @@ fn sk_test_component_archive_bytes() -> Bytes {
     "," +
     text("TABBAR_TXT", "HomeTab", 20.0, 20.0, 80.0, 24.0, "Home"),
   )
+  let pressed = group(
+    "BTN2",
+    "Button/pressed",
+    24.0,
+    470.0,
+    342.0,
+    48.0,
+    rect("BTN2_BG", "PressedBg", 0.0, 0.0, 342.0, 48.0, 8.0, blue) +
+    "," +
+    text("BTN2_TXT", "PressedLabel", 121.0, 12.0, 100.0, 24.0, "Continue"),
+  )
   let art = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Demo\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
     app_bar +
     "," +
     card +
     "," +
     button +
+    "," +
+    pressed +
     "," +
     tab_bar +
     "]}"
@@ -275,6 +288,7 @@ test "sketch: 组件/交互识别只报告候选（app_bar/card/button/tab_bar�
   assert_true(rec.contains("\"kind\":\"card\",\"confidence\":\"high\""))
   assert_true(rec.contains("\"kind\":\"button\",\"confidence\":\"high\""))
   assert_true(rec.contains("\"kind\":\"tab_bar\",\"confidence\":\"high\""))
+  assert_true(rec.contains("\"state\":\"pressed\",\"base\":\"button\""))
   assert_true(rec.contains("\"unmatched\":[]"))
   // 单板 = 入口板，无出边 flow 不报缺口
   assert_true(rec.contains("\"interaction_gaps\":[]"))

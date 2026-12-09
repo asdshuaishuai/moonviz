@@ -286,8 +286,8 @@ v1 按画板宽高等距归组：
 | `card` | 容器 ≥200×90、有文本子层、背景子层圆角 ≥8 | 有阴影/描边或圆角 ≥12 → high，否则 low |
 | `list_item` | 同父 ≥3 个同宽同高的行（40–96 高） | low |
 
-- `unmatched` v1 保持 `[]`（未识别符号仍进 `lossy`）；状态识别
-  （pressed/disabled）与组件替换未实现；
+- `unmatched` v1 保持 `[]`（未识别符号仍进 `lossy`）；图层名状态候选见
+  §7.4.5；组件替换未实现；
 - 交互缺口：非入口板没有出边 flow → `interaction_gaps[]` 报
   `{"board":…,"missing":["outgoing_flow"]}`（只报告，norms 仍独立判卡死页）。
 
@@ -328,8 +328,9 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 - 图层名含 `pressed/disabled/hover/active` → 直接映射状态；
 - Sketch 不编码手势/长按/滚动终点：识别不到就报 `interaction_gaps`，
   由 Agent 按 §3/§5 补，不臆造；
-- v1 只实现「非入口板无出边 flow」缺口；状态识别（同名多实例文本/可见性差异、
-  图层名 `pressed/disabled/hover/active`）尚未实现，按 §7.8.5 后置。
+- v1 实现两类：非入口板无出边 flow → `interaction_gaps`；图层名含
+  `pressed/disabled/hover/active` → `states[]`（`{board,node,state,base,
+  confidence:"low"}`，只报告）。同名多实例文本/可见性差异推断状态仍后置。
 
 ### 7.5 修改与回写
 

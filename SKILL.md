@@ -149,7 +149,7 @@ recursive layout audit and same-device-class artboard-size consistency ·
 `artboard-consistency` reports grouped canvas-size mismatches ·
 `platform-variants <ab> platform_class=...` generates same-family variants ·
 `sketch-inspect-b64 <b64>` recognizes a .sketch without loading (device classes +
-`design_spec` draft + `spec_gaps` + report-only component candidates) ·
+`design_spec` draft + `spec_gaps` + report-only component/state candidates) ·
 `sketch-import-b64 <b64>` imports a .sketch into the session ·
 `sketch-export-b64` exports the current project as a deterministic .sketch ·
 `sketch-patch-b64 <b64>` patches the original archive (unknown fields preserved) ·
