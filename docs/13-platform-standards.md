@@ -591,15 +591,20 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 
 ---
 
-## 7. Sketch 互操作（保留，重新设计）
+## 7. Sketch 互操作（v1 已落地）
 
-Sketch 的格式调研与 v1 契约已归档到 `docs/14-sketch-interop.md`。
-本版只保留定位：
+Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop.md`。
+**v1 已实现**：`core/sketch_archive/json/import/export` + CLI
+`sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64`（MCP 后置）。
 
 - `.sketch` 是适配器，不是第二事实源；`.mbt.md` 仍是唯一事实源；
 - 导入 → 统一设备类识别 → 生成 → 导出，不按平台分叉；
-- 实现顺序：ZIP/JSON 读写 → 导入映射 → 导出 → 回写；MCP 后置；
-- 旧 12 平台契约中的平台候选识别改为**设备类候选**（wear/mobile/wide/pc/web）。
+- 实现顺序：ZIP/JSON 读写 → 导入映射 → 导出 → 回写；v1 已完成前三步，
+  补丁回写与 MCP 工具后置；
+- 平台候选识别已改为**设备类候选**（wear/mobile/wide/pc/web），导入板按
+  画布尺寸归组；
+- v1 已支持 artboard/group/text/rect/oval/bitmap/tap flow；symbol/Smart Layout/
+  自由路径/渐变/补丁回写按 `docs/14` 的 lossy 列表降级。
 
 ---
 

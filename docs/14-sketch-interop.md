@@ -1,14 +1,22 @@
 # Sketch 文件格式互操作（调研稿）
 
-> 状态：从 v2 平台标准中剥离保留。12 平台契约已回滚；本文档作为格式知识、
-> 映射表与实现参考保留，**待统一设备类标准（docs/13）落地后按新模型重新设计
-> 导入/识别/导出契约**。文中「平台候选」将改为「设备类候选」（wear/mobile/
-> wide/pc/web），「逐平台」将改为「逐设备类」。以下编号沿用原 v2 §7。
+> 状态：**v1 已实现（2026-12-09）**。已按统一设备类模型落地：
+> `core/sketch_archive.mbt`（ZIP/JSON/限额/路径校验）、`core/sketch_json.mbt`
+> （字段/颜色/样式/UUID）、`core/sketch_import.mbt`（artboard/group/text/rect/
+> oval/bitmap/flow → Project）、`core/sketch_export.mbt`（Project → v123 archive，
+> 确定性 UUID/条目序）；CLI `sketch-import-b64` / `sketch-inspect-b64` /
+> `sketch-export-b64`。
+>
+> v1 已支持：artboard、group、text、rectangle/oval、bitmap（data URL）、tap flow、
+> 背景色、基础填充/描边/圆角/透明度/可见性、ZIP 限额与路径穿越拒绝。
+> v1 未支持：symbol 覆盖（摊平为 Group）、Smart Layout、自由路径/布尔/蒙版
+> （外接框降级）、渐变（首色）、补丁回写、MCP 工具、官方 schema/golden fixtures。
+> 以下编号沿用原 v2 §7，作为字段参考。
 
 ## 7. Sketch 文件格式互操作（导入 / 修改 / 识别 / 导出）
 
 > **定位**：`.sketch` 是存量 UI 稿最常用的交换格式。本节把「Sketch 资产 →
-> MoonViz 唯一事实源 → 按平台标准再设计 → 回写 .sketch」的契约固定下来。
+> MoonViz 唯一事实源 → 按设备类标准再设计 → 回写 .sketch」的契约固定下来。
 > **Sketch 是适配器，不是第二事实源**；`.mbt.md` 仍是唯一事实源（AGENTS.md）。
 >
 > **基线**：格式代际 `version: 123`（Sketch 62 代际；官方 fixtures 由 63.1 保存），

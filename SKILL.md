@@ -148,6 +148,9 @@ UI+interaction obedience (color/type/radius/motion/device/layout) including
 recursive layout audit and same-device-class artboard-size consistency ·
 `artboard-consistency` reports grouped canvas-size mismatches ·
 `platform-variants <ab> platform_class=...` generates same-family variants ·
+`sketch-inspect-b64 <b64>` recognizes a .sketch without loading ·
+`sketch-import-b64 <b64>` imports a .sketch into the session ·
+`sketch-export-b64` exports the current project as a deterministic .sketch ·
 `theme <name>` (`light dark high_contrast sepia nord sunset apple apple_dark harmony harmony_dark vivid editorial playful`;
 aliases `ios`/`苹果` → apple, `鸿蒙`/`harmonyos` → harmony, plus a dark word → dark preset) ·
 `token <name> <value>` (COLOR tokens ONLY — `primary`, `on_primary`,

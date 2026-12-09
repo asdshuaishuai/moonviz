@@ -36,7 +36,12 @@
   `platform_class`/`two_in_one`；`comply <ab>`（`design_compliance`）做六项
   校验（color/type/radius/motion/device/layout），含递归布局审计与 §1.11
   画板尺寸一致性 hard 底线：同设备类/同形态的所有独立页面画板必须同尺寸。
-- 测试矩阵：默认目标 425 / `--target native` 444，全绿；双 wasm ABI 断言
+- **Sketch 互操作（v1）**——`sketch-import-b64` 导入 `.sketch`（v123 基线）
+  到会话；`sketch-inspect-b64` 只识别不落项目；`sketch-export-b64` 重新生成
+  确定性 ZIP（UUID/条目序稳定）。v1 支持 artboard/group/text/rect/oval/
+  bitmap（data URL）/tap flow；symbol/Smart Layout/自由路径/渐变/补丁回写
+  进 `lossy` 并后置。
+- 测试矩阵：默认目标 430 / `--target native` 449，全绿；双 wasm ABI 断言
   （classic 78 实导 / gc 77）+ 组件表一致性自校验通过。
 
 ## 0.1.11 新特性

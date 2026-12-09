@@ -48,7 +48,13 @@ and breathing room, and a complete animation + interaction system.**
   audit and the §1.11 artboard-size consistency hard gate: all independent
   page artboards in the same device class/form factor must share the exact
   same canvas size.
-- Test matrix: default target 425 / `--target native` 444, all green; dual wasm
+- **Sketch interoperability (v1)** — `sketch-import-b64` opens a `.sketch`
+  archive (v123 baseline) into the session; `sketch-inspect-b64` recognizes it
+  without loading; `sketch-export-b64` regenerates a deterministic ZIP
+  (stable UUIDs/entry order). v1 maps artboards, groups, text, rectangles/ovals,
+  bitmaps (data URL) and tap flows; symbols/Smart Layout/free paths/gradients/
+  patch write-back are reported as `lossy` and deferred.
+- Test matrix: default target 430 / `--target native` 449, all green; dual wasm
   ABI assertions (classic 78 exports incl. memory / gc 77) and the component
   table consistency self-check pass.
 

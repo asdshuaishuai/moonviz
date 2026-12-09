@@ -425,6 +425,51 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
             }
         }
       }
+    "sketch-import-b64" => {
+      if parts.length() < 2 {
+        cli_err("usage: sketch-import-b64 <base64(.sketch)>")
+      } else {
+        let bytes = @base64.decode(parts[1]) catch {
+          _ => return cli_err("sketch_transport_invalid_base64")
+        }
+        match @core.sketch_import(bytes) {
+          Err(e) => cli_err(e)
+          Ok(result) => {
+            p.replace_with(result.project)
+            let summary = @core.sketch_import_summary_json(result)
+            "{\"revision\":" +
+            p.revision.to_string() +
+            "," +
+            summary[1:].to_owned()
+          }
+        }
+      }
+    }
+    "sketch-inspect-b64" => {
+      if parts.length() < 2 {
+        cli_err("usage: sketch-inspect-b64 <base64(.sketch)>")
+      } else {
+        let bytes = @base64.decode(parts[1]) catch {
+          _ => return cli_err("sketch_transport_invalid_base64")
+        }
+        match @core.sketch_import(bytes) {
+          Err(e) => cli_err(e)
+          Ok(result) => @core.sketch_import_summary_json(result)
+        }
+      }
+    }
+    "sketch-export-b64" => {
+      match @core.sketch_export(p) {
+        Err(e) => cli_err(e)
+        Ok(result) => {
+          let summary = @core.sketch_export_summary_json(result)
+          "{\"b64\":\"" +
+          @base64.encode(result.bytes.exact_view()) +
+          "\"," +
+          summary[1:].to_owned()
+        }
+      }
+    }
     "load-mbt-b64" =>
       if parts.length() < 2 {
         cli_err("usage: load-mbt-b64 <utf8_base64_mbt>")
@@ -1470,6 +1515,9 @@ fn cli_help() -> String {
   "  validate-mbt-b64 <b64> Validate one complete .mbt.md source\n" +
   "  canonical-mbt-b64 <b64> Normalize one complete .mbt.md source\n" +
   "  load-mbt-b64 <b64> Load a complete .mbt.md into the temporary engine cache\n" +
+  "  sketch-import-b64 <b64> Import a .sketch archive into the session (docs/14)\n" +
+  "  sketch-inspect-b64 <b64> Recognize a .sketch archive without loading it\n" +
+  "  sketch-export-b64    Export the current project as a .sketch archive (base64)\n" +
   "  export-mbt-human      Canonical MBT after HumanGate validation\n" +
   "  export-mbt-agent      Canonical MBT after AgentGate validation\n" +
   "  apply-agent-mbt-b64 <b64> Validate and commit Agent MBT source\n" +

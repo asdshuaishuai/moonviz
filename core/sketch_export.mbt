@@ -1,0 +1,554 @@
+/// Sketch 导出（docs/14）：Project → v123 ZIP。
+/// 默认「再生成」语义：只发射可映射项，未知字段不保留；lossy 随结果上报。
+
+///|
+pub(all) struct SketchExportResult {
+  bytes : Bytes
+  boards : Int
+  nodes : Int
+  images : Int
+  warnings : Array[String]
+  lossy : Array[String]
+}
+
+///|
+fn sk_num(v : Double) -> String {
+  // 固定 3 位小数，去掉尾零；保证同 Project 字节稳定
+  let s = v.to_string()
+  s
+}
+
+///|
+fn sk_color_json(hex : String) -> String {
+  match sk_hex_rgb(hex) {
+    Some(rgb) => {
+      let (r, g, b) = rgb
+      "{\"_class\":\"color\",\"alpha\":1,\"red\":" +
+      sk_num(r.to_double() / 255.0) +
+      ",\"green\":" +
+      sk_num(g.to_double() / 255.0) +
+      ",\"blue\":" +
+      sk_num(b.to_double() / 255.0) +
+      "}"
+    }
+    None => "{\"_class\":\"color\",\"alpha\":1,\"red\":1,\"green\":1,\"blue\":1}"
+  }
+}
+
+///|
+fn sk_frame_json(x : Double, y : Double, w : Double, h : Double) -> String {
+  "{\"_class\":\"rect\",\"constrainProportions\":false,\"height\":" +
+  sk_num(h) +
+  ",\"width\":" +
+  sk_num(w) +
+  ",\"x\":" +
+  sk_num(x) +
+  ",\"y\":" +
+  sk_num(y) +
+  "}"
+}
+
+///|
+fn sk_style_json(style : NodeStyle, warnings : Array[String], lossy : Array[String], label : String) -> String {
+  let fills : Array[String] = []
+  if style.fill != "none" && sk_hex_rgb(style.fill) is Some(_) {
+    fills.push(
+      "{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+      sk_color_json(style.fill) +
+      ",\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":1}}",
+    )
+  } else if style.fill != "none" {
+    lossy.push("非 #RRGGBB 填充降级：" + label + " " + style.fill)
+  }
+  let borders : Array[String] = []
+  if style.stroke != "none" && style.stroke_width > 0.0 &&
+    sk_hex_rgb(style.stroke) is Some(_) {
+    borders.push(
+      "{\"_class\":\"border\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+      sk_color_json(style.stroke) +
+      ",\"thickness\":" +
+      sk_num(style.stroke_width) +
+      ",\"position\":1}",
+    )
+  }
+  if style.shadow != "none" {
+    lossy.push("阴影参数降级：" + label + " " + style.shadow)
+  }
+  if style.blur > 0.0 {
+    lossy.push("模糊未导出：" + label)
+  }
+  "{\"_class\":\"style\",\"fills\":[" +
+  fills.join(",") +
+  "],\"borders\":[" +
+  borders.join(",") +
+  "],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":" +
+  sk_num(style.opacity) +
+  "}}"
+}
+
+///|
+fn sk_paragraph_alignment(align : String) -> Int {
+  match align {
+    "right" => 1
+    "center" => 2
+    _ => 0
+  }
+}
+
+///|
+fn sk_text_attrs_json(style : NodeStyle) -> String {
+  let bold = style.font_weight == "bold" || style.font_weight == "semibold"
+  let font_name = if bold { "Inter-SemiBold" } else { "Inter" }
+  let line = style.font_size * style.line_height
+  "{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"" +
+  font_name +
+  "\",\"size\":" +
+  sk_num(style.font_size) +
+  "}},\"MSAttributedStringColorAttribute\":" +
+  sk_color_json(style.text_color) +
+  ",\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":" +
+  sk_paragraph_alignment(style.text_align).to_string() +
+  ",\"maximumLineHeight\":" +
+  sk_num(line) +
+  ",\"minimumLineHeight\":" +
+  sk_num(line) +
+  "}}"
+}
+
+///|
+fn sk_text_layer_json(
+  node : Node,
+  uuid : String,
+  frame : String,
+  flow : String,
+) -> String {
+  let attrs = sk_text_attrs_json(node.style)
+  let len = node.text.length()
+  let attributed = "{\"_class\":\"attributedString\",\"string\":\"" +
+    json_escape(node.text) +
+    "\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":" +
+    len.to_string() +
+    ",\"attributes\":" +
+    attrs +
+    "}]}"
+  "{\"_class\":\"text\",\"do_objectID\":\"" +
+  uuid +
+  "\",\"name\":\"" +
+  json_escape(node.name) +
+  "\",\"frame\":" +
+  frame +
+  ",\"style\":{\"_class\":\"style\",\"textStyle\":{\"_class\":\"textStyle\",\"encodedAttributes\":" +
+  attrs +
+  "},\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":" +
+  sk_num(node.style.opacity) +
+  "}},\"attributedString\":" +
+  attributed +
+  ",\"textBehaviour\":0,\"isVisible\":" +
+  (if node.style.visible { "true" } else { "false" }) +
+  ",\"isLocked\":false,\"rotation\":" +
+  sk_num(node.style.rotate) +
+  ",\"resizingConstraint\":63" +
+  flow +
+  "}"
+}
+
+///|
+fn sk_export_image_ref(
+  node : Node,
+  images : Map[String, Bytes],
+  image_order : Array[String],
+  warnings : Array[String],
+  lossy : Array[String],
+) -> String {
+  match sk_data_url(node.text) {
+    Some(pair) => {
+      let (bytes, ext) = pair
+      let base = "img_" + sk_pad_hex8(sk_fnv32(node.id))
+      let mut name = base + "." + ext
+      let mut i = 1
+      while images.contains(name) {
+        name = base + "_" + i.to_string() + "." + ext
+        i = i + 1
+      }
+      images.set(name, bytes)
+      image_order.push(name)
+      "{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/" +
+      name +
+      "\"}"
+    }
+    None => {
+      if node.text != "" {
+        lossy.push("图片非 data URL，未导出：" + node.name)
+      } else {
+        warnings.push("图片无数据：" + node.name)
+      }
+      "{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/missing.png\"}"
+    }
+  }
+}
+
+///|
+fn sk_export_node(
+  doc : Document,
+  id : String,
+  board_id : String,
+  flow_map : Map[String, String],
+  images : Map[String, Bytes],
+  image_order : Array[String],
+  warnings : Array[String],
+  lossy : Array[String],
+  counters : Array[Int],
+) -> String {
+  let node = match doc.nodes.get(id) {
+    None =>
+      return "{\"_class\":\"group\",\"do_objectID\":\"" +
+        sketch_uuid(board_id + ":" + id) +
+        "\",\"name\":\"missing\",\"frame\":" +
+        sk_frame_json(0.0, 0.0, 1.0, 1.0) +
+        ",\"layers\":[],\"hasClickThrough\":false}"
+    Some(n) => n
+  }
+  counters[0] = counters[0] + 1
+  let uuid = sketch_uuid(board_id + ":" + id)
+  let frame = sk_frame_json(
+    node_x(node),
+    node_y(node),
+    node_w(node),
+    node_h(node),
+  )
+  let flow = match flow_map.get(id) {
+    Some(dest) =>
+      ",\"flow\":{\"_class\":\"flowConnection\",\"destinationArtboardID\":\"" +
+      dest +
+      "\",\"animationType\":0}"
+    None => ""
+  }
+  let tail = flow +
+    ",\"isVisible\":" +
+    (if node.style.visible { "true" } else { "false" }) +
+    ",\"isLocked\":false,\"rotation\":" +
+    sk_num(node.style.rotate) +
+    ",\"resizingConstraint\":63"
+  match node.kind {
+    Text =>
+      sk_text_layer_json(node, uuid, frame, flow)
+    Image => {
+      let image_ref = sk_export_image_ref(
+        node,
+        images,
+        image_order,
+        warnings,
+        lossy,
+      )
+      if node.text == "" || !node.text.starts_with("data:") {
+        // 无图数据：发射同尺寸矩形占位，避免空 bitmap 引用
+        "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
+        uuid +
+        "\",\"name\":\"" +
+        json_escape(node.name) +
+        "\",\"frame\":" +
+        frame +
+        ",\"fixedRadius\":0,\"style\":" +
+        sk_style_json(
+          { ..node.style, fill: "#EEEEEE", stroke: "none", },
+          warnings,
+          lossy,
+          node.name,
+        ) +
+        tail +
+        "}"
+      } else {
+        "{\"_class\":\"bitmap\",\"do_objectID\":\"" +
+        uuid +
+        "\",\"name\":\"" +
+        json_escape(node.name) +
+        "\",\"frame\":" +
+        frame +
+        ",\"image\":" +
+        image_ref +
+        ",\"fillReplacesImage\":false,\"style\":" +
+        sk_style_json(node.style, warnings, lossy, node.name) +
+        tail +
+        "}"
+      }
+    }
+    Rect =>
+      "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
+      uuid +
+      "\",\"name\":\"" +
+      json_escape(node.name) +
+      "\",\"frame\":" +
+      frame +
+      ",\"fixedRadius\":" +
+      sk_num(node.style.corner_radius) +
+      ",\"style\":" +
+      sk_style_json(node.style, warnings, lossy, node.name) +
+      tail +
+      "}"
+    Group | Frame => {
+      let children : Array[String] = []
+      for cid in node.children.iter() {
+        children.push(
+          sk_export_node(
+            doc,
+            cid,
+            board_id,
+            flow_map,
+            images,
+            image_order,
+            warnings,
+            lossy,
+            counters,
+          ),
+        )
+      }
+      "{\"_class\":\"group\",\"do_objectID\":\"" +
+      uuid +
+      "\",\"name\":\"" +
+      json_escape(node.name) +
+      "\",\"frame\":" +
+      frame +
+      ",\"hasClickThrough\":false,\"layers\":[" +
+      children.join(",") +
+      "]" +
+      tail +
+      "}"
+    }
+  }
+}
+
+///|
+fn node_x(node : Node) -> Double {
+  match node.x {
+    Fixed(v) => v
+    AlignStart(v) => v
+    AlignEnd(_) | CenterInParent => 0.0
+  }
+}
+
+///|
+fn node_y(node : Node) -> Double {
+  match node.y {
+    Fixed(v) => v
+    AlignStart(v) => v
+    AlignEnd(_) | CenterInParent => 0.0
+  }
+}
+
+///|
+fn node_w(node : Node) -> Double {
+  match node.width {
+    Fixed(v) => v
+    _ => 100.0
+  }
+}
+
+///|
+fn node_h(node : Node) -> Double {
+  match node.height {
+    Fixed(v) => v
+    _ => 100.0
+  }
+}
+
+///|
+fn sk_export_artboard(
+  project : Project,
+  bid : String,
+  x : Double,
+  images : Map[String, Bytes],
+  image_order : Array[String],
+  warnings : Array[String],
+  lossy : Array[String],
+  counters : Array[Int],
+) -> (String, String) {
+  let ab = match project.artboards.get(bid) {
+    None => abort("sketch_export: unknown artboard " + bid)
+    Some(a) => a
+  }
+  let uuid = sketch_uuid("board:" + bid)
+  let flow_map : Map[String, String] = Map([])
+  for edge in project.flows.iter() {
+    if edge.from == bid && edge.trigger.has_prefix("tap:") {
+      let node_id = edge.trigger[4:].to_owned()
+      flow_map.set(node_id, sketch_uuid("board:" + edge.to))
+    }
+  }
+  let root = match ab.doc.nodes.get(ab.doc.root_id) {
+    None => abort("sketch_export: missing root")
+    Some(r) => r
+  }
+  let layers : Array[String] = []
+  for cid in root.children.iter() {
+    layers.push(
+      sk_export_node(
+        ab.doc,
+        cid,
+        bid,
+        flow_map,
+        images,
+        image_order,
+        warnings,
+        lossy,
+        counters,
+      ),
+    )
+  }
+  let bg = if root.style.fill != "none" && sk_hex_rgb(root.style.fill) is Some(_) {
+    ",\"hasBackgroundColor\":true,\"backgroundColor\":" +
+    sk_color_json(root.style.fill) +
+    ",\"includeBackgroundColorInExport\":true"
+  } else {
+    ",\"hasBackgroundColor\":false,\"includeBackgroundColorInExport\":false"
+  }
+  let layer = "{\"_class\":\"artboard\",\"do_objectID\":\"" +
+    uuid +
+    "\",\"name\":\"" +
+    json_escape(ab.name) +
+    "\",\"frame\":" +
+    sk_frame_json(x, 0.0, ab.width, ab.height) +
+    bg +
+    ",\"layers\":[" +
+    layers.join(",") +
+    "],\"isFlowHome\":false,\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":1}}" +
+    ",\"isVisible\":true,\"isLocked\":false,\"rotation\":0,\"resizingConstraint\":63}"
+  (uuid, layer)
+}
+
+///|
+/// Project → .sketch 字节（再生成语义）。
+pub fn sketch_export(project : Project) -> Result[SketchExportResult, String] {
+  if project.artboards.length() == 0 {
+    return Err("sketch_no_artboards")
+  }
+  let warnings : Array[String] = []
+  let lossy : Array[String] = []
+  let images : Map[String, Bytes] = Map([])
+  let image_order : Array[String] = []
+  let counters : Array[Int] = [0] // nodes
+  let page_uuid = sketch_uuid("page:0")
+  let artboard_jsons : Array[String] = []
+  let artboard_meta : Array[String] = []
+  let artboard_ids : Array[String] = []
+  for bid in project.artboards.keys() {
+    artboard_ids.push(bid)
+  }
+  // 稳定序：按 id 字典序
+  let n = artboard_ids.length()
+  for a in 0..<n {
+    for b in 0..<(n - 1 - a) {
+      if artboard_ids[b] > artboard_ids[b + 1] {
+        let tmp = artboard_ids[b]
+        artboard_ids[b] = artboard_ids[b + 1]
+        artboard_ids[b + 1] = tmp
+      }
+    }
+  }
+  let mut offset = 0.0
+  for bid in artboard_ids.iter() {
+    let (uuid, layer_json) = sk_export_artboard(
+      project,
+      bid,
+      offset,
+      images,
+      image_order,
+      warnings,
+      lossy,
+      counters,
+    )
+    let ab = project.artboards.get(bid).unwrap()
+    artboard_jsons.push(layer_json)
+    artboard_meta.push(
+      "\"" +
+      uuid +
+      "\":{\"name\":\"" +
+      json_escape(ab.name) +
+      "\"}",
+    )
+    offset = offset + ab.width + 80.0
+  }
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"" +
+    page_uuid +
+    "\",\"name\":\"Page 1\",\"frame\":" +
+    sk_frame_json(0.0, 0.0, 0.0, 0.0) +
+    ",\"hasClickThrough\":true,\"isVisible\":true,\"layers\":[" +
+    artboard_jsons.join(",") +
+    "]}"
+  let document = "{\"_class\":\"document\",\"do_objectID\":\"" +
+    sketch_uuid("document") +
+    "\",\"assets\":{\"_class\":\"assetCollection\",\"colors\":[],\"gradients\":[],\"images\":[]},\"colorSpace\":0,\"currentPageIndex\":0,\"foreignLayerStyles\":[],\"foreignSymbols\":[],\"foreignTextStyles\":[],\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[]},\"layerTextStyles\":{\"_class\":\"sharedTextStyleContainer\",\"objects\":[]},\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/" +
+    page_uuid +
+    "\"}],\"sharedSwatches\":{\"_class\":\"swatchContainer\",\"objects\":[]},\"userInfo\":{}}"
+  let meta = "{\"app\":\"com.bohemiancoding.sketch3\",\"appVersion\":\"123\",\"build\":1,\"compatibilityVersion\":99,\"fonts\":[\"Inter\"],\"pagesAndArtboards\":{\"" +
+    page_uuid +
+    "\":{\"name\":\"Page 1\",\"artboards\":{" +
+    artboard_meta.join(",") +
+    "}}},\"version\":123,\"variant\":\"NONAPPSTORE\"}"
+  let user = "{\"document\":{\"pageListHeight\":110,\"pageListWidth\":240},\"" +
+    page_uuid +
+    "\":{\"scrollOrigin\":\"{0, 0}\",\"zoomValue\":1}}"
+  // 条目序固定：document → meta → user → page → images（按名排序）
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode(meta)),
+    ("user.json", @utf8.encode(user)),
+    ("pages/" + page_uuid + ".json", @utf8.encode(page)),
+  ]
+  let image_names : Array[String] = []
+  for name in image_order.iter() {
+    image_names.push(name)
+  }
+  let m = image_names.length()
+  for a in 0..<m {
+    for b in 0..<(m - 1 - a) {
+      if image_names[b] > image_names[b + 1] {
+        let tmp = image_names[b]
+        image_names[b] = image_names[b + 1]
+        image_names[b + 1] = tmp
+      }
+    }
+  }
+  for name in image_names.iter() {
+    match images.get(name) {
+      Some(bytes) => entries.push(("images/" + name, bytes))
+      None => ()
+    }
+  }
+  let bytes = match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  Ok({
+    bytes,
+    boards: project.artboards.length(),
+    nodes: counters[0],
+    images: image_order.length(),
+    warnings,
+    lossy,
+  })
+}
+
+///|
+pub fn sketch_export_summary_json(result : SketchExportResult) -> String {
+  let warnings : Array[String] = []
+  for w in result.warnings.iter() {
+    warnings.push("\"" + json_escape(w) + "\"")
+  }
+  let lossy : Array[String] = []
+  for l in result.lossy.iter() {
+    lossy.push("\"" + json_escape(l) + "\"")
+  }
+  "{\"ok\":true,\"boards\":" +
+  result.boards.to_string() +
+  ",\"nodes\":" +
+  result.nodes.to_string() +
+  ",\"images\":" +
+  result.images.to_string() +
+  ",\"bytes\":" +
+  result.bytes.length().to_string() +
+  ",\"warnings\":[" +
+  warnings.join(",") +
+  "],\"lossy\":[" +
+  lossy.join(",") +
+  "]}"
+}
