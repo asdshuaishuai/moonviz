@@ -358,12 +358,14 @@ test "sketch: 补丁回写保留原稿未知字段，更新/新增/删除生效"
     Ok(_) => ()
     Err(e) => fail("删除失败：" + e)
   }
+  // 新增画板：补丁应追加并登记 meta.pagesAndArtboards
+  let _ = project.create_artboard(name="Settings", width=390.0, height=844.0)
   let patched = match sketch_patch_export(data, project) {
     Ok(r) => r
     Err(e) => fail("补丁失败：" + e)
   }
   assert_true(patched.updated >= 4)
-  assert_eq(patched.added, 1)
+  assert_eq(patched.added, 2)
   assert_eq(patched.removed, 1)
   // 原稿未知字段保留（userInfo/第三方插件数据）
   let arch = match SketchArchive::open(patched.bytes) {
@@ -375,12 +377,18 @@ test "sketch: 补丁回写保留原稿未知字段，更新/新增/删除生效"
     Err(e) => fail(e)
   }
   assert_true(page.stringify().contains("\"plugin\":\"keep-me\""))
+  // 新增画板登记进 meta.pagesAndArtboards
+  let meta = match arch.json("meta.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  assert_true(meta.stringify().contains("\"Settings\""))
   // 回写结果再导入：文本/样式/新增/删除全部生效
   let again = match sketch_import(patched.bytes) {
     Ok(r) => r
     Err(e) => fail("再导入失败：" + e)
   }
-  assert_eq(again.boards, 2)
+  assert_eq(again.boards, 3)
   assert_true(again.texts >= 2)
   let login2 = again.project.artboards.get("sk_board_0").unwrap()
   assert_true(sk_find_text(login2.doc, "Welcome"))

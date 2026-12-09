@@ -421,16 +421,34 @@ fn sk_patch_artboard(
 }
 
 ///|
-fn sk_patch_board_ids(project : Project) -> Array[String] {
+fn sk_patch_imported_boards(project : Project) -> Map[Int, String] {
+  let m : Map[Int, String] = Map([])
+  for bid in project.artboards.keys() {
+    if bid.has_prefix("sk_board_") {
+      match parse_int_opt(bid[9:].to_owned()) {
+        Some(v) => m.set(v, bid)
+        None => ()
+      }
+    }
+  }
+  m
+}
+
+///|
+fn sk_patch_extra_boards(
+  project : Project,
+  used : Map[String, Bool],
+) -> Array[String] {
   let ids : Array[String] = []
   for bid in project.artboards.keys() {
-    ids.push(bid)
+    if used.get(bid) is None {
+      ids.push(bid)
+    }
   }
-  // 画板 id 形如 sk_board_<n>；按数字序稳定排序
   let n = ids.length()
   for a in 0..<n {
     for b in 0..<(n - 1 - a) {
-      if sk_patch_board_num(ids[b]) > sk_patch_board_num(ids[b + 1]) {
+      if ids[b] > ids[b + 1] {
         let tmp = ids[b]
         ids[b] = ids[b + 1]
         ids[b + 1] = tmp
@@ -441,19 +459,8 @@ fn sk_patch_board_ids(project : Project) -> Array[String] {
 }
 
 ///|
-fn sk_patch_board_num(bid : String) -> Int {
-  let parts = bid.split("_").collect()
-  if parts.length() == 0 {
-    return 0
-  }
-  match parse_int_opt(parts[parts.length() - 1].to_owned()) {
-    Some(v) => v
-    None => 0
-  }
-}
-
-///|
-/// 原稿 → 补丁回写字节。项目画板与原稿画板按导入顺序（页序 + 页内板序）配对。
+/// 原稿 → 补丁回写字节。导入板按 `sk_board_<n>` 与原稿画板序号配对；
+/// 非导入板（Agent 新建）追加到最后一页，不会打乱原稿配对。
 pub fn sketch_patch_export(
   original : Bytes,
   project : Project,
@@ -469,13 +476,14 @@ pub fn sketch_patch_export(
   let lossy : Array[String] = []
   // counters: updated / added / removed
   let counters : Array[Int] = [0, 0, 0]
-  let board_ids = sk_patch_board_ids(project)
+  let imported = sk_patch_imported_boards(project)
+  let used : Map[String, Bool] = Map([])
   let page_files = sk_page_files(archive, warnings)
   if page_files.length() == 0 {
     return Err("sketch_no_pages")
   }
   let patched : Map[String, String] = Map([])
-  let mut board_cursor = 0
+  let mut artboard_index = 0
   let mut last_page_file = ""
   let mut last_page_id = ""
   let mut last_page_name = ""
@@ -499,20 +507,28 @@ pub fn sketch_patch_export(
         continue
       }
       found_artboard = true
-      if board_cursor < board_ids.length() {
-        let bid = board_ids[board_cursor]
-        board_cursor = board_cursor + 1
-        out.push(
-          sk_patch_artboard(project, bid, layer, counters, warnings, lossy),
-        )
-      } else {
-        counters[2] = counters[2] + 1
+      let bid_opt = imported.get(artboard_index)
+      artboard_index = artboard_index + 1
+      match bid_opt {
+        Some(bid) => {
+          used.set(bid, true)
+          out.push(
+            sk_patch_artboard(project, bid, layer, counters, warnings, lossy),
+          )
+        }
+        None => counters[2] = counters[2] + 1
       }
     }
     // 整页导入（无 artboard）的板：不原地改写，报缺口并占位
-    if !found_artboard && board_cursor < board_ids.length() {
+    if !found_artboard {
+      match imported.get(artboard_index) {
+        Some(bid) => {
+          used.set(bid, true)
+          artboard_index = artboard_index + 1
+        }
+        None => ()
+      }
       warnings.push("sketch_patch_page_without_artboard: " + page_name)
-      board_cursor = board_cursor + 1
     }
     m.set("layers", @json.Json::array(out))
     patched.set(file, @json.Json::object(m).stringify())
@@ -521,8 +537,9 @@ pub fn sketch_patch_export(
     last_page_name = page_name
     last_page_added = []
   }
-  // 多出的 Project 画板追加到最后一页
-  if board_cursor < board_ids.length() && last_page_file != "" {
+  // 非导入板（Agent 新建）追加到最后一页
+  let extras = sk_patch_extra_boards(project, used)
+  if extras.length() > 0 && last_page_file != "" {
     let pj = @json.parse(patched.get(last_page_file).unwrap()) catch {
       _ => @json.Json::null()
     }
@@ -545,9 +562,7 @@ pub fn sketch_patch_export(
         }
       }
     }
-    while board_cursor < board_ids.length() {
-      let bid = board_ids[board_cursor]
-      board_cursor = board_cursor + 1
+    for bid in extras.iter() {
       let ab = project.artboards.get(bid).unwrap()
       let dummy : Array[Int] = [0]
       let (uuid, fresh) = sk_export_artboard(

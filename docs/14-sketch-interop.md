@@ -355,8 +355,9 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
   文本（字符串、字号、颜色、对齐）/ 圆角 / 显隐 / 旋转；
 - 原稿有、Project 无 → 移除；Project 有、原稿无 → 追加（新 UUID）；
 - 未知字段（`userInfo`、第三方插件数据、未来字段）通过原对象逐键合并保留；
-- 画板按导入顺序（页序 + 页内板序）配对，尺寸以 Project 为准；多出的画板
-  追加到最后一页并登记 `meta.pagesAndArtboards`；
+- 原稿画板按 `sk_board_<n>`（导入序号 = 页序 + 页内板序）配对，尺寸以 Project
+  为准；Agent 新建的非导入板追加到最后一页并登记 `meta.pagesAndArtboards`，
+  不会打乱原稿配对；
 - **缺口**：原稿渐变填充保留不覆盖（`sketch_patch_gradient_kept`）；Smart Layout
   原样保留但子层 frame 可能与约束冲突；追加节点的 flow 不写；无 artboard 的
   整页导入板只报 `sketch_patch_page_without_artboard` 不原地改写；sidecar
