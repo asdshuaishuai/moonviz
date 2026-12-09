@@ -1,0 +1,503 @@
+{
+  "schema": "moonviz-device-profiles",
+  "version": 3,
+  "model": "unified-device-classes",
+  "updated": "2026-12-09",
+  "source": "docs/13-platform-standards.md",
+  "device_classes": {
+    "wear": {
+      "label": "穿戴",
+      "canvas": {
+        "width": 396,
+        "height": 484,
+        "round": 384
+      },
+      "input": {
+        "touch_min": 44,
+        "touch_comfortable": 48,
+        "pointer_min": 0
+      },
+      "type": {
+        "body": 15,
+        "min": 12,
+        "scale": [
+          12,
+          13,
+          15,
+          17,
+          20,
+          24,
+          28,
+          32
+        ]
+      },
+      "safe": {
+        "top": 0,
+        "bottom": 0,
+        "circular_inset": 24,
+        "crown_side": 8
+      },
+      "margin": 12,
+      "grid": {
+        "base": 8,
+        "columns": 4,
+        "gutter": 8
+      },
+      "radius": [
+        4,
+        8,
+        12,
+        16,
+        24,
+        999
+      ],
+      "nav": "vertical_pages",
+      "breakpoints": [
+        600
+      ],
+      "panes": 1,
+      "motion": {
+        "micro": 100,
+        "standard": 200,
+        "page": 300,
+        "large": 500
+      },
+      "notes": "圆屏按 384×384 检查内切；每屏一个主任务；列表 4–5 行封顶"
+    },
+    "mobile": {
+      "label": "移动",
+      "canvas": {
+        "width": 390,
+        "height": 844,
+        "min_width": 320,
+        "max_width": 440
+      },
+      "input": {
+        "touch_min": 44,
+        "touch_comfortable": 48,
+        "pointer_min": 0
+      },
+      "type": {
+        "body": 15,
+        "min": 11,
+        "scale": [
+          11,
+          12,
+          13,
+          15,
+          17,
+          20,
+          22,
+          28,
+          32
+        ]
+      },
+      "safe": {
+        "top": 44,
+        "top_max": 59,
+        "bottom": 24,
+        "bottom_max": 34,
+        "landscape_side": 44
+      },
+      "margin": 16,
+      "grid": {
+        "base": 8,
+        "columns": 4,
+        "gutter": 16
+      },
+      "radius": [
+        4,
+        8,
+        12,
+        16,
+        24,
+        999
+      ],
+      "nav": "bottom_tabs",
+      "breakpoints": [
+        600,
+        840,
+        1200,
+        1600
+      ],
+      "panes": 1,
+      "motion": {
+        "micro": 100,
+        "standard": 200,
+        "page": 300,
+        "large": 500
+      },
+      "notes": "底部导航 ≤5；列表行 ≥44；列表-详情 push；返回保持滚动位"
+    },
+    "wide": {
+      "label": "宽屏（pad / 折叠）",
+      "canvas": {
+        "width": 834,
+        "height": 1194
+      },
+      "input": {
+        "touch_min": 44,
+        "touch_comfortable": 48,
+        "pointer_min": 24
+      },
+      "type": {
+        "body": 15,
+        "min": 11,
+        "scale": [
+          11,
+          12,
+          14,
+          16,
+          18,
+          22,
+          28,
+          34,
+          40
+        ]
+      },
+      "safe": {
+        "top": 24,
+        "bottom": 20,
+        "hinge": 20,
+        "split_gap": 1
+      },
+      "margin": 24,
+      "grid": {
+        "base": 8,
+        "columns": 8,
+        "gutter": 24
+      },
+      "radius": [
+        4,
+        8,
+        12,
+        16,
+        24,
+        999
+      ],
+      "nav": "rail_sidebar",
+      "breakpoints": [
+        600,
+        840,
+        1200,
+        1600
+      ],
+      "panes": 2,
+      "three_pane_from": 1200,
+      "motion": {
+        "micro": 100,
+        "standard": 200,
+        "page": 300,
+        "large": 500
+      },
+      "notes": "≥840 列表-详情双栏；≥1200 可三栏；折痕 ±20 避让；状态连续"
+    },
+    "pc": {
+      "label": "桌面",
+      "canvas": {
+        "width": 1440,
+        "height": 900,
+        "min_width": 320,
+        "min_height": 480
+      },
+      "input": {
+        "touch_min": 44,
+        "touch_comfortable": 48,
+        "pointer_min": 24,
+        "pointer_comfortable": 32
+      },
+      "type": {
+        "body": 13,
+        "min": 10,
+        "scale": [
+          10,
+          11,
+          12,
+          13,
+          14,
+          16,
+          20,
+          24,
+          32
+        ]
+      },
+      "safe": {
+        "top": 0,
+        "bottom": 0,
+        "titlebar": 32,
+        "window_radius": 8
+      },
+      "margin": 24,
+      "grid": {
+        "base": 8,
+        "columns": 12,
+        "gutter": 24
+      },
+      "radius": [
+        4,
+        6,
+        8,
+        12,
+        16,
+        24
+      ],
+      "nav": "sidebar_toolbar",
+      "breakpoints": [
+        600,
+        840,
+        1200,
+        1600
+      ],
+      "panes": 3,
+      "motion": {
+        "micro": 100,
+        "standard": 200,
+        "page": 300,
+        "large": 500
+      },
+      "notes": "侧边栏 200–280；工具栏 32–48；指针闸 24；键盘全可达；多窗口记忆"
+    },
+    "web": {
+      "label": "Web",
+      "canvas": {
+        "width": 1440,
+        "height": 900
+      },
+      "input": {
+        "touch_min": 44,
+        "touch_comfortable": 48,
+        "pointer_min": 24,
+        "pointer_comfortable": 32
+      },
+      "type": {
+        "body": 16,
+        "min": 12,
+        "scale": [
+          12,
+          13,
+          14,
+          16,
+          18,
+          22,
+          28,
+          36,
+          48
+        ]
+      },
+      "safe": {
+        "top": 0,
+        "bottom": 0,
+        "header": 56
+      },
+      "margin": 24,
+      "grid": {
+        "base": 8,
+        "columns": 12,
+        "gutter": 24
+      },
+      "radius": [
+        4,
+        8,
+        12,
+        16,
+        24,
+        999
+      ],
+      "nav": "top_nav",
+      "breakpoints": [
+        600,
+        840,
+        1200,
+        1600
+      ],
+      "panes": 2,
+      "content": {
+        "max_width": 1200,
+        "reading_width": 700
+      },
+      "motion": {
+        "micro": 100,
+        "standard": 200,
+        "page": 300,
+        "large": 500
+      },
+      "notes": "正文 16；内容最大宽 1200；阅读区 700；键盘可达；语义标签"
+    }
+  },
+  "two_in_one": {
+    "requires": [
+      "mobile",
+      "wide",
+      "pc"
+    ],
+    "default": "auto",
+    "opt_out": "independent",
+    "size_classes": [
+      {
+        "key": "compact",
+        "max": 599,
+        "nav": "bottom_tabs",
+        "panes": 1,
+        "input": "touch"
+      },
+      {
+        "key": "medium",
+        "min": 600,
+        "max": 839,
+        "nav": "rail",
+        "panes": 1,
+        "list_detail_optional": true,
+        "input": "touch"
+      },
+      {
+        "key": "expanded",
+        "min": 840,
+        "max": 1199,
+        "nav": "sidebar",
+        "panes": 2,
+        "input": "touch_keyboard"
+      },
+      {
+        "key": "large",
+        "min": 1200,
+        "max": 1599,
+        "nav": "sidebar_toolbar",
+        "panes": 3,
+        "input": "keyboard_mouse"
+      },
+      {
+        "key": "xlarge",
+        "min": 1600,
+        "nav": "sidebar_toolbar_inspector",
+        "panes": 3,
+        "input": "keyboard_mouse"
+      }
+    ],
+    "window": {
+      "titlebar_min": 32,
+      "titlebar_max": 48,
+      "min_width": 320,
+      "min_height": 480,
+      "modal_fallback": "sheet"
+    },
+    "continuity": [
+      "scroll_position",
+      "form_draft",
+      "selection",
+      "playback_position",
+      "navigation_semantics"
+    ],
+    "checks": [
+      "compact 单栏完成主任务",
+      "断点切换状态不丢",
+      "触控/键鼠切换热区达标",
+      "最小窗口无横向滚动/裁切",
+      "窄窗口模态降级 sheet",
+      "三栏仅在 ≥1200 出现且可折叠"
+    ]
+  },
+  "inquiry": {
+    "question": "该设计应适配哪些设备类？",
+    "options": [
+      "wear",
+      "mobile",
+      "wide",
+      "pc",
+      "web"
+    ],
+    "multi_select": true,
+    "ask_error": "platform_class_ask",
+    "no_platform_questions": true,
+    "recommend": [
+      {
+        "signals": [
+          "手表",
+          "表盘",
+          "watch",
+          "wearable",
+          "手环"
+        ],
+        "classes": [
+          "wear"
+        ]
+      },
+      {
+        "signals": [
+          "折叠",
+          "fold",
+          "平板",
+          "pad",
+          "tablet",
+          "绘图板"
+        ],
+        "classes": [
+          "mobile",
+          "wide"
+        ]
+      },
+      {
+        "signals": [
+          "落地页",
+          "官网",
+          "landing",
+          "marketing",
+          "博客"
+        ],
+        "classes": [
+          "web"
+        ]
+      },
+      {
+        "signals": [
+          "后台",
+          "管理台",
+          "dashboard",
+          "admin",
+          "SaaS",
+          "IDE",
+          "桌面",
+          "工具"
+        ],
+        "classes": [
+          "pc"
+        ]
+      },
+      {
+        "signals": [
+          "全平台",
+          "多端",
+          "跨端",
+          "2in1",
+          "桌面+移动"
+        ],
+        "classes": [
+          "mobile",
+          "wide",
+          "pc"
+        ]
+      },
+      {
+        "signals": [],
+        "classes": [
+          "mobile"
+        ],
+        "fallback": true
+      }
+    ]
+  },
+  "aesthetic": {
+    "model": "unified-baseline",
+    "note": "Apple/Material/Fluent/Harmony 降级为主题预设，不进入遵从性硬门",
+    "themes": [
+      "apple",
+      "apple_dark",
+      "harmony",
+      "harmony_dark",
+      "material",
+      "fluent",
+      "vivid",
+      "editorial",
+      "playful"
+    ]
+  }
+}
