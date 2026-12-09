@@ -1321,6 +1321,122 @@ fn pv_src_family(src : ArtboardMeta) -> String {
 }
 
 ///|
+/// 复制源树到新画板并按目标画布适配；返回该变体的布局 hard 数。
+pub fn pv_make_variant(
+  proj : Project,
+  src : ArtboardMeta,
+  vid : String,
+  display_name : String,
+  tw : Double,
+  th : Double,
+) -> Int {
+  if proj.artboards.contains(vid) {
+    proj.artboards.remove(vid)
+  }
+  let ab = proj.create_artboard(name=vid, width=tw, height=th)
+  match proj.artboards.get(ab) {
+    None => 0
+    Some(vab) => {
+      proj.artboards.set(ab, { ..vab, name: display_name })
+      match src.doc.nodes.get(src.doc.root_id) {
+        None => ()
+        Some(r) =>
+          for cid in r.children.iter() {
+            pv_copy_subtree(src.doc, vab.doc, cid, vab.doc.root_id)
+          }
+      }
+      let _ = vab.doc.update_node(vab.doc.root_id, fn(n) {
+        { ..n, width: Fixed(tw), height: Fixed(th) }
+      })
+      let root_layout = match vab.doc.nodes.get(vab.doc.root_id) {
+        Some(rn) => rn.layout
+        None => None
+      }
+      match root_layout {
+        None => {
+          let bp : Breakpoint = {
+            name: "device",
+            width: tw,
+            height: th,
+            columns: 12,
+            description: "",
+          }
+          let layout = solve(vab.doc)
+          let mut min_x = 1.0e18
+          let mut min_y = 1.0e18
+          let mut max_x = -1.0e18
+          let mut max_y = -1.0e18
+          let mut has = false
+          for id in vab.doc.nodes.keys() {
+            if id != vab.doc.root_id {
+              match layout.rect_of(id) {
+                Some(r) => {
+                  has = true
+                  if r.x < min_x {
+                    min_x = r.x
+                  }
+                  if r.y < min_y {
+                    min_y = r.y
+                  }
+                  if r.x + r.width > max_x {
+                    max_x = r.x + r.width
+                  }
+                  if r.y + r.height > max_y {
+                    max_y = r.y + r.height
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+          if has && max_x > min_x && max_y > min_y {
+            let sx = (tw - 48.0) / (max_x - min_x)
+            let sy = (th - 48.0) / (max_y - min_y)
+            let mut f = if sx < sy { sx } else { sy }
+            if f > 3.0 {
+              f = 3.0
+            }
+            adapt_absolute(vab.doc, bp)
+            pv_scale_styles(vab.doc, f)
+          }
+        }
+        Some(_) => {
+          let sx = if src.width > 0.0 { tw / src.width } else { 1.0 }
+          let sy = if src.height > 0.0 { th / src.height } else { 1.0 }
+          let mut f = if sx < sy { sx } else { sy }
+          if f > 1.5 {
+            f = 1.5
+          }
+          for id in vab.doc.nodes.keys() {
+            if id == vab.doc.root_id {
+              continue
+            }
+            let _ = vab.doc.update_node(id, fn(n) {
+              {
+                ..n,
+                width: pv_scale_size(n.width, sx),
+                height: pv_scale_size(n.height, sy),
+                x: pv_scale_pos_x(n.x, sx),
+                y: pv_scale_pos_y(n.y, sy),
+              }
+            })
+          }
+          pv_scale_styles(vab.doc, f)
+        }
+      }
+      let audit = layout_audit_document(vid, vab.doc)
+      let mut hard = 0
+      for i in audit.iter() {
+        if i.severity == "hard" {
+          hard = hard + 1
+        }
+      }
+      hard
+    }
+  }
+}
+
+///|
 /// 生成设备类变体：同族画布适配 + `[设备类]` 板名 + 几何/字号等比适配。
 /// 跨族不自动克隆（手机内容不能直接当 PC/穿戴设计），在 skipped 列出。
 /// 变体仍逐板布局审计，hard 数随信封上报。
@@ -1368,124 +1484,52 @@ pub fn Project::generate_platform_variants(
     let (tw, th) = platform_canvas(cls)
     let display_name = src.name + " [" + key + "]"
     let vid = sanitize_id(source + "_" + key)
-    if self.artboards.contains(vid) {
-      self.artboards.remove(vid)
-    }
-    let ab = self.create_artboard(name=vid, width=tw, height=th)
-    match self.artboards.get(ab) {
-      None => ()
-      Some(vab) => {
-        self.artboards.set(ab, { ..vab, name: display_name })
-        match src.doc.nodes.get(src.doc.root_id) {
-          None => ()
-          Some(r) =>
-            for cid in r.children.iter() {
-              pv_copy_subtree(src.doc, vab.doc, cid, vab.doc.root_id)
-            }
-        }
-        let _ = vab.doc.update_node(vab.doc.root_id, fn(n) {
-          { ..n, width: Fixed(tw), height: Fixed(th) }
-        })
-        let root_layout = match vab.doc.nodes.get(vab.doc.root_id) {
-          Some(rn) => rn.layout
-          None => None
-        }
-        match root_layout {
-          None => {
-            let bp : Breakpoint = {
-              name: "device",
-              width: tw,
-              height: th,
-              columns: 12,
-              description: "",
-            }
-            let layout = solve(vab.doc)
-            let mut min_x = 1.0e18
-            let mut min_y = 1.0e18
-            let mut max_x = -1.0e18
-            let mut max_y = -1.0e18
-            let mut has = false
-            for id in vab.doc.nodes.keys() {
-              if id != vab.doc.root_id {
-                match layout.rect_of(id) {
-                  Some(r) => {
-                    has = true
-                    if r.x < min_x {
-                      min_x = r.x
-                    }
-                    if r.y < min_y {
-                      min_y = r.y
-                    }
-                    if r.x + r.width > max_x {
-                      max_x = r.x + r.width
-                    }
-                    if r.y + r.height > max_y {
-                      max_y = r.y + r.height
-                    }
-                  }
-                  None => ()
-                }
-              }
-            }
-            if has && max_x > min_x && max_y > min_y {
-              let sx = (tw - 48.0) / (max_x - min_x)
-              let sy = (th - 48.0) / (max_y - min_y)
-              let mut f = if sx < sy { sx } else { sy }
-              if f > 3.0 {
-                f = 3.0
-              }
-              adapt_absolute(vab.doc, bp)
-              pv_scale_styles(vab.doc, f)
-            }
-          }
-          Some(_) => {
-            let sx = if src.width > 0.0 { tw / src.width } else { 1.0 }
-            let sy = if src.height > 0.0 { th / src.height } else { 1.0 }
-            let mut f = if sx < sy { sx } else { sy }
-            if f > 1.5 {
-              f = 1.5
-            }
-            for id in vab.doc.nodes.keys() {
-              if id == vab.doc.root_id {
-                continue
-              }
-              let _ = vab.doc.update_node(id, fn(n) {
-                {
-                  ..n,
-                  width: pv_scale_size(n.width, sx),
-                  height: pv_scale_size(n.height, sy),
-                  x: pv_scale_pos_x(n.x, sx),
-                  y: pv_scale_pos_y(n.y, sy),
-                }
-              })
-            }
-            pv_scale_styles(vab.doc, f)
-          }
-        }
-        let audit = layout_audit_document(vid, vab.doc)
-        let mut hard = 0
-        for i in audit.iter() {
-          if i.severity == "hard" {
-            hard = hard + 1
-          }
-        }
-        variants.push(
-          "{\"artboard\":\"" +
-          json_escape(vid) +
-          "\",\"device_class\":\"" +
-          key +
-          "\",\"width\":" +
-          tw.to_int().to_string() +
-          ",\"height\":" +
-          th.to_int().to_string() +
-          ",\"hard\":" +
-          hard.to_string() +
-          "}",
-        )
-      }
+    let hard = pv_make_variant(self, src, vid, display_name, tw, th)
+    variants.push(
+      "{\"artboard\":\"" +
+      json_escape(vid) +
+      "\",\"device_class\":\"" +
+      key +
+      "\",\"width\":" +
+      tw.to_int().to_string() +
+      ",\"height\":" +
+      th.to_int().to_string() +
+      ",\"hard\":" +
+      hard.to_string() +
+      "}",
+    )
+  }
+  // 2in1 窗口尺寸变体：600 / 840 / 1200 / 1600 宽，每类独立分组
+  let two_variants : Array[String] = []
+  if plan.two_in_one {
+    let widths : Array[(String, Double)] = [
+      ("600", 600.0),
+      ("840", 840.0),
+      ("1200", 1200.0),
+      ("1600", 1600.0),
+    ]
+    for pair in widths.iter() {
+      let (label, tw) = pair
+      let th = 900.0
+      let vid = sanitize_id(source + "_2in1_" + label)
+      let display_name = src.name + " [2in1:" + label + "]"
+      let hard = pv_make_variant(self, src, vid, display_name, tw, th)
+      two_variants.push(
+        "{\"artboard\":\"" +
+        json_escape(vid) +
+        "\",\"window_class\":\"" +
+        label +
+        "\",\"width\":" +
+        tw.to_int().to_string() +
+        ",\"height\":" +
+        th.to_int().to_string() +
+        ",\"hard\":" +
+        hard.to_string() +
+        "}",
+      )
     }
   }
-  if variants.length() == 0 {
+  if variants.length() == 0 && two_variants.length() == 0 {
     return Err("platform_variants_empty:同族设备类不在 plan 内")
   }
   Ok(
@@ -1497,6 +1541,8 @@ pub fn Project::generate_platform_variants(
     (if plan.two_in_one { "true" } else { "false" }) +
     ",\"variants\":[" +
     variants.join(",") +
+    "],\"two_in_one_variants\":[" +
+    two_variants.join(",") +
     "],\"skipped\":[" +
     skipped.join(",") +
     "]}",

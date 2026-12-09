@@ -519,7 +519,8 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 3. `design_compliance` 六维：color/type/radius/motion/device/layout；
 4. `generate` 信封携带 `layout_audit`；`generate_from_doc` 对布局 hard 与
    画板尺寸 hard 返回 `layout_audit_failed`；
-5. CLI `platform-standards` / `platform-variants` / `layout-audit` /
+5. CLI `platform-standards` / `platform-variants`（同族类变体 +
+   2in1 600/840/1200/1600 窗口变体）/ `layout-audit` /
    `artboard-consistency`；
 6. `docs/platform-profiles.json` ↔ 引擎档案一致性脚本（CI 门）；
 7. §1.11 画板尺寸一致性：分组（设备类 + 形态/方向）、辅助板例外、

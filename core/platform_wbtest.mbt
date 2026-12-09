@@ -297,3 +297,33 @@ test "device: platform_spec 随项目 JSON 往返" {
     None => fail("platform_spec 回灌后无法解析")
   }
 }
+
+///|
+test "device: 2in1 窗口尺寸变体 600/840/1200/1600，分组独立" {
+  let p = Project::new()
+  let spec = "{\"v\":1,\"palette\":{\"primary\":\"#0F766E\",\"background\":\"#F2FBF8\",\"surface\":\"#FFFFFF\",\"text_primary\":\"#0B2A26\"},\"typography\":{\"body\":15},\"radius\":{\"sm\":8,\"md\":12,\"lg\":16}}"
+  match p.generate(spec~, intent_text="全平台应用", name="app") {
+    Err(e) => fail(e)
+    Ok(_) => ()
+  }
+  let ids : Array[String] = []
+  for k in p.artboards.keys() {
+    ids.push(k)
+  }
+  let src = ids[0]
+  let plan = match platform_plan_or_ask("全平台", "mobile,wide,pc", "auto") {
+    Ok(x) => x
+    Err(e) => fail(e)
+  }
+  match p.generate_platform_variants(source=src, plan=plan) {
+    Ok(json) => {
+      for label in ["600", "840", "1200", "1600"] {
+        assert_true(json.contains("\"window_class\":\"" + label + "\""))
+        assert_true(p.artboards.contains(sanitize_id(src + "_2in1_" + label)))
+      }
+    }
+    Err(e) => fail("2in1 变体失败：" + e)
+  }
+  // 每个窗口类一组、组内仅一板 → 画板尺寸一致性通过
+  assert_eq(p.artboard_size_consistency_issues().length(), 0)
+}

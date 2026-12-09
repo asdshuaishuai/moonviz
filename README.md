@@ -48,7 +48,7 @@ and breathing room, and a complete animation + interaction system.**
   audit and the §1.11 artboard-size consistency hard gate: all independent
   page artboards in the same device class/form factor must share the exact
   same canvas size.
-- Test matrix: default target 424 / `--target native` 443, all green; dual wasm
+- Test matrix: default target 425 / `--target native` 444, all green; dual wasm
   ABI assertions (classic 78 exports incl. memory / gc 77) and the component
   table consistency self-check pass.
 
