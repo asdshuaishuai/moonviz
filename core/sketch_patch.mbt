@@ -16,6 +16,8 @@ pub(all) struct SketchPatchResult {
   removed : Int
   warnings : Array[String]
   lossy : Array[String]
+  /// 实际生效的入口板：显式参数，或原稿 isFlowHome；无则 ""
+  entry_board : String
 }
 
 ///|
@@ -36,7 +38,9 @@ pub fn sketch_patch_summary_json(result : SketchPatchResult) -> String {
   result.added.to_string() +
   ",\"removed\":" +
   result.removed.to_string() +
-  ",\"warnings\":[" +
+  ",\"entry_board\":\"" +
+  json_escape(result.entry_board) +
+  "\",\"warnings\":[" +
   warnings.join(",") +
   "],\"lossy\":[" +
   lossy.join(",") +
@@ -475,10 +479,15 @@ fn sk_patch_artboard(
   counters : Array[Int],
   warnings : Array[String],
   lossy : Array[String],
+  entry_board : String,
 ) -> @json.Json {
   let ab = project.artboards.get(bid).unwrap()
   let flow_map = sk_patch_flow_map(project, bid, board_object_ids, lossy)
   let m = sk_patch_obj_copy(Some(layer))
+  // 显式入口：目标板 true，其余板 false；未显式指定则保留原稿标记。
+  if entry_board != "" {
+    m.set("isFlowHome", @json.Json::boolean(bid == entry_board))
+  }
   // 画板尺寸以 Project 为准；x/y 保留原稿排布
   let frame_old = sk_patch_value(layer, "frame")
   let fx = match frame_old {
@@ -644,6 +653,7 @@ fn sk_patch_board_object_ids(
 pub fn sketch_patch_export(
   original : Bytes,
   project : Project,
+  entry_board~ : String = "",
 ) -> Result[SketchPatchResult, String] {
   if project.artboards.length() == 0 {
     return Err("sketch_no_artboards")
@@ -654,6 +664,19 @@ pub fn sketch_patch_export(
   }
   let warnings : Array[String] = []
   let lossy : Array[String] = []
+  // 显式入口板：未知板告警后回退「保留原稿标记」
+  let explicit_entry : String = if entry_board != "" {
+    if project.artboards.contains(entry_board) {
+      entry_board
+    } else {
+      warnings.push("sketch_entry_board_unknown: " + entry_board)
+      ""
+    }
+  } else {
+    ""
+  }
+  // 原稿已有 isFlowHome（板 id 由导入配对给出）
+  let mut preserved_entry = ""
   // counters: updated / added / removed
   let counters : Array[Int] = [0, 0, 0]
   let imported = sk_patch_imported_boards(project)
@@ -705,6 +728,10 @@ pub fn sketch_patch_export(
       match bid_opt {
         Some(bid) => {
           used.set(bid, true)
+          if preserved_entry == "" &&
+            sk_jbool(layer, "isFlowHome", fallback=false) {
+            preserved_entry = bid
+          }
           out.push(
             sk_patch_artboard(
               project,
@@ -716,6 +743,7 @@ pub fn sketch_patch_export(
               counters,
               warnings,
               lossy,
+              explicit_entry,
             ),
           )
         }
@@ -780,7 +808,7 @@ pub fn sketch_patch_export(
         warnings,
         lossy,
         dummy,
-        false,
+        bid == explicit_entry,
       )
       let parsed = @json.parse(fresh) catch {
         _ => @json.Json::null()
@@ -862,5 +890,6 @@ pub fn sketch_patch_export(
     removed: counters[2],
     warnings,
     lossy,
+    entry_board: if explicit_entry != "" { explicit_entry } else { preserved_entry },
   })
 }

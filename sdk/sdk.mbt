@@ -103,12 +103,13 @@ pub fn export_sketch(
 
 ///|
 /// 补丁回写：以原 `.sketch` 字节为底，只覆盖 Project 能映射的字段，
-/// 保留未知 JSON 字段；返回新字节与 updated/added/removed 计数。
+/// 保留未知 JSON 字段；`entry_board` 可显式改 `isFlowHome`（缺省保留原稿）。
 pub fn patch_sketch(
   original : Bytes,
   p : @core.Project,
+  entry_board~ : String = "",
 ) -> Result[@core.SketchPatchResult, String] {
-  @core.sketch_patch_export(original, p)
+  @core.sketch_patch_export(original, p, entry_board=entry_board)
 }
 
 ///|

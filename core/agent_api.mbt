@@ -314,10 +314,14 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "patch_sketch",
-    "Patch the ORIGINAL .sketch archive with the current Project: mapped layers are rewritten (frame/style/text/visibility/rotation), mapped-but-missing layers are removed, new Project nodes are appended, and unknown JSON fields (userInfo/plugin data/future fields) are preserved. Boards pair in import order. Returns base64 in b64 plus boards/updated/added/removed counts and warnings/lossy; use the original bytes returned by import_sketch.",
+    "Patch the ORIGINAL .sketch archive with the current Project: mapped layers are rewritten (frame/style/text/visibility/rotation), mapped-but-missing layers are removed, new Project nodes are appended, and unknown JSON fields (userInfo/plugin data/future fields) are preserved. Boards pair in import order. Returns base64 in b64 plus boards/updated/added/removed counts, entry_board and warnings/lossy. Use the original bytes returned by import_sketch.",
     [
       s(
         "data_b64", "base64 of the ORIGINAL .sketch ZIP that was imported (patch base)",
+      ),
+      so(
+        "entry_board",
+        "board id to write as isFlowHome (others cleared); default = preserve original flags",
       ),
     ],
   )

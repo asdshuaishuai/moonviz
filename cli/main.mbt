@@ -478,12 +478,18 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
     }
     "sketch-patch-b64" => {
       if parts.length() < 2 {
-        cli_err("usage: sketch-patch-b64 <base64(original .sketch)>")
+        cli_err("usage: sketch-patch-b64 <base64(original .sketch)> [entry_board]")
       } else {
         let bytes = @base64.decode(parts[1]) catch {
           _ => return cli_err("sketch_transport_invalid_base64")
         }
-        match @core.sketch_patch_export(bytes, p) {
+        let entry = if parts.length() >= 3 { parts[2] } else { "" }
+        let patched = if entry == "" {
+          @core.sketch_patch_export(bytes, p)
+        } else {
+          @core.sketch_patch_export(bytes, p, entry_board=entry)
+        }
+        match patched {
           Err(e) => cli_err(e)
           Ok(result) => {
             let summary = @core.sketch_patch_summary_json(result)
@@ -1544,7 +1550,8 @@ fn cli_help() -> String {
   "  sketch-inspect-b64 <b64> Recognize a .sketch archive without loading it\n" +
   "  sketch-export-b64 [board] Export the current project as a .sketch archive (base64);\n" +
   "                       optional board id is written as isFlowHome\n" +
-  "  sketch-patch-b64 <b64> Patch the original .sketch archive with the session project\n" +
+  "  sketch-patch-b64 <b64> [board] Patch the original .sketch archive with the session\n" +
+  "                       project; optional board is written as isFlowHome\n" +
   "  export-mbt-human      Canonical MBT after HumanGate validation\n" +
   "  export-mbt-agent      Canonical MBT after AgentGate validation\n" +
   "  apply-agent-mbt-b64 <b64> Validate and commit Agent MBT source\n" +

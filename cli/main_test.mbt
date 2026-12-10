@@ -457,10 +457,18 @@ test "sketch CLI：inspect/import/export/patch 处理器与错误通道" {
   assert_true(exported.contains("\"ok\":true"), msg=exported)
   assert_true(exported.contains("\"entry_board\":\"sk_board_1\""), msg=exported)
   assert_true(exported.contains("\"b64\":\""), msg=exported)
-  // patch 以原稿为底
+  // patch 以原稿为底；缺省保留原稿 isFlowHome
   let patched = cli_exec(p, "sketch-patch-b64 " + b64)
   assert_true(patched.contains("\"ok\":true"), msg=patched)
   assert_true(patched.contains("\"b64\":\""), msg=patched)
+  assert_true(patched.contains("\"entry_board\":\"sk_board_1\""), msg=patched)
+  // 显式入口参数
+  let patched_entry = cli_exec(p, "sketch-patch-b64 " + b64 + " sk_board_1")
+  assert_true(patched_entry.contains("\"ok\":true"), msg=patched_entry)
+  assert_true(
+    patched_entry.contains("\"entry_board\":\"sk_board_1\""),
+    msg=patched_entry,
+  )
   // 错误通道
   let bad = cli_exec(p, "sketch-import-b64 not-base64!")
   assert_true(bad.contains("sketch_transport_invalid_base64"), msg=bad)

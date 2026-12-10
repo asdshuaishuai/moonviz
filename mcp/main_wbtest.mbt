@@ -135,6 +135,18 @@ test "MCP：sketch import/export/patch 信封与 entry_board 参数" {
   )
   assert_true(patched.contains("\"ok\":true"), msg=patched)
   assert_true(patched.contains("\"b64\":\""), msg=patched)
+  assert_true(patched.contains("\"entry_board\":\"sk_board_1\""), msg=patched)
+  let patched_entry = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"patch_sketch\",\"arguments\":{\"data_b64\":\"" +
+    b64 +
+    "\",\"entry_board\":\"sk_board_0\"}}}",
+    "patch_sketch",
+  )
+  assert_true(patched_entry.contains("\"ok\":true"), msg=patched_entry)
+  assert_true(
+    patched_entry.contains("\"entry_board\":\"sk_board_0\""),
+    msg=patched_entry,
+  )
   let missing = execute_tool(
     "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"import_sketch\",\"arguments\":{}}}",
     "import_sketch",

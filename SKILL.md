@@ -153,7 +153,8 @@ recursive layout audit and same-device-class artboard-size consistency ·
 `sketch-import-b64 <b64>` imports a .sketch into the session (entry from `isFlowHome`) ·
 `sketch-export-b64 [board]` exports the current project as a deterministic .sketch
 (optional board becomes `isFlowHome`) ·
-`sketch-patch-b64 <b64>` patches the original archive (unknown fields preserved) ·
+`sketch-patch-b64 <b64> [board]` patches the original archive (unknown fields preserved;
+optional board rewrites `isFlowHome`, default keeps original) ·
 MCP `import_sketch` / `export_sketch` / `patch_sketch` mirror the CLI (tool count 61) ·
 `theme <name>` (`light dark high_contrast sepia nord sunset apple apple_dark harmony harmony_dark vivid editorial playful`;
 aliases `ios`/`苹果` → apple, `鸿蒙`/`harmonyos` → harmony, plus a dark word → dark preset) ·

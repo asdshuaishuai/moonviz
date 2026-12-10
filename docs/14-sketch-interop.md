@@ -240,7 +240,7 @@ detect(ZIP magic PK\x03\x04)
 - `warnings/lossy/spec_gaps` 与 `recognized` 内数组空集一律 `[]`；
 - 导出摘要含 `boards/nodes/images/entry_board/warnings/lossy`（`entry_board` 为实际
   写入 `isFlowHome` 的板），补丁摘要含
-  `boards/updated/added/removed/warnings/lossy`。
+  `boards/updated/added/removed/entry_board/warnings/lossy`（缺省保留时为原稿标记）。
 
 失败错误码（实际实现）：
 
@@ -402,6 +402,8 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
   `sketch_flow_trigger_unsupported`；
 - 既有 bitmap 换图：Project `Image.text` 的 data URL 变化后，按内容寻址重写
   `image._ref` 并把新字节追加进 `images/`；同内容复用原条目；
+- 入口板：缺省保留原稿 `isFlowHome`；`entry_board=<板 id>` 显式指定时目标板写
+  `true`、其余板清 `false`，未知板告警 `sketch_entry_board_unknown` 并回退保留；
 - 容器递归按 Project 节点类型（Group）判断：symbolMaster/symbolInstance 与
   未知容器降级成的 Group 也会递归回写子层；
 - 未映射的非实底填充（图案/渐变）在 Project `fill=none` 时原样保留并上报
@@ -457,8 +459,9 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 - 入口板：`sketch_export(..., entry_board=…)` 指定写入 `isFlowHome` 的板；缺省取
   「无入边 flow 的第一块 → 字典序第一块」，与 runtime 默认起点一致；未知板回退
   推断并告警 `sketch_entry_board_unknown`。CLI `sketch-export-b64 [board]`、
-  MCP `export_sketch.entry_board` 同参。补丁回写保留原稿既有 `isFlowHome`，
-  新增板写 `false`。
+  MCP `export_sketch.entry_board` 同参。补丁回写缺省保留原稿既有 `isFlowHome`，
+  可用 `entry_board=…` 显式改写（目标 true、其余 false）；新增板写 `false`
+  （被显式指定时写 `true`）。
 
 #### 7.6.2 图层发射
 
@@ -571,7 +574,8 @@ sketch-inspect <file.sketch>        # 只识别，不落项目
   （`@sdk.import_sketch/export_sketch/inspect_sketch/patch_sketch`）+ MCP
   `import_sketch` / `export_sketch` / `patch_sketch`（工具数 61，
   README×2 / site / ROADMAP / SKILL 计数同批清扫）；
-- 补丁模式的行协议为 `sketch-patch-b64 <原稿 base64>`（会话 Project 为改动侧）；
+- 补丁模式的行协议为 `sketch-patch-b64 <原稿 base64> [entry_board]`（会话 Project
+  为改动侧；可选板 id 显式改写 `isFlowHome`）；
 - 不新增 ops（导入/导出/回写不是文档 op，不入 journal）。
 
 #### 7.8.3 信封与空集合

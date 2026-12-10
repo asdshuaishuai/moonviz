@@ -545,7 +545,13 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       let bytes = @base64.decode(data_b64) catch {
         _ => return err_json("sketch_transport_invalid_base64")
       }
-      match @core.sketch_patch_export(bytes, g_project) {
+      let entry = extract_arg_string(request_line, "entry_board")
+      let patched = if entry == "" {
+        @core.sketch_patch_export(bytes, g_project)
+      } else {
+        @core.sketch_patch_export(bytes, g_project, entry_board=entry)
+      }
+      match patched {
         Err(e) => err_json(e)
         Ok(result) => {
           let summary = @core.sketch_patch_summary_json(result)

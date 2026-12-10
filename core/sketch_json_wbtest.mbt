@@ -177,6 +177,53 @@ test "sketch: isFlowHome 入口板识别与导出回写" {
   }
   assert_eq(multi.entry_board, "sk_board_0")
   assert_true(sk_test_has_text(multi.warnings, "sketch_multiple_flow_home"))
+  // 补丁显式入口：目标板写 true、其余板清 false，再导入保持
+  let patch_in = sk_test_flow_home_archive(false, false)
+  let patched = match sketch_patch_export(
+    patch_in,
+    plain.project,
+    entry_board="sk_board_1",
+  ) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.entry_board, "sk_board_1")
+  let patched_back = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("补丁再导入失败：" + e)
+  }
+  assert_eq(patched_back.entry_board, "sk_board_1")
+  assert_eq(patched_back.entry_source, "isFlowHome")
+  // 补丁缺省：保留原稿 isFlowHome
+  let preserved = match sketch_patch_export(
+    sk_test_flow_home_archive(false, true),
+    marked.project,
+  ) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(preserved.entry_board, "sk_board_1")
+  let preserved_back = match sketch_import(preserved.bytes) {
+    Ok(r) => r
+    Err(e) => fail("补丁再导入失败：" + e)
+  }
+  assert_eq(preserved_back.entry_board, "sk_board_1")
+  // 补丁未知入口：告警并保留原稿（无标记则仍回退 default）
+  let invalid_patch = match sketch_patch_export(
+    patch_in,
+    plain.project,
+    entry_board="nope",
+  ) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(invalid_patch.entry_board, "")
+  assert_true(sk_test_has_text(invalid_patch.warnings, "sketch_entry_board_unknown"))
+  let invalid_back = match sketch_import(invalid_patch.bytes) {
+    Ok(r) => r
+    Err(e) => fail("补丁再导入失败：" + e)
+  }
+  assert_eq(invalid_back.entry_board, "sk_board_0")
 }
 
 ///|
