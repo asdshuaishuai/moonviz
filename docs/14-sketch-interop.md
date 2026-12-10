@@ -130,7 +130,7 @@ Sketch `style` → `NodeStyle`：
 | `paragraphStyle.alignment` | `text_align` | 1→right、2→center，其余→left；v1 不单独上报未知值 |
 | `paragraphStyle.maximumLineHeight` / `minimumLineHeight` | — | v1 未映射（NodeStyle 默认行高 1.5） |
 | `kerning` | — | v1 未映射 |
-| `textBehaviour` | — | v1 以 frame 宽高落 `Fixed`，不转 Hug **[官方镜像枚举留作 v2]** |
+| `textBehaviour` | — | 导入不解析（frame 宽高落 `Fixed`）；导出按 MoonViz `SizeSpec` 写：Hug/Hug→0、固定宽+Hug 高→1、其余→2 |
 | `lineSpacingBehaviour` | — | v1 忽略 |
 | `style.textStyle.encodedAttributes` | 同上 | 无 `attributedString` 时的兜底 |
 
@@ -532,7 +532,9 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
   发射。v123 不写 `MSImmutableFlexGroupLayout`（新格式类）；`AlignEnd`/`CenterInParent`/`Hug`/`Fill`
   均由求解值落 frame，不按原始 spec 猜 0/100；不把 MoonViz 内部 id 写进 Sketch。
 - 文本：`attributedString.attributes` 至少 1 个 run；`style.textStyle.
-  encodedAttributes` 与 run 属性一致。
+  encodedAttributes` 与 run 属性一致；`textBehaviour` 由 `SizeSpec` 映射
+  （Hug/Hug=0 Flexible、固定宽+Hug 高=1 Fixed、其余=2 FixedWidthAndHeight），
+  固定尺寸文本不会在 Sketch 打开时按字体实测重排。
 - 样式：实色→`fillType=0`；描边→`borders[0]`；阴影 e1/e2/e3→固定参数表
   （与 norms 的组件层默认阴影一致）；opacity→contextSettings。
 - 图片：`Image.text` 读 base64 data URL → 字节写 `images/<hash>.<ext>` → `_ref`

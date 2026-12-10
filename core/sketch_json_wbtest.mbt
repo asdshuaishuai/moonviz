@@ -2269,3 +2269,40 @@ test "sketch: 补丁递归 Frame 并回写/移除 groupLayout" {
   let page2 = sk_test_page_text(arch2)
   assert_false(page2.contains("groupLayout"), msg=page2)
 }
+
+///|
+test "sketch: 文本导出按 SizeSpec 写 textBehaviour" {
+  let p = Project::new()
+  let bid = p.create_artboard(name="b", width=390.0, height=844.0)
+  let doc = p.artboards.get(bid).unwrap().doc
+  let text = fn(id : String, x : Double, y : Double, w : SizeSpec, h : SizeSpec) -> Node {
+    {
+      ..Node::make(id, Text),
+      name: id,
+      text: "Hello",
+      x: Fixed(x),
+      y: Fixed(y),
+      width: w,
+      height: h,
+      style: { ..NodeStyle::default(), font_size: 16.0, },
+    }
+  }
+  let _ = doc.insert_node(text("t_flex", 0.0, 0.0, Hug, Hug), doc.root_id)
+  let _ = doc.insert_node(text("t_fixed_w", 0.0, 40.0, Fixed(200.0), Hug), doc.root_id)
+  let _ = doc.insert_node(
+    text("t_fixed_both", 0.0, 80.0, Fixed(200.0), Fixed(30.0)),
+    doc.root_id,
+  )
+  let exported = match sketch_export(p) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let arch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(page.contains("\"textBehaviour\":0"), msg=page)
+  assert_true(page.contains("\"textBehaviour\":1"), msg=page)
+  assert_true(page.contains("\"textBehaviour\":2"), msg=page)
+}

@@ -118,6 +118,21 @@ fn sk_text_attrs_json(style : NodeStyle) -> String {
 }
 
 ///|
+/// 文本 frame 行为：Hug/Hug = Flexible(0)、固定宽 + Hug 高 = Fixed(1)、
+/// 其余 = FixedWidthAndHeight(2)。导出 frame 来自 solve，写 2 可避免
+/// Sketch 打开后按字体实测重排；Hug 文本仍按内容自适应。
+fn sk_text_behaviour(node : Node) -> Int32 {
+  match node.height {
+    Hug =>
+      match node.width {
+        Hug => 0
+        _ => 1
+      }
+    _ => 2
+  }
+}
+
+///|
 fn sk_text_layer_json(
   node : Node,
   uuid : String,
@@ -145,7 +160,9 @@ fn sk_text_layer_json(
   sk_num(node.style.opacity) +
   "}},\"attributedString\":" +
   attributed +
-  ",\"textBehaviour\":0,\"isVisible\":" +
+  ",\"textBehaviour\":" +
+  sk_text_behaviour(node).to_string() +
+  ",\"isVisible\":" +
   (if node.style.visible { "true" } else { "false" }) +
   ",\"isLocked\":false,\"rotation\":" +
   sk_num(node.style.rotate) +
