@@ -32,7 +32,7 @@
   - `generate_from_doc` 按声明 `platform_class` 落画布尺寸与设备标签；
     `generate`/`generate_multi` 新增可选 `width`/`height`/`device_tag`，
     经 `resize_canvas` 强制对齐。
-- 测试矩阵：默认目标 475 / `--target native` 499，全绿。
+- 测试矩阵：默认目标 476 / `--target native` 500，全绿。
 
 ## 0.2.0 新特性
 

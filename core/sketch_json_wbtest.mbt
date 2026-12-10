@@ -2125,6 +2125,98 @@ test "sketch: Flex Layout 换行时回退 Group 并上报 wrapping" {
 }
 
 ///|
+fn sk_test_nested_stack_archive() -> Bytes {
+  let inner = sk_test_group_layer(
+    "GRP2",
+    "Inner",
+    0.0,
+    50.0,
+    190.0,
+    50.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":0,\"layoutAnchor\":0}",
+    [
+      sk_test_rect_layer("A", "A", 0.0, 0.0, 90.0, 50.0),
+      sk_test_rect_layer("B", "B", 100.0, 0.0, 90.0, 50.0),
+    ],
+  )
+  let outer = sk_test_group_layer(
+    "GRP1",
+    "Outer",
+    20.0,
+    20.0,
+    200.0,
+    150.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":1,\"layoutAnchor\":0}",
+    [
+      sk_test_rect_layer("R1", "R1", 0.0, 0.0, 200.0, 40.0),
+      inner,
+      sk_test_rect_layer("R3", "R3", 0.0, 110.0, 200.0, 40.0),
+    ],
+  )
+  sk_test_archive_custom(outer, [])
+}
+
+///|
+test "sketch: 嵌套 Smart Layout 逐层投影为 Frame，几何不漂移" {
+  let imported = match sketch_import(sk_test_nested_stack_archive()) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let outer = match doc.nodes.get("sk_grp1") {
+    Some(n) => n
+    None => fail("缺少 Outer")
+  }
+  match outer.kind {
+    Frame => ()
+    _ => fail("外层 Smart Layout 应为 Frame")
+  }
+  let inner = match doc.nodes.get("sk_grp2") {
+    Some(n) => n
+    None => fail("缺少 Inner")
+  }
+  match inner.kind {
+    Frame => ()
+    _ => fail("内层 Smart Layout 应为 Frame")
+  }
+  let solved = solve(doc)
+  // 外层：20 + [0,50,110]；内层水平：20 + [0,100]
+  assert_eq(solved.rects.get("sk_r1").unwrap().y, 20.0)
+  assert_eq(solved.rects.get("sk_grp2").unwrap().y, 70.0)
+  assert_eq(solved.rects.get("sk_a").unwrap().x, 20.0)
+  assert_eq(solved.rects.get("sk_b").unwrap().x, 120.0)
+  assert_eq(solved.rects.get("sk_r3").unwrap().y, 130.0)
+  // 导出的外层/内层都应带 groupLayout，并可再次导入
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let arch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(page.contains("\"axis\":1,\"layoutAnchor\":0"), msg=page)
+  assert_true(page.contains("\"axis\":0,\"layoutAnchor\":0"), msg=page)
+  let reimported = match sketch_import(exported.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = reimported.project.artboards.get("sk_board_0").unwrap().doc
+  let rs = solve(rdoc).rects
+  let ra = match sk_find_node_by_name(rdoc, "A") {
+    Some(n) => n
+    None => fail("再导入缺少 A")
+  }
+  let rb = match sk_find_node_by_name(rdoc, "B") {
+    Some(n) => n
+    None => fail("再导入缺少 B")
+  }
+  assert_eq(rs.get(ra.id).unwrap().x, 20.0)
+  assert_eq(rs.get(rb.id).unwrap().x, 120.0)
+}
+
+///|
 test "sketch: 补丁递归 Frame 并回写/移除 groupLayout" {
   let data = sk_test_inferred_stack_archive(anchor=2)
   let imported = match sketch_import(data) {
