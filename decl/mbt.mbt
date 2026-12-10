@@ -691,6 +691,7 @@ pub fn load_mbt_project(text : String) -> Result[MbtProject, String] {
         return Err("mbt_unknown_entry:" + entry)
       }
       project.revision = document.revision
+      project.entry_board = entry
       if document.theme != "" {
         project.set_theme_tokens(document.theme)
       }
@@ -812,6 +813,9 @@ pub fn project_to_mbt(
   // 带 frontmatter 的无视觉块文档，可再次 load 闭环。
   let actual_entry = if entry != "" {
     entry
+  } else if project.entry_board != "" &&
+    project.artboards.contains(project.entry_board) {
+    project.entry_board
   } else if ids.length() > 0 {
     ids[0]
   } else {

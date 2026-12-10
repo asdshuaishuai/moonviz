@@ -134,6 +134,16 @@ test "sketch: isFlowHome 入口板识别与导出回写" {
   }
   assert_eq(marked.entry_board, "sk_board_1")
   assert_eq(marked.entry_source, "isFlowHome")
+  // 入口板随 Project 落库：runtime 默认起点 / norms 豁免 / 后续 MBT entry
+  assert_eq(marked.project.entry_board, "sk_board_1")
+  assert_eq(plain.project.entry_board, "sk_board_0")
+  assert_eq(marked.project.norm_back_issues(artboard="sk_board_1").length(), 0)
+  assert_true(marked.project.norm_back_issues(artboard="sk_board_0").length() > 0)
+  let rt = match MoonVizRT::create(marked.project.clone()) {
+    Ok(r) => r
+    Err(e) => fail("runtime 创建失败：" + e)
+  }
+  assert_eq(rt.current_artboard(), "sk_board_1")
   // 交互缺口按真实入口板判定：非入口的板序第一块缺出边被报，入口板豁免
   assert_true(
     marked.recognized.contains(
@@ -1757,4 +1767,16 @@ test "sketch: interaction_gaps 识别返回类节点，与 norms 同口径" {
     ),
     msg=without_back.recognized,
   )
+}
+
+///|
+test "sketch: 未映射样式（阴影/blend/虚线）上报 lossy" {
+  let styled = "{\"_class\":\"rectangle\",\"do_objectID\":\"STY1\",\"name\":\"Styled\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":40},\"style\":{\"fills\":[],\"shadows\":[{\"isEnabled\":true,\"blurRadius\":4}],\"borders\":[{\"isEnabled\":true,\"thickness\":1,\"dashPattern\":[2,2]}],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":1,\"opacity\":1}}}"
+  let imported = match sketch_import(sk_test_archive_custom(styled, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_shadow_not_imported: Styled"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_blend_not_imported: Styled"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_dash_not_imported: Styled"))
 }

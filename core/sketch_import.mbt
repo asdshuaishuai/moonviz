@@ -149,6 +149,40 @@ fn sk_note_fill_lossy(
 }
 
 ///|
+/// 未映射样式只报“原稿存在该字段”，不做语义猜测：
+/// 阴影 / blendMode / 虚线。line-height/kerning/textBehaviour 另见 docs/14。
+fn sk_note_style_lossy(
+  layer : @json.Json,
+  name : String,
+  lossy : Array[String],
+) -> Unit {
+  let style = match sk_jobj(layer, "style") {
+    Some(s) => s
+    None => return
+  }
+  for shadow in sk_jarr(style, "shadows").iter() {
+    if sk_jbool(shadow, "isEnabled", fallback=true) {
+      lossy.push("sketch_shadow_not_imported: " + name)
+      break
+    }
+  }
+  match sk_jobj(style, "contextSettings") {
+    Some(ctx) =>
+      if sk_jnum(ctx, "blendMode", fallback=0.0) != 0.0 {
+        lossy.push("sketch_blend_not_imported: " + name)
+      }
+    None => ()
+  }
+  for border in sk_jarr(style, "borders").iter() {
+    if sk_jbool(border, "isEnabled", fallback=true) &&
+      sk_jarr(border, "dashPattern").length() > 0 {
+      lossy.push("sketch_dash_not_imported: " + name)
+      break
+    }
+  }
+}
+
+///|
 fn sk_import_layer(
   archive : SketchArchive,
   doc : Document,
@@ -176,6 +210,7 @@ fn sk_import_layer(
   }
   let nid = sk_import_node_id(doc, seed)
   sk_note_fill_lossy(layer, name, lossy)
+  sk_note_style_lossy(layer, name, lossy)
   match sk_jobj(layer, "groupLayout") {
     Some(_) => lossy.push("sketch_smart_layout_flattened: " + name)
     None => ()
@@ -545,6 +580,8 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   // spec 令牌同步落到 DesignTokens：comply/generate 按同一份配色判定，
   // 不再拿默认主题调色板去判导入稿。
   let _ = project.apply_spec_tokens(design_spec)
+  // 入口板随 Project 落库：runtime 默认起点、norms 入口豁免、MBT entry 都读它
+  project.entry_board = entry_board
   let recognized = sketch_recognize(project, entry_board=entry_board)
   Ok({
     project,

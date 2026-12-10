@@ -41,7 +41,7 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   - `generate_from_doc` now lands the declared `platform_class` canvas size and
     device tag on the generated artboard; `generate` / `generate_multi` accept
     optional `width` / `height` / `device_tag` and resize via `resize_canvas`.
-- Test matrix: default target 466 / `--target native` 490, all green.
+- Test matrix: default target 469 / `--target native` 493, all green.
 
 ## What's New in 0.2.0
 

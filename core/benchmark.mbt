@@ -354,7 +354,7 @@ pub fn Project::suggest_optimizations(
           "{\"optimizations\":0,\"detail\":[],\"message\":\"性能良好，无需优化\"}",
         )
       } else {
-        let j = jstr23(suggestions)
+        let j = "[" + jstr23(suggestions) + "]"
         Ok("{\"optimizations\":\{suggestions.length()},\"detail\":\{j}}")
       }
     }

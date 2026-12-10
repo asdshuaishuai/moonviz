@@ -793,9 +793,8 @@ fn has_word(s_lower : String, word : String) -> Bool {
 /// 返回交互校验（返回交互是必须的，用户决策 2026-10-11）：
 /// 非入口画板必须有离开路径——出边 flow，或返回类节点（runtime 对返回类
 /// 节点的 tap 有内置返回兜底）。两者皆无 = 用户会卡死在该页。
-/// 豁免条件与实现一致：有出边 flow 的画板、单画板项目。引擎不记录入口
-/// 画板（runtime initial_artboard 是会话参数，不入 Project）——未连线的
-/// 首页同样按本规则判，需给出边或返回类节点，不做入口特判。
+/// 豁免条件与实现一致：入口板（`Project.entry_board`，来自 Sketch
+/// `isFlowHome` / MBT `entry:`）、有出边 flow 的画板、单画板项目。
 pub fn Project::norm_back_issues(
   self : Project,
   artboard~ : String,
@@ -806,6 +805,10 @@ pub fn Project::norm_back_issues(
     Some(ab) => {
       // 单画板项目豁免：没有「上一层」，返回无意义
       if self.artboards.length() <= 1 {
+        return issues
+      }
+      // 入口板是导航栈底，不应要求返回/离开
+      if artboard == self.entry_board {
         return issues
       }
       let mut has_out = false

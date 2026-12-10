@@ -55,6 +55,9 @@ pub(all) struct Project {
   /// generate_from_doc 成功时写入；design_compliance 的 device 维度读取它。
   /// 不随 canonical MBT 序列化（文档自身携带逐设备类设计说明节）。
   mut platform_spec : String
+  /// 入口画板：Sketch `isFlowHome` / MBT `entry:` 的运行时投影。
+  /// 空 = 未声明（runtime 回退首板，norms 不做入口豁免）。
+  mut entry_board : String
 }
 
 ///|
@@ -81,6 +84,7 @@ pub fn Project::new() -> Project {
     extra_front_matter: [],
     design_spec: "",
     platform_spec: "",
+    entry_board: "",
   }
 }
 
@@ -198,6 +202,7 @@ pub fn Project::clone(self : Project) -> Project {
   }
   copy.design_spec = self.design_spec
   copy.platform_spec = self.platform_spec
+  copy.entry_board = self.entry_board
   copy
 }
 
@@ -222,6 +227,7 @@ pub fn Project::replace_with(self : Project, source : Project) -> Unit {
   self.extra_front_matter = source.extra_front_matter
   self.design_spec = source.design_spec
   self.platform_spec = source.platform_spec
+  self.entry_board = source.entry_board
 }
 
 // ---------------------------------------------------------------------------
@@ -433,6 +439,9 @@ pub fn Project::delete_artboard(
     None => Err("unknown_artboard: \{id}")
     Some(_) => {
       self.artboards.remove(id)
+      if self.entry_board == id {
+        self.entry_board = ""
+      }
       let kept : Array[FlowEdge] = self.flows.filter(f => {
         f.from != id && f.to != id
       })

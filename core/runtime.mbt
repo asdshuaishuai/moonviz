@@ -105,17 +105,22 @@ pub fn MoonVizRT::create(
   initial_artboard~ : String = "",
 ) -> Result[MoonVizRT, String] {
   let first : String = if initial_artboard == "" {
-    // 取第一个画板
-    let mut first_id = ""
-    for id in project.artboards.keys() {
-      if first_id == "" {
-        first_id = id
+    if project.entry_board != "" &&
+      project.artboards.contains(project.entry_board) {
+      project.entry_board
+    } else {
+      // 未声明入口：回退第一个画板
+      let mut first_id = ""
+      for id in project.artboards.keys() {
+        if first_id == "" {
+          first_id = id
+        }
       }
+      if first_id == "" {
+        return Err("no_artboards")
+      }
+      first_id
     }
-    if first_id == "" {
-      return Err("no_artboards")
-    }
-    first_id
   } else {
     if !project.artboards.contains(initial_artboard) {
       return Err("unknown_artboard: \{initial_artboard}")

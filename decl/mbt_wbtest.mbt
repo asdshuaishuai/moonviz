@@ -532,3 +532,25 @@ test "flows：transition 声明往返与默认 Push 省略" {
     Err(e) => assert_true(e.contains("mbt_flow_unknown_transition"), msg=e)
   }
 }
+
+///|
+/// Project.entry_board（Sketch isFlowHome）必须进入 canonical entry，并可回载。
+test "project_to_mbt: entry_board 写回 entry 并在 load 回填" {
+  let p = @core.Project::new()
+  let _ = p.create_artboard(name="home", width=390.0, height=844.0)
+  let _ = p.create_artboard(name="detail", width=390.0, height=844.0)
+  p.entry_board = "detail"
+  let model = match project_to_mbt(p) {
+    Ok(m) => m
+    Err(e) => fail("project_to_mbt 失败：" + e)
+  }
+  assert_eq(model.entry, "detail")
+  let text = model.to_mbt()
+  assert_true(text.contains("entry: detail"), msg=text)
+  let loaded = match load_mbt_project(text) {
+    Ok(m) => m
+    Err(e) => fail("load_mbt_project 失败：" + e)
+  }
+  assert_eq(loaded.entry, "detail")
+  assert_eq(loaded.project.entry_board, "detail")
+}

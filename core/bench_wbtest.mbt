@@ -176,3 +176,31 @@ test "基准：0 建议时 detail 恒输出 []" {
     Err(_) => assert_true(false)
   }
 }
+
+///|
+/// 非空建议时 detail 也必须是合法 JSON 数组（旧实现裸 join，缺方括号）。
+test "基准：非空建议 detail 为合法 JSON 数组" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="dense")
+  let doc = p.artboards.get(ab).unwrap().doc
+  for i in 0..<61 {
+    let n = {
+      ..Node::make("n" + i.to_string(), Rect),
+      width: Fixed(10.0),
+      height: Fixed(10.0),
+      x: Fixed(0.0),
+      y: Fixed(0.0),
+    }
+    let _ = doc.insert_node(n, doc.root_id)
+  }
+  match p.suggest_optimizations(artboard="dense") {
+    Ok(json) => {
+      assert_true(json.contains("\"detail\":["), msg=json)
+      assert_true(json.contains("\"type\":\"split\""), msg=json)
+      let _ = @json.parse(json) catch {
+        _ => fail("detail 非数组时信封不是合法 JSON：" + json)
+      }
+    }
+    Err(e) => fail("建议生成失败：" + e)
+  }
+}

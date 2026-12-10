@@ -113,8 +113,9 @@ Sketch `style` → `NodeStyle`：
 
 颜色统一走 `#RRGGBB`；填充色与文本色的 `alpha × contextSettings.opacity`
 合入节点 `opacity`，不写 8 位 hex（norms 与 spec 只认 `#RRGGBB`）。
-`blendMode`、`shadows`、虚线、line-height/tracking 等未映射样式 v1 忽略
-（不改变节点结构）；对应 lossy 上报随 §7.2.6 的实现批次补齐。
+`blendMode`、`shadows`、虚线等未映射样式 v1 忽略（不改变节点结构），并按
+§7.2.6 上报 `sketch_blend_not_imported` / `sketch_shadow_not_imported` /
+`sketch_dash_not_imported`；line-height/kerning/textBehaviour 仍后置。
 
 #### 7.2.3 文本映射
 
@@ -168,6 +169,9 @@ Sketch `style` → `NodeStyle`：
 | `sketch_image_not_embedded` | 图片非 data URL 导出 | 占位/跳过 |
 | `sketch_flow_trigger_unsupported` | 非 tap flow 回写/导出 | 不写 flow |
 | `sketch_unknown_layer` | 未识别 `_class` | Group/Rect 降级 |
+| `sketch_shadow_not_imported` | 导入遇到启用阴影 | 忽略阴影，只报字段 |
+| `sketch_blend_not_imported` | 导入 `blendMode != 0` | 忽略混合模式 |
+| `sketch_dash_not_imported` | 导入遇到 `dashPattern` | 实线降级 |
 | `sketch_image_missing` | 图片条目缺失/损坏 | 占位 Rect |
 | `sketch_patch_fill_kept` | 补丁保留原稿图案/渐变 fill | 原样保留 |
 | `sketch_patch_image_no_data` | 补丁遇到无 data URL 的 bitmap | 保留原图 |
@@ -358,6 +362,9 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 
 - 板序、`flow.destinationArtboardID` → `FlowEdge`；`artboard.isFlowHome` →
   `entry_board`（无标记回退第一块），非入口板才判 `interaction_gaps`；
+- `entry_board` 同时写入 `Project.entry_board`：canonical MBT 以它为 `entry:`，
+  runtime 默认起点与 norms `norm_back_issues` 入口豁免读取它；删除入口板时清空、
+  回退首板；
 - 导航范式：底部 tab / 侧栏 / 顶栏 → `nav` 提示，供 §5 文档生成；
 - 非入口板无出边 flow 且无返回类节点 → 按 norms `norm_back_issues` 判卡死页；
   识别侧 `interaction_gaps` 采用同一返回类判定，有返回兜底不再报缺口；
