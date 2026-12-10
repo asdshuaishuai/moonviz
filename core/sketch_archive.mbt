@@ -75,22 +75,35 @@ pub fn SketchArchive::open(data : Bytes) -> Result[SketchArchive, String] {
     max_total_uncompressed_bytes=SKETCH_MAX_TOTAL_BYTES,
   )
   let archive = @zip.read_all(data.exact_view(), limits=limits) catch {
-    @zip.ZipError(_, message) => return Err("sketch_zip_error: " + message)
+    @zip.ZipError(kind, message) => {
+      // ZIP 层已按同一组限额拦截：把机器可读的 LimitKind 映射成稳定的
+      // sketch_zip_* 错误码，而不是让调用方解析诊断文案。
+      let code = match kind {
+        @zip.LimitExceeded(kind=@zip.PackageBytes, limit=_, observed=_) =>
+          "sketch_zip_too_large"
+        @zip.LimitExceeded(kind=@zip.Entries, limit=_, observed=_) =>
+          "sketch_zip_too_many_entries"
+        @zip.LimitExceeded(
+          kind=@zip.EntryUncompressedBytes,
+          limit=_,
+          observed=_,
+        ) => "sketch_zip_entry_too_large"
+        @zip.LimitExceeded(kind=@zip.TotalUncompressedBytes, limit=_, observed=_) =>
+          "sketch_zip_total_too_large"
+        _ => "sketch_zip_error: " + message
+      }
+      return Err(code)
+    }
   }
   let entries : Map[String, Bytes] = Map([])
   let names : Array[String] = []
   let mut ignored = 0
-  let mut total = 0
   for entry in archive.entries() {
     let name = entry.name()
     if !sketch_safe_entry_name(name) {
       return Err("sketch_path_traversal: " + name)
     }
     let payload = entry.data().to_owned()
-    total = total + payload.length()
-    if total > SKETCH_MAX_TOTAL_BYTES {
-      return Err("sketch_zip_total_too_large")
-    }
     names.push(name)
     entries.set(name, payload)
     if !sketch_is_known_entry(name) {

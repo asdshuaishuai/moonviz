@@ -95,11 +95,7 @@ test "sketch_archive: 条目数上限被拒绝" {
     Err(e) => abort("合成归档失败：" + e)
   }
   match SketchArchive::open(bytes) {
-    Err(e) =>
-      assert_true(
-        e.has_prefix("sketch_zip_error:"),
-        msg="条目数上限应落 zip 限额错误：" + e,
-      )
+    Err(e) => assert_eq(e, "sketch_zip_too_many_entries")
     Ok(_) => fail("超过 SKETCH_MAX_ENTRIES 必须拒绝")
   }
 }

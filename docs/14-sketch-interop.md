@@ -242,7 +242,8 @@ detect(ZIP magic PK\x03\x04)
 | 压缩比 | v1 未单独检查（由总解压上限兜底） | 待补 |
 
 - 只读：**绝不执行** Sketch 插件、脚本、`sketchtool`；不解析字体二进制；不跟随外部引用。
-- 超限/非法 ZIP 返回 `sketch_zip_too_large` / `sketch_zip_total_too_large` /
+- 超限/非法 ZIP 返回 `sketch_zip_too_large` / `sketch_zip_too_many_entries` /
+  `sketch_zip_entry_too_large` / `sketch_zip_total_too_large` /
   `sketch_zip_error: …` / `sketch_path_traversal: …`，不 panic。
 
 #### 7.3.3 成功信封与实际字段
@@ -273,8 +274,11 @@ detect(ZIP magic PK\x03\x04)
 
 | error | 触发 |
 |---|---|
-| `sketch_zip_too_large` | 归档字节超限 |
-| `sketch_zip_error: …` | ZIP 损坏、条目数/单条目/总解压超限（`@zip.ReadLimits`） |
+| `sketch_zip_too_large` | 归档字节超限（`LimitKind.PackageBytes`） |
+| `sketch_zip_too_many_entries` | 条目数超限（`LimitKind.Entries`） |
+| `sketch_zip_entry_too_large` | 单条目解压后超限（`LimitKind.EntryUncompressedBytes`） |
+| `sketch_zip_total_too_large` | 总解压后超限（`LimitKind.TotalUncompressedBytes`） |
+| `sketch_zip_error: …` | ZIP 损坏或其他 ZIP 层错误 |
 | `sketch_path_traversal: …` | 非法条目路径 |
 | `sketch_missing_manifest` | 缺 `document.json`/`meta.json` |
 | `sketch_meta_invalid_utf8` / `sketch_meta_invalid_json` | meta 解析失败 |
@@ -283,8 +287,9 @@ detect(ZIP magic PK\x03\x04)
 | `sketch_no_artboards` | 无画板可导入/导出 |
 
 `meta.version > 123` 是 warning `sketch_format_newer`，不是错误；v1 没有
-`strict_version` 参数。`sketch_zip_total_too_large` 是读取后累计字节的防御分支；
-ZIP 层已按同一上限拦截，正常输入不可达，因此不列入实际错误码表。
+`strict_version` 参数。ZIP 层的 `@zip.LimitExceeded` 按 `LimitKind` 映射为
+上述 `sketch_zip_*` 错误码；中央目录声明的解压尺寸在读取条目之前就会拦截，
+因此不再依赖读取后的累计字节分支。
 
 #### 7.3.4 确定性 ID（v1）
 
