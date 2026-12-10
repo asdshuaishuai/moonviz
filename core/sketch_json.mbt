@@ -364,7 +364,11 @@ fn sk_text_color_alpha(layer : @json.Json) -> Double {
 }
 
 ///|
-fn sk_text_align(layer : @json.Json) -> String {
+fn sk_text_align(
+  layer : @json.Json,
+  name~ : String = "",
+  lossy~ : Array[String] = [],
+) -> String {
   match sk_text_attrs(layer) {
     Some(a) =>
       match sk_jobj(a, "paragraphStyle") {
@@ -377,6 +381,12 @@ fn sk_text_align(layer : @json.Json) -> String {
                     "right"
                   } else if n == 2.0 {
                     "center"
+                  } else if n == 3.0 || n == 4.0 {
+                    // Justified / Natural 无对应排版语义：按 left 落位并上报
+                    if name != "" {
+                      lossy.push("sketch_text_align_unsupported: " + name)
+                    }
+                    "left"
                   } else {
                     "left"
                   }

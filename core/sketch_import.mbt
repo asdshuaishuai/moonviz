@@ -472,7 +472,7 @@ fn sk_import_layer(
       ..style,
       font_size: fs,
       text_color: sk_text_color(layer),
-      text_align: sk_text_align(layer),
+      text_align: sk_text_align(layer, name=name, lossy=lossy),
       font_weight: sk_text_weight(layer),
       opacity,
     }

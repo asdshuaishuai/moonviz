@@ -88,8 +88,8 @@
 | `bitmap` | `Image` | 中 | 解包位图；`Image.text` = base64 data URL |
 | `symbolMaster` | `Group`（v1 摊平） | 低 | 子层递归导入；`sketch_symbol_flattened` 上报，不建组件 |
 | `symbolInstance` | `Group`（v1 摊平） | 低 | 子层递归导入；不解析 `symbolID`/`overrideValues`，上报 lossy |
-| `slice` | 画板导出预设 | 低 | 记录 `exportOptions`；不生成节点 |
-| `hotspot` | 热区（不可见 Rect） | 低 | 原型点击区；有 `flow` 时优先按 flow 处理 |
+| `slice` | `Group`（v1 占位） | 低 | 不解析 `exportOptions`；上报 `sketch_unknown_layer`，保留节点以便补丁原样回写 |
+| `hotspot` | `Group`（v1 占位） | 低 | 原型点击区；`flow` 仍按源节点回写，节点类型不迁移 |
 | `MSImmutableFreeformGroupLayout` | 绝对定位 | 高 | 默认；不误报 Smart Layout lossy |
 | `MSImmutableInferredGroupLayout`（Smart Layout） | `Frame` + `StackLayout`（静态） | 中 | 轴决定 `dir`；`layoutAnchor` 是生长方向（Min=左→右/上→下、Middle=居中、Max=右→左/下→上），组框紧包时不影响静态几何，导入不保留；间距由子层 frame 推断；要求沿轴等距且落在组框内，否则回退 `Group` |
 | `MSImmutableFlexGroupLayout`（Flex Layout） | `Frame` + `StackLayout`（静态） | 中 | `flexDirection` 定轴；gap/四向 padding 由子层 frame 反推（与显式字段一致时等价）；`wrappingEnabled=true` 或几何不规整回退 `Group` |
@@ -127,7 +127,7 @@ Sketch `style` → `NodeStyle`：
 | `MSAttributedStringFontAttribute.attributes.size` | `font_size` | 直传 |
 | 同上的 `name`（如 `Arial-BoldMT`） | `font_weight` | 后缀 Bold/Semibold/Medium/Light → bold/600/500/300；字族丢弃 |
 | `MSAttributedStringColorAttribute` | `text_color` | RGBA→hex；alpha 合入节点 opacity |
-| `paragraphStyle.alignment` | `text_align` | 1→right、2→center，其余→left；v1 不单独上报未知值 |
+| `paragraphStyle.alignment` | `text_align` | 1→right、2→center；3/4（Justified/Natural）→left 并上报 `sketch_text_align_unsupported`，未知值→left |
 | `paragraphStyle.maximumLineHeight` / `minimumLineHeight` | — | v1 未映射（NodeStyle 默认行高 1.5） |
 | `kerning` | — | v1 未映射 |
 | `textBehaviour` | — | 导入不解析（frame 宽高落 `Fixed`）；导出按 MoonViz `SizeSpec` 写：Hug/Hug→0、固定宽+Hug 高→1、其余→2 |
@@ -138,10 +138,10 @@ Sketch `style` → `NodeStyle`：
 
 - `frame.x/y` 是**父级相对**：artboard 子层相对板、板相对画布 **[官方原文]**。
   MoonViz 节点同样父相对，直接迁移，不写绝对坐标。
-- `frame.width/height` → `Fixed`（文本也不解析 `textBehaviour`，保留原稿尺寸）。
-- `resizingConstraint` 位掩码 → `constraint` 字符串（`lt/ct/rt/stretch/hscale` 组合）。
-  v1 **只读不写**：导出统一 `lt`，需要弹性约束的节点上报 `sketch_constraint_lost`
-  **[派生]**。
+- `frame.width/height` → `Fixed`（文本也不解析 `textBehaviour`，保留原稿尺寸；
+  导出时再按 `SizeSpec` 写回行为位）。
+- `resizingConstraint` 位掩码：v1 不迁移到 `Node.constraint`，非默认值上报
+  `sketch_constraint_lost`，导出统一写 63（固定）**[派生]**。
 - 群组布局静态投影：`MSImmutableInferredGroupLayout` / `MSImmutableFlexGroupLayout`
   在「直接子层沿轴严格等距、互不重叠、完全落在组框内」时投影为
   `Frame` + `StackLayout`：
@@ -199,9 +199,9 @@ Sketch `style` → `NodeStyle`：
 | `sketch_smart_layout_flattened` | Inferred 布局无法表达（非等距/溢出/零尺寸） | 回退 `Group`，后缀带原因 |
 | `sketch_flex_layout_flattened` | Flex 布局无法表达（换行/非等距/溢出） | 回退 `Group`，后缀带原因 |
 | `sketch_text_runs` | 多 run 文本 | 取首 run |
+| `sketch_text_align_unsupported` | `alignment=3/4`（Justified/Natural） | 按 left 落位 |
 | `sketch_constraint_lost` | 非默认 `resizingConstraint` / `constrainProportions` | 不迁移约束，按绝对布局 |
 | `sketch_font_embedded` | `fonts/` 有条目 | 忽略字体二进制 |
-| `sketch_constraint_lost` | `resizingConstraint≠0` | 统一 `lt`（v1 暂未逐项上报） |
 - 所有数组空集输出 `[]`；错误信息不得裸拼接。
 
 ### 7.3 导入管道

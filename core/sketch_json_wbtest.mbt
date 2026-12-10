@@ -2370,3 +2370,24 @@ test "sketch: Frame 的 justify 映射 layoutAnchor（Center=1/End=2）" {
     msg=page,
   )
 }
+
+///|
+test "sketch: Justified/Natural 对齐降级为 left 并上报" {
+  let text = "{\"_class\":\"text\",\"do_objectID\":\"JUST1\",\"name\":\"Justified\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":200,\"height\":40},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Hello\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":5,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}},\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":3}}}]}}"
+  let imported = match sketch_import(sk_test_archive_custom(text, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_text_align_unsupported: Justified",
+    ),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Justified") {
+    Some(n) => n
+    None => fail("缺少 Justified")
+  }
+  assert_eq(n.style.text_align, "left")
+}
