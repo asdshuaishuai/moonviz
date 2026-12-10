@@ -192,6 +192,75 @@ fn sk_export_image_ref(
 }
 
 ///|
+/// Frame 的栈布局能否回写为 Sketch Smart Layout（Inferred）。
+/// 仅在布局完全由子层 frame 表达时返回 axis：
+/// justify=Start、padding 为零、子层沿轴等距、组框恰好包住内容。
+/// `layoutAnchor` 是 Smart Layout 的生长方向（Min=左→右/上→下、
+/// Middle=居中、Max=右→左/下→上）；组框紧包内容时它对静态几何无影响，
+/// 新建导出统一写 Min，补丁保留原稿值。否则返回 None，按自由布局导出。
+fn sk_export_group_layout(
+  node : Node,
+  rects : Map[String, Rect],
+) -> Int32? {
+  let l = match node.layout {
+    Some(l) => l
+    None => return None
+  }
+  match l.justify {
+    Start => ()
+    _ => return None
+  }
+  if !sk_near(l.padding.top, 0.0, eps=0.5) ||
+    !sk_near(l.padding.right, 0.0, eps=0.5) ||
+    !sk_near(l.padding.bottom, 0.0, eps=0.5) ||
+    !sk_near(l.padding.left, 0.0, eps=0.5) {
+    return None
+  }
+  let nr = match rects.get(node.id) {
+    Some(r) => r
+    None => return None
+  }
+  let n = node.children.length()
+  if n == 0 {
+    return None
+  }
+  let horizontal = match l.dir {
+    Horizontal => true
+    Vertical => false
+  }
+  let group_main = if horizontal { nr.width } else { nr.height }
+  let mut first = true
+  let mut prev_end = 0.0
+  for cid in node.children.iter() {
+    let cr = match rects.get(cid) {
+      Some(r) => r
+      None => return None
+    }
+    if cr.width <= 0.0 || cr.height <= 0.0 {
+      return None
+    }
+    let main_start = if horizontal { cr.x - nr.x } else { cr.y - nr.y }
+    let main_size = if horizontal { cr.width } else { cr.height }
+    if first {
+      if !sk_near(main_start, 0.0, eps=0.5) {
+        return None
+      }
+      first = false
+    } else {
+      let g = main_start - prev_end
+      if g < -0.5 || !sk_near(g, l.gap, eps=0.5) {
+        return None
+      }
+    }
+    prev_end = main_start + main_size
+  }
+  if !sk_near(prev_end, group_main, eps=0.5) {
+    return None
+  }
+  Some(if horizontal { 0 } else { 1 })
+}
+
+///|
 fn sk_export_node(
   doc : Document,
   id : String,
@@ -312,13 +381,22 @@ fn sk_export_node(
           ),
         )
       }
+      let group_layout = match sk_export_group_layout(node, rects) {
+        Some(axis) =>
+          ",\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":" +
+          axis.to_string() +
+          ",\"layoutAnchor\":0}"
+        None => ""
+      }
       "{\"_class\":\"group\",\"do_objectID\":\"" +
       uuid +
       "\",\"name\":\"" +
       json_escape(node.name) +
       "\",\"frame\":" +
       frame +
-      ",\"hasClickThrough\":false,\"layers\":[" +
+      ",\"hasClickThrough\":false" +
+      group_layout +
+      ",\"layers\":[" +
       children.join(",") +
       "]" +
       tail +

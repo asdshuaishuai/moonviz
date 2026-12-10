@@ -471,10 +471,10 @@ fn sk_patch_layer(
         }
         None => m.remove("flow")
       }
-      // 容器递归：导入把 symbol/未知容器也降级为 Group 并递归，补丁同样按
-      // Project 节点类型判断；shapeGroup 的子路径未导入（node 是 Rect），不递归。
+      // 容器递归：Group/Frame 都是容器（Smart Layout 会导入为 Frame）；
+      // shapeGroup 的子路径未导入（node 是 Rect），不递归。
       let recurse = match n.kind {
-        Group => true
+        Group | Frame => true
         _ => false
       }
       if recurse {
@@ -532,6 +532,55 @@ fn sk_patch_layer(
           }
         }
         m.set("layers", @json.Json::array(out))
+        // 布局回写：可表达的 Frame 栈写成 Smart Layout；Frame 已不可表达时
+        // 删除原稿的 inferred/flex，避免 Sketch 按旧布局重排。Group 的
+        // groupLayout 保持原样——它可能是未能投影的 Smart Layout，静默保留
+        // 比销毁原稿信息更安全。
+        let is_frame = match n.kind {
+          Frame => true
+          _ => false
+        }
+        if is_frame {
+          match sk_export_group_layout(n, rects) {
+            Some(axis) => {
+              // 原稿是同一轴的 Inferred 布局时保留生长方向；否则默认 Min
+              let mut anchor = 0
+              let g : Map[String, @json.Json] = match m.get("groupLayout") {
+                Some(old) =>
+                  if sk_jclass(old) == "MSImmutableInferredGroupLayout" {
+                    if sk_jnum(old, "axis", fallback=-1.0) == axis.to_double() {
+                      let a = sk_jnum(old, "layoutAnchor", fallback=0.0)
+                      if a >= 0.0 && a <= 2.0 {
+                        anchor = a.to_int()
+                      }
+                    }
+                    sk_patch_obj_copy(Some(old))
+                  } else {
+                    Map([])
+                  }
+                None => Map([])
+              }
+              g.set(
+                "_class",
+                @json.Json::string("MSImmutableInferredGroupLayout"),
+              )
+              g.set("axis", @json.Json::number(axis.to_double()))
+              g.set("layoutAnchor", @json.Json::number(anchor.to_double()))
+              m.set("groupLayout", @json.Json::object(g))
+            }
+            None =>
+              match m.get("groupLayout") {
+                Some(old) => {
+                  let cls = sk_jclass(old)
+                  if cls == "MSImmutableInferredGroupLayout" ||
+                    cls == "MSImmutableFlexGroupLayout" {
+                    m.remove("groupLayout")
+                  }
+                }
+                None => ()
+              }
+          }
+        }
       }
       Some((nid, @json.Json::object(m)))
     }

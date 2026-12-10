@@ -183,6 +183,185 @@ fn sk_note_style_lossy(
 }
 
 ///|
+/// 群组布局的静态投影：Frame + StackLayout，以及每个直接子层的位置规格。
+/// Sketch 的 Inferred（Smart Layout）/ Flex 布局都只表达静态排列，
+/// 子层 frame 已经在文件里；这里把它们投影成可求解的栈，几何必须逐像素保持。
+priv struct SkStackProjection {
+  layout : StackLayout
+  x_specs : Array[PosSpec]
+  y_specs : Array[PosSpec]
+}
+
+///|
+/// 浮点近似（Sketch 的 frame 允许 0.5px 级舍入）。
+fn sk_near(a : Double, b : Double, eps~ : Double = 0.01) -> Bool {
+  let d = if a > b { a - b } else { b - a }
+  d <= eps
+}
+
+///|
+/// 把 `groupLayout` 投影为栈布局。失败返回 lossy 原因，调用方回退 Group。
+///
+/// - Inferred / Smart Layout（`MSImmutableInferredGroupLayout`）：只有
+///   `axis` + `layoutAnchor`，间距由子层 frame 推断；要求沿轴严格等距。
+/// - Flex Layout（`MSImmutableFlexGroupLayout`）：分组自带 padding/gap 字段，
+///   但这里仍从子层 frame 反推（静态几何优先）；换行（wrapping）无法用
+///   单轴栈表达，直接回退。
+/// - Freeform / 缺省：不是布局，静默返回 `freeform`。
+fn sk_stack_projection(
+  layer : @json.Json,
+  layers : Array[@json.Json],
+  gw : Double,
+  gh : Double,
+) -> Result[SkStackProjection, String] {
+  let gl = match sk_jobj(layer, "groupLayout") {
+    Some(g) => g
+    None => return Err("freeform")
+  }
+  let cls = sk_jclass(gl)
+  let horizontal = if cls == "MSImmutableInferredGroupLayout" {
+    let axis = sk_jnum(gl, "axis", fallback=0.0)
+    if axis == 0.0 {
+      true
+    } else if axis == 1.0 {
+      false
+    } else {
+      return Err("axis")
+    }
+  } else if cls == "MSImmutableFlexGroupLayout" {
+    if sk_jbool(gl, "wrappingEnabled", fallback=false) {
+      return Err("wrapping")
+    }
+    let axis = sk_jnum(gl, "flexDirection", fallback=0.0)
+    if axis == 0.0 {
+      true
+    } else if axis == 1.0 {
+      false
+    } else {
+      return Err("axis")
+    }
+  } else if cls == "MSImmutableFreeformGroupLayout" {
+    return Err("freeform")
+  } else {
+    return Err("class")
+  }
+  let n = layers.length()
+  if n == 0 {
+    return Err("no_children")
+  }
+  if gw <= 0.0 || gh <= 0.0 {
+    return Err("invalid_size")
+  }
+  let xs : Array[Double] = []
+  let ys : Array[Double] = []
+  let ws : Array[Double] = []
+  let hs : Array[Double] = []
+  for child in layers.iter() {
+    let (x, y, w, h) = sk_frame(child)
+    if w <= 0.0 || h <= 0.0 {
+      return Err("invalid_size")
+    }
+    xs.push(x)
+    ys.push(y)
+    ws.push(w)
+    hs.push(h)
+  }
+  let main_pos = if horizontal { xs } else { ys }
+  let main_size = if horizontal { ws } else { hs }
+  let cross_pos = if horizontal { ys } else { xs }
+  let cross_size = if horizontal { hs } else { ws }
+  let group_main = if horizontal { gw } else { gh }
+  let group_cross = if horizontal { gh } else { gw }
+  if main_pos[0] < -0.01 {
+    return Err("out_of_bounds")
+  }
+  let mut gap = 0.0
+  let mut i = 1
+  while i < n {
+    let g = main_pos[i] - (main_pos[i - 1] + main_size[i - 1])
+    if g < -0.01 {
+      return Err("overlap")
+    }
+    if i == 1 {
+      gap = g
+    } else if !sk_near(g, gap) {
+      return Err("non_uniform_gap")
+    }
+    i = i + 1
+  }
+  let last_end = main_pos[n - 1] + main_size[n - 1]
+  if last_end > group_main + 0.01 {
+    return Err("out_of_bounds")
+  }
+  let mut cross_min = cross_pos[0]
+  let mut cross_max = cross_pos[0] + cross_size[0]
+  let mut j = 1
+  while j < n {
+    let start = cross_pos[j]
+    let end = start + cross_size[j]
+    if start < cross_min {
+      cross_min = start
+    }
+    if end > cross_max {
+      cross_max = end
+    }
+    j = j + 1
+  }
+  if cross_min < -0.01 || cross_max > group_cross + 0.01 {
+    return Err("out_of_bounds")
+  }
+  let pad_start = if main_pos[0] < 0.0 { 0.0 } else { main_pos[0] }
+  let pad_end = if group_main - last_end < 0.0 {
+    0.0
+  } else {
+    group_main - last_end
+  }
+  let cross_pad_start = if cross_min < 0.0 { 0.0 } else { cross_min }
+  let cross_pad_end = if group_cross - cross_max < 0.0 {
+    0.0
+  } else {
+    group_cross - cross_max
+  }
+  let padding = if horizontal {
+    {
+      top: cross_pad_start,
+      right: pad_end,
+      bottom: cross_pad_end,
+      left: pad_start,
+    }
+  } else {
+    {
+      top: pad_start,
+      right: cross_pad_end,
+      bottom: pad_end,
+      left: cross_pad_start,
+    }
+  }
+  let x_specs : Array[PosSpec] = []
+  let y_specs : Array[PosSpec] = []
+  for k in 0..<n {
+    let cross = cross_pos[k] - cross_pad_start
+    if horizontal {
+      x_specs.push(AlignStart(0.0))
+      y_specs.push(Fixed(cross))
+    } else {
+      x_specs.push(Fixed(cross))
+      y_specs.push(AlignStart(0.0))
+    }
+  }
+  Ok({
+    layout: {
+      dir: if horizontal { Horizontal } else { Vertical },
+      gap,
+      justify: Start,
+      padding,
+    },
+    x_specs,
+    y_specs,
+  })
+}
+
+///|
 fn sk_import_layer(
   archive : SketchArchive,
   doc : Document,
@@ -195,6 +374,8 @@ fn sk_import_layer(
   warnings : Array[String],
   lossy : Array[String],
   counters : Array[Int],
+  x_override~ : PosSpec? = None,
+  y_override~ : PosSpec? = None,
 ) -> String? {
   let cls = sk_jclass(layer)
   let (x, y, w, h) = sk_frame(layer)
@@ -211,10 +392,6 @@ fn sk_import_layer(
   let nid = sk_import_node_id(doc, seed)
   sk_note_fill_lossy(layer, name, lossy)
   sk_note_style_lossy(layer, name, lossy)
-  match sk_jobj(layer, "groupLayout") {
-    Some(_) => lossy.push("sketch_smart_layout_flattened: " + name)
-    None => ()
-  }
   // 布局约束不进 Project：非默认 resizingConstraint（63）与锁定比例上报。
   if sk_jnum(layer, "resizingConstraint", fallback=63.0) != 63.0 {
     lossy.push("sketch_constraint_lost: " + name)
@@ -226,12 +403,52 @@ fn sk_import_layer(
       }
     None => ()
   }
-  let kind = match cls {
+  let mut kind = match cls {
     "text" => Text
     "bitmap" => Image
     "rectangle" | "oval" | "shapeGroup" | "shapePath" | "line" | "triangle" |
     "polygon" | "star" => Rect
     _ => Group
+  }
+  // 只有本应成为 Group 的容器才尝试栈投影；shapeGroup 等已是 Rect 降级。
+  let mut projection : SkStackProjection? = None
+  let is_group = match kind {
+    Group => true
+    _ => false
+  }
+  if is_group {
+    match sk_jobj(layer, "groupLayout") {
+      Some(g) => {
+        let gl_class = sk_jclass(g)
+        if gl_class == "" {
+          lossy.push("sketch_smart_layout_flattened: " + name + " (class)")
+        } else {
+          let is_flex = gl_class == "MSImmutableFlexGroupLayout"
+          let static_key = if is_flex {
+            "sketch_flex_layout_static: "
+          } else {
+            "sketch_smart_layout_static: "
+          }
+          let flat_key = if is_flex {
+            "sketch_flex_layout_flattened: "
+          } else {
+            "sketch_smart_layout_flattened: "
+          }
+          match sk_stack_projection(layer, sk_jarr(layer, "layers"), w, h) {
+            Ok(p) => {
+              projection = Some(p)
+              kind = Frame
+              lossy.push(static_key + name)
+            }
+            Err(reason) =>
+              if reason != "freeform" {
+                lossy.push(flat_key + name + " (" + reason + ")")
+              }
+          }
+        }
+      }
+      None => ()
+    }
   }
   let mut style = sk_layer_style(layer)
   let mut text = ""
@@ -311,8 +528,12 @@ fn sk_import_layer(
     name,
     width: Fixed(if w > 0.0 { w } else { 100.0 }),
     height: Fixed(if h > 0.0 { h } else { 100.0 }),
-    x: Fixed(x),
-    y: Fixed(y),
+    x: x_override.unwrap_or(Fixed(x)),
+    y: y_override.unwrap_or(Fixed(y)),
+    layout: match projection {
+      Some(p) => Some(p.layout)
+      None => None
+    },
     style,
     text,
   }
@@ -337,12 +558,20 @@ fn sk_import_layer(
   // 递归子层：Group/未知容器保留层级；Rect/Bitmap/Text 不吸收子层
   // （shapeGroup 的自由路径按外接框降级，已在上面记 lossy）。
   let recurse = match kind {
-    Group => true
+    Group | Frame => true
     _ => false
   }
   if recurse {
     let mut idx = 0
     for child in sk_jarr(layer, "layers").iter() {
+      let xo : PosSpec? = match projection {
+        Some(p) => Some(p.x_specs[idx])
+        None => None
+      }
+      let yo : PosSpec? = match projection {
+        Some(p) => Some(p.y_specs[idx])
+        None => None
+      }
       let _ = sk_import_layer(
         archive,
         doc,
@@ -355,6 +584,8 @@ fn sk_import_layer(
         warnings,
         lossy,
         counters,
+        x_override=xo,
+        y_override=yo,
       )
       idx = idx + 1
     }

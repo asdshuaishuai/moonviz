@@ -1780,3 +1780,400 @@ test "sketch: 未映射样式（阴影/blend/虚线）上报 lossy" {
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_blend_not_imported: Styled"))
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_dash_not_imported: Styled"))
 }
+
+///|
+fn sk_test_rect_layer(
+  id : String,
+  name : String,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+) -> String {
+  "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
+  id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+  x.to_string() +
+  ",\"y\":" +
+  y.to_string() +
+  ",\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "}}"
+}
+
+///|
+fn sk_test_group_layer(
+  id : String,
+  name : String,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  extra : String,
+  layers : Array[String],
+) -> String {
+  "{\"_class\":\"group\",\"do_objectID\":\"" +
+  id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+  x.to_string() +
+  ",\"y\":" +
+  y.to_string() +
+  ",\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "}" +
+  extra +
+  ",\"layers\":[" +
+  layers.join(",") +
+  "]}"
+}
+
+///|
+fn sk_test_page_text(arch : SketchArchive) -> String {
+  for name in arch.names.iter() {
+    if name.starts_with("pages/") {
+      match arch.json(name) {
+        Ok(j) => return j.stringify()
+        Err(_) => ()
+      }
+    }
+  }
+  ""
+}
+
+///|
+fn sk_test_inferred_stack_archive(anchor~ : Int = 0) -> Bytes {
+  let group = sk_test_group_layer(
+    "GRP1",
+    "Stack",
+    40.0,
+    200.0,
+    200.0,
+    110.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":1,\"layoutAnchor\":" +
+    anchor.to_string() +
+    "}",
+    [
+      sk_test_rect_layer("R1", "R1", 0.0, 0.0, 200.0, 30.0),
+      sk_test_rect_layer("R2", "R2", 0.0, 40.0, 200.0, 30.0),
+      sk_test_rect_layer("R3", "R3", 0.0, 80.0, 200.0, 30.0),
+    ],
+  )
+  sk_test_archive_custom(group, [])
+}
+
+///|
+fn sk_test_flex_stack_archive(wrapping : Bool) -> Bytes {
+  let group = sk_test_group_layer(
+    "GRP1",
+    "Stack",
+    40.0,
+    300.0,
+    300.0,
+    100.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableFlexGroupLayout\",\"flexDirection\":0,\"justifyContent\":1,\"alignItems\":0,\"allGuttersGap\":20,\"crossAxisGutterGap\":0,\"wrappingEnabled\":" +
+    (if wrapping { "true" } else { "false" }) +
+    ",\"alignContent\":0,\"bordersAffectLayout\":false,\"stackingOrder\":0}" +
+    ",\"leftPadding\":30,\"topPadding\":20,\"rightPadding\":90,\"bottomPadding\":20,\"paddingSelection\":0",
+    [
+      sk_test_rect_layer("R1", "R1", 30.0, 20.0, 80.0, 60.0),
+      sk_test_rect_layer("R2", "R2", 130.0, 20.0, 80.0, 60.0),
+    ],
+  )
+  sk_test_archive_custom(group, [])
+}
+
+///|
+test "sketch: Smart Layout 导入为 Frame+StackLayout，导出回写 groupLayout" {
+  let data = sk_test_inferred_stack_archive()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_smart_layout_static: Stack"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let g = match doc.nodes.get("sk_grp1") {
+    Some(n) => n
+    None => fail("缺少 Stack 节点")
+  }
+  match g.kind {
+    Frame => ()
+    _ => fail("Smart Layout 群组应为 Frame")
+  }
+  match g.layout {
+    Some(l) => {
+      match l.dir {
+        Vertical => ()
+        Horizontal => fail("dir 应为 Vertical")
+      }
+      assert_eq(l.gap, 10.0)
+      assert_eq(l.padding.top, 0.0)
+      assert_eq(l.padding.right, 0.0)
+      assert_eq(l.padding.bottom, 0.0)
+      assert_eq(l.padding.left, 0.0)
+    }
+    None => fail("Frame 缺少 StackLayout")
+  }
+  // 静态几何逐像素保持：group(40,200) + 子层相对坐标
+  let solved = solve(doc)
+  let r1 = solved.rects.get("sk_r1").unwrap()
+  let r2 = solved.rects.get("sk_r2").unwrap()
+  let r3 = solved.rects.get("sk_r3").unwrap()
+  assert_eq(r1.x, 40.0)
+  assert_eq(r1.y, 200.0)
+  assert_eq(r2.y, 240.0)
+  assert_eq(r3.y, 280.0)
+  // 导出：轴/锚点由 solve 结果推断，写成 v123 的 Inferred 布局
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let arch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(
+    page.contains(
+      "\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":1,\"layoutAnchor\":0}",
+    ),
+    msg=page,
+  )
+  // 再导入闭环：仍是 Frame，几何不变
+  let reimported = match sketch_import(exported.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = reimported.project.artboards.get("sk_board_0").unwrap().doc
+  let rg = match sk_find_node_by_name(rdoc, "Stack") {
+    Some(n) => n
+    None => fail("再导入缺少 Stack")
+  }
+  match rg.kind {
+    Frame => ()
+    _ => fail("导出的 Smart Layout 应再导入为 Frame")
+  }
+  let rs = solve(rdoc).rects
+  let rr1 = match sk_find_node_by_name(rdoc, "R1") {
+    Some(n) => n
+    None => fail("再导入缺少 R1")
+  }
+  assert_eq(rs.get(rr1.id).unwrap().x, 40.0)
+  assert_eq(rs.get(rr1.id).unwrap().y, 200.0)
+}
+
+///|
+test "sketch: Flex Layout 导入为 StackLayout，padding 不可表达时不回写 groupLayout" {
+  let data = sk_test_flex_stack_archive(false)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_flex_layout_static: Stack"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let g = match doc.nodes.get("sk_grp1") {
+    Some(n) => n
+    None => fail("缺少 Stack 节点")
+  }
+  match g.kind {
+    Frame => ()
+    _ => fail("Flex Layout 群组应为 Frame")
+  }
+  match g.layout {
+    Some(l) => {
+      match l.dir {
+        Horizontal => ()
+        Vertical => fail("dir 应为 Horizontal")
+      }
+      assert_eq(l.gap, 20.0)
+      assert_eq(l.padding.top, 20.0)
+      assert_eq(l.padding.right, 90.0)
+      assert_eq(l.padding.bottom, 20.0)
+      assert_eq(l.padding.left, 30.0)
+    }
+    None => fail("Frame 缺少 StackLayout")
+  }
+  let solved = solve(doc)
+  assert_eq(solved.rects.get("sk_r1").unwrap().x, 70.0)
+  assert_eq(solved.rects.get("sk_r2").unwrap().x, 170.0)
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let arch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_false(page.contains("\"groupLayout\""), msg=page)
+  // 自由布局回写：子层 frame 保持 solve 结果
+  let reimported = match sketch_import(exported.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = reimported.project.artboards.get("sk_board_0").unwrap().doc
+  let rs = solve(rdoc).rects
+  let rr2 = match sk_find_node_by_name(rdoc, "R2") {
+    Some(n) => n
+    None => fail("再导入缺少 R2")
+  }
+  assert_eq(rs.get(rr2.id).unwrap().x, 170.0)
+}
+
+///|
+test "sketch: Freeform groupLayout 不误报 Smart Layout lossy" {
+  let group = sk_test_group_layer(
+    "GRP1",
+    "Plain",
+    20.0,
+    20.0,
+    100.0,
+    60.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableFreeformGroupLayout\"}",
+    [sk_test_rect_layer("R1", "R1", 0.0, 0.0, 40.0, 20.0)],
+  )
+  let imported = match sketch_import(sk_test_archive_custom(group, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  for l in imported.lossy.iter() {
+    assert_false(l.contains("sketch_smart_layout"), msg=l)
+    assert_false(l.contains("sketch_flex_layout"), msg=l)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  match doc.nodes.get("sk_grp1").unwrap().kind {
+    Group => ()
+    _ => fail("Freeform 群组应保持 Group")
+  }
+}
+
+///|
+test "sketch: Smart Layout 间距不均时回退 Group 并上报原因" {
+  let group = sk_test_group_layer(
+    "GRP1",
+    "Ragged",
+    20.0,
+    20.0,
+    200.0,
+    140.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":1,\"layoutAnchor\":0}",
+    [
+      sk_test_rect_layer("R1", "R1", 0.0, 0.0, 100.0, 30.0),
+      sk_test_rect_layer("R2", "R2", 0.0, 50.0, 100.0, 30.0),
+      sk_test_rect_layer("R3", "R3", 0.0, 110.0, 100.0, 30.0),
+    ],
+  )
+  let imported = match sketch_import(sk_test_archive_custom(group, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_smart_layout_flattened: Ragged (non_uniform_gap)",
+    ),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  match doc.nodes.get("sk_grp1").unwrap().kind {
+    Group => ()
+    _ => fail("非等距 Smart Layout 应回退 Group")
+  }
+  // 未能投影的 Group 补丁时保留原稿 groupLayout（不销毁原信息）
+  let patched = match sketch_patch_export(
+    sk_test_archive_custom(group, []),
+    imported.project,
+  ) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(page.contains("\"MSImmutableInferredGroupLayout\""), msg=page)
+}
+
+///|
+test "sketch: Flex Layout 换行时回退 Group 并上报 wrapping" {
+  let imported = match sketch_import(sk_test_flex_stack_archive(true)) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_flex_layout_flattened: Stack (wrapping)",
+    ),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  match doc.nodes.get("sk_grp1").unwrap().kind {
+    Group => ()
+    _ => fail("换行 Flex Layout 应回退 Group")
+  }
+}
+
+///|
+test "sketch: 补丁递归 Frame 并回写/移除 groupLayout" {
+  let data = sk_test_inferred_stack_archive(anchor=2)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let _ = doc.update_node("sk_r1", fn(n) {
+    { ..n, style: { ..n.style, fill: "#FF0000", } }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  // Frame 容器必须递归：原稿三个子层仍在，布局保持
+  assert_true(page.contains("\"name\":\"R1\""), msg=page)
+  assert_true(page.contains("\"name\":\"R2\""), msg=page)
+  assert_true(page.contains("\"name\":\"R3\""), msg=page)
+  assert_true(
+    page.contains("\"_class\":\"MSImmutableInferredGroupLayout\""),
+    msg=page,
+  )
+  // 同轴补丁保留原稿生长方向（anchor=2），不擅自改成 Min
+  assert_true(page.contains("\"layoutAnchor\":2"), msg=page)
+  // 改成 padding>0 的栈：不可表达为 Inferred，补丁移除旧 groupLayout
+  let _ = doc.update_node("sk_grp1", fn(n) {
+    {
+      ..n,
+      layout: Some({
+        dir: Vertical,
+        gap: 10.0,
+        justify: Start,
+        padding: Padding::uniform(8.0),
+      }),
+    }
+  })
+  let patched2 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page2 = sk_test_page_text(arch2)
+  assert_false(page2.contains("groupLayout"), msg=page2)
+}

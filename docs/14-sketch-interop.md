@@ -14,9 +14,10 @@
 > 背景色、基础填充/描边/圆角/透明度/可见性、ZIP 限额与路径穿越拒绝、
 > `design_spec` 识别与令牌落库、组件/状态识别、`isFlowHome` 入口板识别与导出回写、
 > 原稿补丁回写（flow/未知字段/新增删除、既有 bitmap 换图）、确定性导出。
-> v1 未支持：symbol 覆盖（摊平为 Group + `sketch_symbol_flattened`）、Smart Layout、
-> 自由路径/布尔/蒙版（外接框降级）、渐变/图案（首色 + lossy）、约束迁移
-> （`sketch_constraint_lost`）、官方 golden fixtures。
+> v1 未支持：symbol 覆盖（摊平为 Group + `sketch_symbol_flattened`）、
+> Smart Layout/Flex 的**动态 resize 语义**（静态几何已映射为 `Frame` +
+> `StackLayout`，见 §7.2.4）、自由路径/布尔/蒙版（外接框降级）、渐变/图案
+> （首色 + lossy）、约束迁移（`sketch_constraint_lost`）、官方 golden fixtures。
 > 以下编号沿用原 v2 §7，作为字段参考。
 
 ## 7. Sketch 文件格式互操作（导入 / 修改 / 识别 / 导出）
@@ -80,7 +81,7 @@
 |---|---|---|---|
 | `page` | 画板命名空间 | 结构 | 页面不是图层；板名 `<Page>/<Artboard>` |
 | `artboard` | `ArtboardMeta`（一板一 `Document`） | 高 | frame→宽高；背景色→板底；`isFlowHome`→`entry_board`（导出/补丁可回写） |
-| `group` | `Group` | 高 | `layers` 递归；智能布局见 7.2.6 |
+| `group` | `Group` / `Frame` | 高 | `layers` 递归；`groupLayout` 可表达时升为 `Frame` + `StackLayout`（静态），否则保持 `Group` 绝对定位 |
 | `rectangle` / `oval` / `polygon` / `star` | `Rect` | 中 | 矩形+圆角精确；多边形/星形取外接框 |
 | `shapeGroup` / `shapePath` | `Rect` | 中 | 自由路径/布尔运算降级外接框 + 上报 |
 | `text` | `Text` | 高 | 见 7.2.3 |
@@ -89,8 +90,9 @@
 | `symbolInstance` | `Group`（v1 摊平） | 低 | 子层递归导入；不解析 `symbolID`/`overrideValues`，上报 lossy |
 | `slice` | 画板导出预设 | 低 | 记录 `exportOptions`；不生成节点 |
 | `hotspot` | 热区（不可见 Rect） | 低 | 原型点击区；有 `flow` 时优先按 flow 处理 |
-| `MSImmutableFreeformGroupLayout` | 绝对定位 | 高 | 默认 |
-| `MSImmutableStackGroupLayout`（Smart Layout） | `StackLayout`（v2）/ 绝对定位（v1） | 低→中 | v1 摊平并上报 |
+| `MSImmutableFreeformGroupLayout` | 绝对定位 | 高 | 默认；不误报 Smart Layout lossy |
+| `MSImmutableInferredGroupLayout`（Smart Layout） | `Frame` + `StackLayout`（静态） | 中 | 轴决定 `dir`；`layoutAnchor` 是生长方向（Min=左→右/上→下、Middle=居中、Max=右→左/下→上），组框紧包时不影响静态几何，导入不保留；间距由子层 frame 推断；要求沿轴等距且落在组框内，否则回退 `Group` |
+| `MSImmutableFlexGroupLayout`（Flex Layout） | `Frame` + `StackLayout`（静态） | 中 | `flexDirection` 定轴；gap/四向 padding 由子层 frame 反推（与显式字段一致时等价）；`wrappingEnabled=true` 或几何不规整回退 `Group` |
 
 #### 7.2.2 样式映射
 
@@ -140,8 +142,23 @@ Sketch `style` → `NodeStyle`：
 - `resizingConstraint` 位掩码 → `constraint` 字符串（`lt/ct/rt/stretch/hscale` 组合）。
   v1 **只读不写**：导出统一 `lt`，需要弹性约束的节点上报 `sketch_constraint_lost`
   **[派生]**。
-- 栈布局推断（v2）：同组子层等间距/同轴且无重叠 → `StackLayout`；不满足则绝对定位。
-  推断失败不影响导入。
+- 群组布局静态投影：`MSImmutableInferredGroupLayout` / `MSImmutableFlexGroupLayout`
+  在「直接子层沿轴严格等距、互不重叠、完全落在组框内」时投影为
+  `Frame` + `StackLayout`：
+  - `dir` 取 `axis` / `flexDirection`；`gap` 取子层 frame 的等间距；
+  - 主轴 padding = 首子层起点 / 组框末端 - 末子层终点；交叉轴
+    padding = 子层包围盒到组框的距离，子层交叉位置写成 `Fixed` 偏移，
+    因此静态几何逐像素保持；
+  - `justify` 固定 `Start`（左右/上下剩余空间已吸收进 padding）；
+  - Flex 的 `justifyContent` / `alignItems` 不单独建模，静态结果由 frame 决定；
+  - 导出/补丁时仅当 `justify=Start`、padding≈0、组框紧包内容才写回
+    `MSImmutableInferredGroupLayout`；新建导出 `layoutAnchor=0`（Min），
+    补丁在同一轴的 Inferred 原稿上保留既有生长方向；否则按自由布局发射
+    子层 frame（视觉不变）。
+  不满足条件（非等距 / 溢出 / 换行 / 零尺寸）时回退 `Group` 绝对定位，
+  并上报 `sketch_smart_layout_flattened` / `sketch_flex_layout_flattened`
+  及原因；成功映射上报 `sketch_smart_layout_static` / `sketch_flex_layout_static`
+  （静态几何已保留，动态 resize 语义未迁移）。推断失败不影响导入。
 
 #### 7.2.5 符号与原型流
 
@@ -176,7 +193,10 @@ Sketch `style` → `NodeStyle`：
 | `sketch_patch_fill_kept` | 补丁保留原稿图案/渐变 fill | 原样保留 |
 | `sketch_patch_image_no_data` | 补丁遇到无 data URL 的 bitmap | 保留原图 |
 | `sketch_patch_page_without_artboard` | 补丁遇到整页导入板 | 不原地改写 |
-| `sketch_smart_layout_flattened` | `groupLayout`（Smart Layout） | 按绝对定位 |
+| `sketch_smart_layout_static` | `MSImmutableInferredGroupLayout` 成功投影 | `Frame` + `StackLayout`；动态 resize 不迁移 |
+| `sketch_flex_layout_static` | `MSImmutableFlexGroupLayout` 成功投影 | `Frame` + `StackLayout`；justify/align 只保留静态结果 |
+| `sketch_smart_layout_flattened` | Inferred 布局无法表达（非等距/溢出/零尺寸） | 回退 `Group`，后缀带原因 |
+| `sketch_flex_layout_flattened` | Flex 布局无法表达（换行/非等距/溢出） | 回退 `Group`，后缀带原因 |
 | `sketch_text_runs` | 多 run 文本 | 取首 run |
 | `sketch_constraint_lost` | 非默认 `resizingConstraint` / `constrainProportions` | 不迁移约束，按绝对布局 |
 | `sketch_font_embedded` | `fonts/` 有条目 | 忽略字体二进制 |
@@ -423,12 +443,17 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
   `image._ref` 并把新字节追加进 `images/`；同内容复用原条目；
 - 入口板：缺省保留原稿 `isFlowHome`；`entry_board=<板 id>` 显式指定时目标板写
   `true`、其余板清 `false`，未知板告警 `sketch_entry_board_unknown` 并回退保留；
-- 容器递归按 Project 节点类型（Group）判断：symbolMaster/symbolInstance 与
-  未知容器降级成的 Group 也会递归回写子层；
+- 容器递归按 Project 节点类型（Group/Frame）判断：symbolMaster/symbolInstance、
+  未知容器降级成的 Group，以及 Smart Layout/Flex 导入的 Frame 都会递归回写子层；
+- 群组布局：Project Frame 的栈可无损表达为 Inferred 布局时写
+  `groupLayout`（轴/锚点由 solve 结果推断）；Frame 不可表达时删除原稿的
+  inferred/flex `groupLayout`，避免 Sketch 按旧布局重排（子层 frame 已按 solve
+  落位）；仍是 `Group` 的节点保留原稿 `groupLayout`（可能是未能投影的
+  Smart Layout，静默保留比销毁信息更安全）；
 - 未映射的非实底填充（图案/渐变）在 Project `fill=none` 时原样保留并上报
   `sketch_patch_fill_kept`；实底填充被置 none 才清空；
-- **缺口**：Smart Layout 原样保留但子层 frame 可能与约束冲突；无 artboard 的
-  整页导入板只报 `sketch_patch_page_without_artboard` 不原地改写；
+- **缺口**：Smart Layout/Flex 的动态 resize 语义不迁移（静态几何可回写）；
+  无 artboard 的整页导入板只报 `sketch_patch_page_without_artboard` 不原地改写；
   换图后旧图片条目保留为孤儿（不主动删除：可能被未建模图层/插件数据引用，
   保持原稿字节最小改动）；sidecar `sketch-map` / `content_hash` 未实现
   （node id 锚定已覆盖匹配需求）。
@@ -456,7 +481,7 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | 可回写（高保真） | 可回写（降级） | 不可回写 |
 |---|---|---|
 | 位置/尺寸/层级/顺序 | 阴影参数（档位化） | 自由路径/布尔/蒙版 |
-| 文本内容/字号/字重/颜色/对齐 | 渐变/图案（保留原稿，覆盖受限） | Smart Layout 精确约束 |
+| 文本内容/字号/字重/颜色/对齐 | 渐变/图案（保留原稿，覆盖受限） | Smart Layout/Flex 动态重排（静态几何可回写） |
 | 实底填充/描边/圆角/透明度 | 符号子层（摊平 Group 后递归） | 多 run 富文本 |
 | 显隐/旋转/模糊；既有 bitmap 换图 | 约束（统一 lt） | symbol 类型/overrideValues |
 | 新增/删除节点、板、flow | 组件识别替换 | 插件/第三方 userInfo（补丁分支保留，重建分支丢弃） |
@@ -487,7 +512,7 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | MoonViz | Sketch `_class` | 关键字段 |
 |---|---|---|
 | `ArtboardMeta` | `artboard` | frame、hasBackgroundColor/backgroundColor、isFlowHome（由 `entry_board` 决定）、layers |
-| `Frame`（非板根） | `group` | frame、layers、hasClickThrough=false |
+| `Frame`（非板根） | `group` | frame、layers、hasClickThrough=false；可表达时附 `groupLayout`（Inferred） |
 | `Group` | `group` | 同上 |
 | `Rect` | `rectangle`（或 `shapeGroup`+`rectangle`） | frame、fixedRadius、style |
 | `Text` | `text` | attributedString + style.textStyle + textBehaviour |
@@ -495,10 +520,12 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | 组件实例 | `group`（v1 摊平） | 不写 symbolID/overrideValues；子层按 Group 发射 |
 | `FlowEdge` | 源节点 `flow` | destinationArtboardID、animationType=0 |
 
-- 栈布局：v1 先按 `solve()` 的绝对 rect 减去父 rect，发射父相对 frame
-  （自由布局），v2 发 `MSImmutableStackGroupLayout`；`AlignEnd`/`CenterInParent`/
-  `Hug`/`Fill` 均由求解值落 frame，不按原始 spec 猜 0/100；不把 MoonViz 内部 id
-  写进 Sketch。
+- 栈布局：所有节点先按 `solve()` 的绝对 rect 减去父 rect，发射父相对 frame；
+  `Frame` 的栈若满足「justify=Start、padding≈0、组框紧包内容」则额外写
+  `MSImmutableInferredGroupLayout`（`axis`；`layoutAnchor` 新建取 Min，
+  补丁保留原稿同轴值），Sketch 侧仍按 Smart Layout 处理；否则按自由布局
+  发射。v123 不写 `MSImmutableFlexGroupLayout`（新格式类）；`AlignEnd`/`CenterInParent`/`Hug`/`Fill`
+  均由求解值落 frame，不按原始 spec 猜 0/100；不把 MoonViz 内部 id 写进 Sketch。
 - 文本：`attributedString.attributes` 至少 1 个 run；`style.textStyle.
   encodedAttributes` 与 run 属性一致。
 - 样式：实色→`fillType=0`；描边→`borders[0]`；阴影 e1/e2/e3→固定参数表
@@ -524,7 +551,7 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | 阴影 | 档位化 | 档位参数 | 降级 |
 | 渐变/多填充 | 首色 + lossy | 首色 + lossy | 保留原稿（patch fill kept） |
 | 自由路径 | 外接框 | Rect | ❌ |
-| Smart Layout | 摊平/推断 | v1 摊平 | 降级 |
+| Smart Layout / Flex | 静态投影 `Frame`+`StackLayout`；不可表达回退 | 可表达时写 Inferred `groupLayout`，否则自由布局 | 布局可表达时回写；动态 resize 不迁移 |
 | 符号 | 摊平 Group + lossy | 摊平 Group | 子层递归（类型不保留） |
 | 位图 | 解包为 data URL | 打包 data URL | ✅（含既有图换图） |
 | 原型 flow | ✅（tap） | ✅（tap） | ✅ |
@@ -623,7 +650,9 @@ sketch-patch-b64 <base64(.sketch)> [board]  # 原稿 + 会话 Project 补丁回�
 2. `paragraphStyle.alignment` 枚举序号需双样例复核（v1 容错降级）；
 3. 渐变/多填充/图案填充只取首色，尚无多 paint 模型；
 4. 自由路径/布尔/蒙版无矢量模型，只能外接框；
-5. Smart Layout 双向映射（读 `MSImmutableStackGroupLayout` / 写回）未实现；
+5. Smart Layout（`MSImmutableInferredGroupLayout`）/ Flex（`MSImmutableFlexGroupLayout`）
+   已做静态投影与可表达时的 Inferred 回写；动态 resize、Flex 换行与
+   space-* 分布语义未映射；
 6. symbol 整体摊平为 Group；`overrideValues`/swap/嵌套覆盖不解析；
 7. 图片资产依赖项目文件存在，纯 MBT 迁移会丢图（需资产清单）；
 8. `meta.version > 123` 的新字段只保留不解释；
