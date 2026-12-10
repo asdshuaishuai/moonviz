@@ -1,4 +1,36 @@
 # MoonViz — AI 时代的 Agent 驱动原型设计基础引擎
+## 下一版本（dev，未发布）
+
+**dev（0.2.1-dev，未发布）——Sketch 互操作 v1 与统一设备类标准，以及 0.2.0 评审后的修复。**
+
+- **统一设备类标准（v3.2）**——按设备能力而非具体平台统一：`wear` / `mobile` /
+  `wide`（pad/折叠）/ `pc` / `web`；触控 44/48、指针 24/32、逐类正文/最小
+  字号、圆角/断点/动效令牌统一。`mobile+wide+pc` 同时声明自动启用 2in1
+  自适应标准（窗口尺寸类 600/840/1200/1600 + 分栏 + 输入切换）。
+  `design_compliance` 六项校验（color/type/radius/motion/device/layout），
+  含递归布局审计与 §1.11 画板尺寸一致性 hard 底线
+  （`artboard_size_inconsistent`）：同设备类/同形态的独立页面画板必须同尺寸。
+- **Sketch 互操作（v1）**——`sketch-import-b64` 导入 `.sketch`（v123 基线）
+  到会话；`sketch-inspect-b64` 只识别不落项目；`sketch-export-b64` 重新生成
+  确定性 ZIP（UUID/条目序稳定）；`sketch-patch-b64` 以原稿为底补丁回写
+  （保留未知 JSON 字段，更新/新增/删除映射层）。v1 支持
+  artboard/group/text/rect/oval/bitmap（data URL）/tap flow；同时识别
+  `design_spec` 草案（`source:"sketch"`）、`spec_gaps` 缺口数组（缺失键
+  不臆造）与只读组件候选。symbol/Smart Layout/自由路径/渐变按 `lossy`
+  上报并后置。同时提供 MCP `import_sketch`/`export_sketch`/`patch_sketch`
+  与 SDK `@sdk.import_sketch`/`export_sketch`/`patch_sketch`。
+- **0.2.0 评审修复**——
+  - Sketch 补丁回写：真正空白的页不再消耗导入画板序号（后续页保持
+    `sk_board_<n>` 配对，不再被误判为删除）；新增组内/新增画板上的
+    bitmap 字节写入归档（`images/` 条目，命名避开原稿重名）。
+  - 响应式断点对齐统一设备基线：tablet 834×1194（`[wide]`）、desktop
+    1440×900（`[pc]`），变体显示名打显式设备标签，§1.11 按声明设备类
+    分组（834 < 840 否则会被判 mobile）。
+  - `generate_from_doc` 按声明 `platform_class` 落画布尺寸与设备标签；
+    `generate`/`generate_multi` 新增可选 `width`/`height`/`device_tag`，
+    经 `resize_canvas` 强制对齐。
+- 测试矩阵：默认目标 453 / `--target native` 473，全绿。
+
 ## 0.2.0 新特性
 
 **0.2 是一次大范围升级：设计规范第一权威 + 精致化美学与呼吸感 + 完整的动画系统与交互系统。**
@@ -25,29 +57,15 @@
   往返/结构式模板令牌化清零；8pt 栅格/内容线/行尾控件/底部动作栏/两级
   字阶/分组留白系统化；组件目录 65×118。
 - **Playground**——五套需求 spec 预设 + 同意图双规范并排对比（独立会话）。
-- **强制规范流程 + 统一设备标准（0.2 收束）**——设计规范从「建议」升级为
-  「流程」：CLI `generate-doc <意图> doc=<b64(设计文档)> [as <name>]
-  platform_class=...` 由引擎从设计文档**确定性提取** spec（配色/字号/圆角/
-  间距/动效/触控），并要求逐设备类说明节。设备标准统一为
-  `wear` / `mobile` / `wide` / `pc` / `web`，不再按具体平台分化；
-  `mobile+wide+pc` 同时声明时自动启用 2in1 自适应标准。缺关键项返回
-  `design_doc_spec_gaps` / `design_doc_platform_gaps` **拒绝生成**（不静默
-  回退内置规范），成功信封带 `spec_source:"design_doc"` +
-  `platform_class`/`two_in_one`；`comply <ab>`（`design_compliance`）做六项
-  校验（color/type/radius/motion/device/layout），含递归布局审计与 §1.11
-  画板尺寸一致性 hard 底线：同设备类/同形态的所有独立页面画板必须同尺寸。
-- **Sketch 互操作（v1）**——`sketch-import-b64` 导入 `.sketch`（v123 基线）
-  到会话；`sketch-inspect-b64` 只识别不落项目；`sketch-export-b64` 重新生成
-  确定性 ZIP（UUID/条目序稳定）；`sketch-patch-b64` 以原稿为底补丁回写
-  （保留未知 JSON 字段，更新/新增/删除映射层）。v1 支持 artboard/group/text/rect/oval/
-  bitmap（data URL）/tap flow；同时识别 `design_spec` 草案（`source:"sketch"`：
-  背景/主色/卡面/文字色/字号/圆角）、`spec_gaps` 缺口数组，以及只读组件候选
-  （app_bar/tab_bar/button/text_input/card/list_item + `interaction_gaps`），
-  缺失键不臆造、候选不替换。symbol/Smart Layout/自由路径/渐变/补丁回写进
-  `lossy` 并后置。同时提供
-  MCP `import_sketch`/`export_sketch`/`patch_sketch` 与 SDK
-  `@sdk.import_sketch`/`export_sketch`/`patch_sketch`。
-- 测试矩阵：默认目标 433 / `--target native` 452，全绿；双 wasm ABI 断言
+- **强制规范流程（0.2 收束）**——设计规范从「建议」升级为「流程」：CLI
+  `generate-doc <意图> doc=<b64(设计文档)> [as <name>]` 由引擎从设计文档
+  **确定性提取** spec（配色/字号/圆角/间距/动效/触控六章节），缺关键项返回
+  `design_doc_spec_gaps` **拒绝生成**（不静默回退内置规范），信封带
+  `spec_source:"design_doc"`；`spec-extract doc=<b64>` 预览提取结果；
+  `comply <ab>`（`design_compliance`）对生成 UI 做四项机械校验
+  （color/type/radius/motion）——交互节拍必须等于 spec.motion 令牌，
+  UI 的设计与交互**完全遵守**设计规范。
+- 测试矩阵：默认目标 407 / `--target native` 426，全绿；双 wasm ABI 断言
   （classic 78 实导 / gc 77）+ 组件表一致性自校验通过。
 
 ## 0.1.11 新特性
@@ -516,21 +534,21 @@ p.apply_constraint("网格 8", artboard="login")        // → snap_to_grid(8)
 
 ```moonbit
 p.generate_responsive(artboard="login")
-// → 自动创建 login_tablet (768×1024) + login_desktop (1200×800)
+// → 自动创建 login_tablet (834×1194) + login_desktop (1440×900)
 //   布局自动适配：手机垂直→平板加宽→桌面水平多列
 
 p.preview_breakpoint(artboard="login", breakpoint="tablet")
 // → 预览平板效果
 
 p.list_breakpoint_variants(artboard="login")
-// → [{"breakpoint":"mobile","width":390}, {"breakpoint":"tablet","width":768}, ...]
+// → [{"breakpoint":"mobile","width":390}, {"breakpoint":"tablet","width":834}, ...]
 ```
 
 | 断点 | 尺寸 | 适配策略 |
 |:---|:---|:---|
 | mobile | 390×844 | 垂直单列，紧凑间距 |
-| tablet | 768×1024 | 垂直保持，卡片加宽×1.2，间距 16 |
-| desktop | 1200×800 | 切换水平多列，间距 24，边距 48 |
+| tablet | 834×1194 | 垂直保持，卡片加宽×1.3，间距 16 |
+| desktop | 1440×900 | 切换水平多列，间距 24，边距 48 |
 
 ## 多 Agent 协作
 

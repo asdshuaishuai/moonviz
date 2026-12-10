@@ -11,9 +11,11 @@
 > SDK `@sdk.import_sketch` / `export_sketch` / `inspect_sketch` / `patch_sketch`。
 >
 > v1 已支持：artboard、group、text、rectangle/oval、bitmap（data URL）、tap flow、
-> 背景色、基础填充/描边/圆角/透明度/可见性、ZIP 限额与路径穿越拒绝。
-> v1 未支持：symbol 覆盖（摊平为 Group）、Smart Layout、自由路径/布尔/蒙版
-> （外接框降级）、渐变（首色）、补丁回写、官方 schema/golden fixtures。
+> 背景色、基础填充/描边/圆角/透明度/可见性、ZIP 限额与路径穿越拒绝、
+> `design_spec` 识别与令牌落库、原稿补丁回写（flow/未知字段/新增删除、既有
+> bitmap 换图）、确定性导出。
+> v1 未支持：symbol 覆盖（摊平为 Group + `sketch_symbol_flattened`）、Smart Layout、
+> 自由路径/布尔/蒙版（外接框降级）、渐变/图案（首色 + lossy）、官方 golden fixtures。
 > 以下编号沿用原 v2 §7，作为字段参考。
 
 ## 7. Sketch 文件格式互操作（导入 / 修改 / 识别 / 导出）
@@ -49,7 +51,7 @@
 | `meta.json` | 是 | `version`/`compatibilityVersion`/`appVersion`/`pagesAndArtboards` | 版本闸、板索引、回写比对 |
 | `user.json` | 是 | 当前页、视口、面板宽度等用户态 | 忽略；回写模式原字节保留 |
 | `pages/<uuid>.json` | 是（≥1） | 每页一棵图层树 | 画板/图层/流的主输入 |
-| `images/<hash>.<ext>` | 否 | 位图资源，原尺度 | 解包到项目资产；`Image.text` 存相对路径 |
+| `images/<hash>.<ext>` | 否 | 位图资源，原尺度 | 解包后写成 `Image.text` 的 data URL（v1 不落项目相对路径） |
 | `previews/preview.png` | 否 | 最后编辑页预览 | 忽略；导出可不写（Sketch 可重生成，**[派生]** 待实测） |
 | `fonts/` | 否 | 嵌入字体 | v1 忽略，`sketch_font_embedded` 上报 |
 
@@ -76,14 +78,14 @@
 | Sketch `_class` | MoonViz 落点 | 保真度 | 说明 |
 |---|---|---|---|
 | `page` | 画板命名空间 | 结构 | 页面不是图层；板名 `<Page>/<Artboard>` |
-| `artboard` | `ArtboardMeta`（一板一 `Document`） | 高 | frame→宽高；背景色→板底；`isFlowHome`→入口板 |
+| `artboard` | `ArtboardMeta`（一板一 `Document`） | 高 | frame→宽高；背景色→板底；`isFlowHome` 字段保留（v1 未用） |
 | `group` | `Group` | 高 | `layers` 递归；智能布局见 7.2.6 |
 | `rectangle` / `oval` / `polygon` / `star` | `Rect` | 中 | 矩形+圆角精确；多边形/星形取外接框 |
 | `shapeGroup` / `shapePath` | `Rect` | 中 | 自由路径/布尔运算降级外接框 + 上报 |
 | `text` | `Text` | 高 | 见 7.2.3 |
-| `bitmap` | `Image` | 中 | 解包位图；`Image.text` = 项目内相对路径 |
-| `symbolMaster` | `ComponentDef` / 私有组件 | 中 | 名称+结构识别；未命中目录时保留私有组件 |
-| `symbolInstance` | 组件实例节点 | 中 | `symbolID`→组件；`overrideValues` 应用文本/可见性 |
+| `bitmap` | `Image` | 中 | 解包位图；`Image.text` = base64 data URL |
+| `symbolMaster` | `Group`（v1 摊平） | 低 | 子层递归导入；`sketch_symbol_flattened` 上报，不建组件 |
+| `symbolInstance` | `Group`（v1 摊平） | 低 | 子层递归导入；不解析 `symbolID`/`overrideValues`，上报 lossy |
 | `slice` | 画板导出预设 | 低 | 记录 `exportOptions`；不生成节点 |
 | `hotspot` | 热区（不可见 Rect） | 低 | 原型点击区；有 `flow` 时优先按 flow 处理 |
 | `MSImmutableFreeformGroupLayout` | 绝对定位 | 高 | 默认 |
@@ -96,7 +98,7 @@ Sketch `style` → `NodeStyle`：
 | Sketch 字段 | MoonViz | 规则 / 损失 |
 |---|---|---|
 | `fills[0]`（`fillType=0`，`isEnabled`） | `fill` | RGBA 0..1 → `#RRGGBB`；`color.alpha × contextSettings.opacity` 合入 `opacity` |
-| 多填充 / `fillType=1`（Gradient）/ `=4`（Pattern） | 仅首色 | `sketch_gradient` 上报 |
+| 多填充 / `fillType=1`（Gradient）/ `=4`（Pattern） | 仅首色 | `sketch_gradient` / `sketch_pattern_fill` / `sketch_multi_fill` 上报 |
 | `borders[0]` | `stroke` + `stroke_width` | `thickness`→宽度；`dashPattern`→`stroke_dash`（dashed/dotted 粗映射） |
 | `border.position`（0 Center / 1 Inside / 2 Outside） | — | 无对应，丢弃并上报 |
 | `shadows[0]` | `shadow` = `e1/e2/e3` | 按 blur/offset 分档（派生）；原始参数不保留 |
@@ -142,11 +144,11 @@ Sketch `style` → `NodeStyle`：
 
 | Sketch | MoonViz | 规则 |
 |---|---|---|
-| `symbolMaster.symbolID` | 组件 ID | 与 `do_objectID` 分开保存；实例按 `symbolID` 解析 |
-| `symbolMaster.name` | 组件名 | 命中 `builtin_components()` 名称/别名 → 内置；否则私有组件 |
-| `symbolInstance.overrideValues[]` | 实例覆盖 | 文本覆盖→文本；布尔覆盖→可见性；其余上报 |
+| `symbolMaster.symbolID` | — | v1 不建组件；整体摊平为 Group 并上报 |
+| `symbolMaster.name` | Group 名 | 保留名称，子层递归 |
+| `symbolInstance.overrideValues[]` | — | v1 不解析，整体摊平并上报 |
 | `flow.destinationArtboardID` | `FlowEdge{from,to,trigger}` | 触发统一 `tap:<node>`（v1）；`animationType` 不映射，上报 |
-| `artboard.isFlowHome` | 入口板 | 多入口取第一个并上报 |
+| `artboard.isFlowHome` | 入口板 | **v1 未实现**；识别按板序取第一块，字段保留待补 |
 | `maintainScrollPosition` | — | 无对应，上报 |
 
 #### 7.2.6 有损项清单（必须随信封上报，空集输出 `[]`）
@@ -154,15 +156,25 @@ Sketch `style` → `NodeStyle`：
 | key | 触发 | v1 处理 |
 |---|---|---|
 | `sketch_shape_unsupported` | 自由路径/布尔/剪切蒙版 | 外接框 Rect |
-| `sketch_gradient` | 渐变/图案/多填充 | 首色实底 |
-| `sketch_shadow_params` | 阴影超出 e1–e3 档 | 最近档位 |
-| `sketch_text_runs` | 多 run 文本 | 首 run |
-| `sketch_smart_layout_flattened` | `MSImmutableStackGroupLayout` | 绝对定位 |
-| `sketch_constraint_lost` | `resizingConstraint≠0` | `lt` |
-| `sketch_unknown_layer` | 未识别 `_class` | 跳过 + 计数 |
+| `sketch_gradient` | 渐变填充 | 首色实底 |
+| `sketch_pattern_fill` | 图案填充 | 首色/无 |
+| `sketch_multi_fill` | 多个启用填充 | 首色 |
+| `sketch_symbol_flattened` | symbolMaster/symbolInstance | 摊平 Group |
+| `sketch_color_unmapped` | 非 `#RRGGBB` 填充导出 | 跳过/占位 |
+| `sketch_shadow_lossy` | 阴影参数导出 | 最近 e1–e3 档 |
+| `sketch_blur_not_exported` | 模糊导出 | 不写 |
+| `sketch_image_not_embedded` | 图片非 data URL 导出 | 占位/跳过 |
+| `sketch_flow_trigger_unsupported` | 非 tap flow 回写/导出 | 不写 flow |
+| `sketch_unknown_layer` | 未识别 `_class` | Group/Rect 降级 |
 | `sketch_image_missing` | 图片条目缺失/损坏 | 占位 Rect |
-| `sketch_font_embedded` | `fonts/` 有内容 | 忽略 |
-| `sketch_version_newer` | `meta.version > 123` | 尽力解析 |
+| `sketch_patch_fill_kept` | 补丁保留原稿图案/渐变 fill | 原样保留 |
+| `sketch_patch_image_no_data` | 补丁遇到无 data URL 的 bitmap | 保留原图 |
+| `sketch_patch_page_without_artboard` | 补丁遇到整页导入板 | 不原地改写 |
+| `sketch_smart_layout_flattened` | `groupLayout`（Smart Layout） | 按绝对定位 |
+| `sketch_text_runs` | 多 run 文本 | 取首 run |
+| `sketch_font_embedded` | `fonts/` 有条目 | 忽略字体二进制 |
+| `sketch_constraint_lost` | `resizingConstraint≠0` | 统一 `lt`（v1 暂未逐项上报） |
+- 所有数组空集输出 `[]`；错误信息不得裸拼接。
 
 ### 7.3 导入管道
 
@@ -189,51 +201,67 @@ detect(ZIP magic PK\x03\x04)
 - **无 artboard 的页**：整页作为一块「页面画布」导入，`sketch_page_without_artboard` 上报。
 - **幂等**：同文件重复导入 → 同 node id 集合、同板序、同 spec（哈希稳定，测试可断言）。
 
-#### 7.3.2 安全限额（派生；不可放宽，除非显式参数）
+#### 7.3.2 安全限额（v1 实现值）
 
 | 项 | 上限 | 依据 |
 |---|---|---|
-| 归档字节 | 512 MiB | 派生 |
-| 条目数 | 20,000 | 派生 |
-| 单条目解压后 | 256 MiB | 派生 |
-| 总解压后 | 1 GiB | 派生 |
-| 压缩比 | 200:1（超过即拒） | ZIP bomb |
-| JSON 嵌套深度 | 128 | `json.parse(max_nesting_depth)` |
-| 单图字节 | 64 MiB | 派生 |
-| 路径 | 拒绝绝对路径、`..`、盘符、重复名、目录项伪装 | ZIP slip |
+| 归档字节 | 64 MiB（`SKETCH_MAX_PACKAGE_BYTES`） | 实现常量 |
+| 条目数 | 2,048（`SKETCH_MAX_ENTRIES`） | 实现常量 |
+| 单条目解压后 | 64 MiB（`SKETCH_MAX_ENTRY_BYTES`） | 实现常量 |
+| 总解压后 | 256 MiB（`SKETCH_MAX_TOTAL_BYTES`） | 实现常量 |
+| JSON 嵌套深度 | 64（`SKETCH_JSON_DEPTH`） | `json.parse(max_nesting_depth)` |
+| 路径 | 拒绝绝对路径、`..`、反斜杠、空段 | ZIP slip |
+| 压缩比 | v1 未单独检查（由总解压上限兜底） | 待补 |
 
 - 只读：**绝不执行** Sketch 插件、脚本、`sketchtool`；不解析字体二进制；不跟随外部引用。
-- 所有超限错误进 `sketch_limit_exceeded`，信封带 `limit`/`observed`，不 panic。
+- 超限/非法 ZIP 返回 `sketch_zip_too_large` / `sketch_zip_total_too_large` /
+  `sketch_zip_error: …` / `sketch_path_traversal: …`，不 panic。
 
-#### 7.3.3 错误与信封
+#### 7.3.3 成功信封与实际字段
 
-成功：
+导入/识别摘要：
 
 ```json
-{"ok":true,"format":"sketch","version":123,"artboards":3,"nodes":128,
- "components":2,"flows":4,"images":6,
- "lossy":[],"recognized":{"platform":["ios"],"confidence":"high",
- "spec_source":"sketch"},"spec_draft":{},"warnings":[]}
+{"ok":true,"boards":1,"nodes":12,"texts":4,"images":0,
+ "device_classes":["mobile"],"warnings":[],"lossy":[],
+ "design_spec":{"v":1,"source":"sketch","palette":{},"typography":{},"radius":{}},
+ "spec_gaps":["palette.primary"],
+ "recognized":{"v":1,"source":"sketch","components":[],"states":[],
+ "unmatched":[],"interaction_gaps":[]}}
 ```
 
-失败（`error` 单键 + 可选 `detail`/`missing`，空集一律 `[]`）：
+- `boards/nodes/texts/images` 为计数；`device_classes` 为 `wear|mobile|wide|pc|web` 候选；
+- `warnings/lossy/spec_gaps` 与 `recognized` 内数组空集一律 `[]`；
+- 导出摘要含 `boards/nodes/images/warnings/lossy`，补丁摘要含
+  `boards/updated/added/removed/warnings/lossy`。
+
+失败错误码（实际实现）：
 
 | error | 触发 |
 |---|---|
-| `sketch_invalid_zip` | 非 ZIP / 中央目录损坏 |
-| `sketch_missing_document` | 缺 `document.json`/`meta.json`/`pages` |
-| `sketch_json_invalid` | JSON 解析失败（带路径） |
-| `sketch_unsupported_version` | `meta.version` 缺失/非整数，或落在支持区间外（`123 < version ≤ 200` 走 `sketch_version_newer` 警告，不拒读） |
-| `sketch_limit_exceeded` | 任一限额 |
-| `sketch_path_traversal` | 非法条目路径 |
-| `sketch_empty_document` | 无页面或无图层 |
+| `sketch_zip_too_large` | 归档字节超限 |
+| `sketch_zip_total_too_large` | 总解压字节超限 |
+| `sketch_zip_error: …` | ZIP 损坏/条目超限 |
+| `sketch_path_traversal: …` | 非法条目路径 |
+| `sketch_missing_manifest` | 缺 `document.json`/`meta.json` |
+| `sketch_meta_invalid_utf8` / `sketch_meta_invalid_json` | meta 解析失败 |
+| `sketch_invalid_utf8` / `sketch_invalid_json: …` | 页面 JSON 解析失败 |
+| `sketch_no_pages` | document 无页面 |
+| `sketch_no_artboards` | 无画板可导入/导出 |
 
-#### 7.3.4 确定性 ID
+`meta.version > 123` 是 warning `sketch_format_newer`，不是错误；v1 没有
+`strict_version` 参数。
 
-- node id = `sk_` + `do_objectID` 去连字符的前 12 位小写；冲突追加 `_2`、`_3`。
-- 无 `do_objectID` 的生成节点按「页序/层序」派生 `sk_p<page>_l<index>`。
-- 组件 id = `symbol_` + `symbolID` 前 12 位；与内置组件重名时加 `_user` 后缀。
-- id 一旦导入即写进 canonical MBT；后续导出按 sketch-map 反查原 `do_objectID`。
+#### 7.3.4 确定性 ID（v1）
+
+- 有 `do_objectID`：node id = `sanitize_id("sk_" + objectID)`——小写、非字母数字
+  转 `_`；同 id 冲突追加 `_1`、`_2`。补丁按同一规则反查原图层。
+- 无 `do_objectID`：node id = `sanitize_id("sk_path_" + board_id + "/" + 层序路径)`；
+  补丁按同一结构路径原地回写（未知字段保留，不再删除后重发）。
+- 画板 id：`sk_board_<n>`，n = 页序 + 页内板序；补丁按 n 与原稿画板配对。
+- 导出 UUID：`sketch_uuid(seed)` 由板/节点 id 派生，字节稳定；补丁保留映射层的
+  原 `do_objectID`，新增层用导出同款确定性 UUID。
+- symbol 不建组件（v1 摊平 Group），因此没有 `symbol_` 组件 id。
 
 ### 7.4 识别（语义还原）
 
@@ -261,7 +289,7 @@ v1 按画板宽高等距归组：
 
 | 证据 | 判据 | 目标 |
 |---|---|---|
-| `symbolMaster` 名称 | 与 `builtin_components()` 名称/别名精确或包含匹配 | 对应组件 |
+| `symbolMaster` 名称 | v1 不做组件匹配 | 摊平 Group + `sketch_symbol_flattened` |
 | 文本 + 圆角矩形 + 高 ≥ 触控闸 | 文本居中、单行、宽度 Hug | `button` |
 | 输入框底 + 占位文本 | 高 ≥ 40、有边框/底、文本灰 | `text_input` |
 | 卡片容器 | 圆角 ≥ 8、有阴影/描边、含标题+正文 | `card` |
@@ -316,7 +344,7 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 
 #### 7.4.4 结构与流程识别
 
-- 板序、入口板（`isFlowHome`）、`flow.destinationArtboardID` → `FlowEdge`；
+- 板序、`flow.destinationArtboardID` → `FlowEdge`；`isFlowHome` v1 未读取（识别按板序取第一块）；
 - 导航范式：底部 tab / 侧栏 / 顶栏 → `nav` 提示，供 §5 文档生成；
 - 非入口板无出边 flow 且无返回类节点 → 按 norms `norm_back_issues` 判卡死页；
 - 列表行 ≥3 连排无分隔 → 按 norms 第 3 条提示，不自动插节点（识别阶段只报）。
@@ -351,7 +379,7 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 **v1 实现（`sketch-patch-b64` / MCP `patch_sketch` / SDK `patch_sketch`）**：
 
 - 导入时 node id 锚定 `do_objectID`（`sanitize_id("sk_" + objectID)`），无需
-  sidecar 即可反查；无 objectID 的生成节点不参与回写；
+  sidecar 即可反查；无 objectID 的图层按结构路径 `sk_path_<board>/<index>` 原地回写；
 - 映射层：覆盖 frame（求解后相对坐标）/ 样式（实色填充、描边、透明度）/
   文本（字符串、字号、颜色、对齐）/ 圆角 / 显隐 / 旋转；
 - 原稿有、Project 无 → 移除；Project 有、原稿无 → 追加（新 UUID）；
@@ -359,10 +387,21 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 - 原稿画板按 `sk_board_<n>`（导入序号 = 页序 + 页内板序）配对，尺寸以 Project
   为准；Agent 新建的非导入板追加到最后一页并登记 `meta.pagesAndArtboards`，
   不会打乱原稿配对；
-- **缺口**：原稿渐变填充保留不覆盖（`sketch_patch_gradient_kept`）；Smart Layout
-  原样保留但子层 frame 可能与约束冲突；追加节点的 flow 不写；无 artboard 的
-  整页导入板只报 `sketch_patch_page_without_artboard` 不原地改写；sidecar
-  `sketch-map` / `content_hash` 未实现（node id 锚定已覆盖匹配需求）。
+- flow 以 `project.flows` 为唯一事实源回写：既有节点删旧边/改向/新增都落到
+  原稿 `flow`，新增节点（含新增板内节点）同样写 flow；destination 优先原稿
+  画板 `do_objectID`（`board_object_ids`），仅项目新板回退导出 UUID；
+- 非 tap trigger（`swipe_left` / `long_press` 等）不写入 Sketch flow，上报
+  `sketch_flow_trigger_unsupported`；
+- 既有 bitmap 换图：Project `Image.text` 的 data URL 变化后，按内容寻址重写
+  `image._ref` 并把新字节追加进 `images/`；同内容复用原条目；
+- 容器递归按 Project 节点类型（Group）判断：symbolMaster/symbolInstance 与
+  未知容器降级成的 Group 也会递归回写子层；
+- 未映射的非实底填充（图案/渐变）在 Project `fill=none` 时原样保留并上报
+  `sketch_patch_fill_kept`；实底填充被置 none 才清空；
+- **缺口**：`isFlowHome` 入口板未实现；Smart Layout 原样保留但子层 frame
+  可能与约束冲突；无 artboard 的整页导入板只报
+  `sketch_patch_page_without_artboard` 不原地改写；旧图片条目在换图后可能成为
+  孤儿；sidecar `sketch-map` / `content_hash` 未实现（node id 锚定已覆盖匹配需求）。
 
 #### 7.5.3 sketch-map（派生 sidecar，v1 暂不需要）
 
@@ -387,9 +426,9 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | 可回写（高保真） | 可回写（降级） | 不可回写 |
 |---|---|---|
 | 位置/尺寸/层级/顺序 | 阴影参数（档位化） | 自由路径/布尔/蒙版 |
-| 文本内容/字号/字重/颜色/对齐 | 渐变（首色） | Smart Layout 精确约束 |
-| 实底填充/描边/圆角/透明度 | 符号覆盖（文本/可见性） | 多 run 富文本 |
-| 显隐/旋转/模糊 | 约束（统一 lt） | 原型动画类型 |
+| 文本内容/字号/字重/颜色/对齐 | 渐变/图案（保留原稿，覆盖受限） | Smart Layout 精确约束 |
+| 实底填充/描边/圆角/透明度 | 符号子层（摊平 Group 后递归） | 多 run 富文本 |
+| 显隐/旋转/模糊；既有 bitmap 换图 | 约束（统一 lt） | symbol 类型/overrideValues |
 | 新增/删除节点、板、flow | 组件识别替换 | 插件/第三方 userInfo（补丁分支保留，重建分支丢弃） |
 
 ### 7.6 导出（.sketch 生成）
@@ -411,13 +450,13 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 
 | MoonViz | Sketch `_class` | 关键字段 |
 |---|---|---|
-| `ArtboardMeta` | `artboard` | frame、hasBackgroundColor/backgroundColor、isFlowHome、layers |
+| `ArtboardMeta` | `artboard` | frame、hasBackgroundColor/backgroundColor、isFlowHome（v1 恒 false）、layers |
 | `Frame`（非板根） | `group` | frame、layers、hasClickThrough=false |
 | `Group` | `group` | 同上 |
 | `Rect` | `rectangle`（或 `shapeGroup`+`rectangle`） | frame、fixedRadius、style |
 | `Text` | `text` | attributedString + style.textStyle + textBehaviour |
 | `Image` | `bitmap` | image ref、fillReplacesImage=false |
-| 组件实例 | `symbolInstance`（内置组件）或 group（无 master） | symbolID/overrideValues |
+| 组件实例 | `group`（v1 摊平） | 不写 symbolID/overrideValues；子层按 Group 发射 |
 | `FlowEdge` | 源节点 `flow` | destinationArtboardID、animationType=0 |
 
 - 栈布局：v1 先按求解后的绝对 frame 发射（自由布局），v2 发
@@ -426,8 +465,8 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
   encodedAttributes` 与 run 属性一致。
 - 样式：实色→`fillType=0`；描边→`borders[0]`；阴影 e1/e2/e3→固定参数表
   （与 norms 的组件层默认阴影一致）；opacity→contextSettings。
-- 图片：`Image.text` 读项目相对路径 → 字节写 `images/<hash>.<ext>` → `_ref`
-  同路径；缺失则占位 + `sketch_image_missing`。
+- 图片：`Image.text` 读 base64 data URL → 字节写 `images/<hash>.<ext>` → `_ref`
+  同路径；缺失则占位 + `sketch_image_not_embedded`。
 
 #### 7.6.3 导出预设
 
@@ -444,13 +483,13 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | 几何/层级/文本/实色 | ✅ | ✅ | ✅ |
 | 圆角/描边/透明度/显隐 | ✅ | ✅ | ✅ |
 | 阴影 | 档位化 | 档位参数 | 降级 |
-| 渐变/多填充 | 首色 | 首色 | 降级 |
+| 渐变/多填充 | 首色 + lossy | 首色 + lossy | 保留原稿（patch fill kept） |
 | 自由路径 | 外接框 | Rect | ❌ |
 | Smart Layout | 摊平/推断 | v1 摊平 | 降级 |
-| 符号 | 组件/覆盖 | 内置组件实例 | 降级 |
-| 位图 | 解包 | 打包 | ✅（文件在时） |
+| 符号 | 摊平 Group + lossy | 摊平 Group | 子层递归（类型不保留） |
+| 位图 | 解包为 data URL | 打包 data URL | ✅（含既有图换图） |
 | 原型 flow | ✅（tap） | ✅（tap） | ✅ |
-| 插件数据 | 保留原文 | 仅回写模式保留 | 部分 |
+| 插件数据 | 保留原文 | 仅回写模式保留 | 补丁保留 |
 
 #### 7.6.5 校验与测试
 

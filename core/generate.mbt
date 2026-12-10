@@ -270,6 +270,44 @@ pub fn parse_generate_intent(text : String) -> GenIntent {
 }
 
 ///|
+/// 显式设备画布落板（generate/generate_multi 共用）：
+/// - width/height > 0 → `resize_canvas`（模板多内建 390×844，不消费
+///   尺寸参数；缺失的一维沿用画板当前值）；
+/// - device_tag 非空 → 画板显示名追加 `[pc]`/`[wide]`/`[mobile]`，
+///   §1.11 分组先看标签再看宽度（834 宽低于 840 会被误判 mobile）。
+fn Project::apply_device_canvas(
+  self : Project,
+  artboard : String,
+  width~ : Double = 0.0,
+  height~ : Double = 0.0,
+  device_tag~ : String = "",
+) -> Result[Unit, String] {
+  if width > 0.0 || height > 0.0 {
+    let (cur_w, cur_h) = match self.artboards.get(artboard) {
+      Some(meta) => (meta.width, meta.height)
+      None => return Err("unknown_artboard: " + artboard)
+    }
+    let w = if width > 0.0 { width } else { cur_w }
+    let h = if height > 0.0 { height } else { cur_h }
+    match self.resize_canvas(artboard=artboard, width=w, height=h) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if device_tag != "" {
+    match self.artboards.get(artboard) {
+      Some(meta) =>
+        self.artboards.set(artboard, {
+          ..meta,
+          name: meta.name + " [" + device_tag + "]",
+        })
+      None => ()
+    }
+  }
+  Ok(())
+}
+
+///|
 /// 生成式入口：意图一句话 → 完整画板 + 报告信封。
 /// 管线：模板实例化 → auto_fix（规范/谓词自愈，生成物即合规）→
 /// infer_missing（还差什么）→ design_quality_score（质量分）。
@@ -278,11 +316,19 @@ pub fn parse_generate_intent(text : String) -> GenIntent {
 /// 时会静默覆盖旧 Document（连同其上的 tier-2 精修）——信封以
 /// replaced:true 提示；width/height 暴露画板实际尺寸（模板可能不消费
 /// 意图宽度，见 apply_template）。
+///
+/// 显式 width/height（platform_class 落板）在模板实例化后走
+/// resize_canvas 强制对齐——多数模板内建 390×844 不消费尺寸参数。
+/// device_tag 给画板显示名追加 `[pc]`/`[wide]`/`[mobile]`，§1.11 据此
+/// 按声明设备类分组（834 宽低于 wide 阈值 840，仅靠宽度会误判 mobile）。
 pub fn Project::generate(
   self : Project,
   intent_text~ : String,
   name~ : String = "",
   spec~ : String = "",
+  width~ : Double = 0.0,
+  height~ : Double = 0.0,
+  device_tag~ : String = "",
 ) -> Result[String, String] {
   // issue #24：spec 在场 = 第一权威；缺失 = 显式要求，不静默用引擎内置
   // 规范生成。宿主拿到 design_spec_required 后按 design_spec_draft 落盘重试。
@@ -296,7 +342,7 @@ pub fn Project::generate(
     if segs.length() > GENERATE_MULTI_MAX {
       return Err("generate_multi_too_many:\{GENERATE_MULTI_MAX}")
     }
-    return self.generate_multi(segs, name~, spec~)
+    return self.generate_multi(segs, name~, spec~, width~, height~, device_tag~)
   }
   let intent = parse_generate_intent(intent_text)
   let ab_name = if name == "" { intent.template_id } else { name }
@@ -314,15 +360,24 @@ pub fn Project::generate(
   // 设计规范第一权威：spec 令牌（含扩展角色与容器推导）在模板实例化
   // **之前**生效——组件补丁以 spec 令牌取色，消除 theme→template 顺序依赖
   let _ = self.apply_spec_tokens(spec)
+  // 显式尺寸优先于意图暗示：结构式模板（adaptive_landing/login_v2）按
+  // 宽度选结构分支，其余模板随后由 apply_device_canvas 强制重排。
+  let req_w = if width > 0.0 { width } else { intent.width }
+  let req_h = if height > 0.0 { height } else { intent.height }
   let ab = match
     self.apply_template(
       template_id=intent.template_id,
       name=ab_name,
-      width=intent.width,
-      height=intent.height,
+      width=req_w,
+      height=req_h,
     ) {
     Err(error) => return Err(error)
     Ok(id) => id
+  }
+  // 显式设备画布落板：模板多内建 390×844，仅传参数不会改变画板尺寸
+  match self.apply_device_canvas(ab, width~, height~, device_tag~) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   // issue #24：spec 应用到新板（调色板重着色 + 字号阶/圆角档规范化）
   match self.apply_design_spec(artboard=ab, spec~) {
@@ -650,6 +705,9 @@ pub fn Project::generate_multi(
   segments : Array[String],
   name~ : String = "",
   spec~ : String = "",
+  width~ : Double = 0.0,
+  height~ : Double = 0.0,
+  device_tag~ : String = "",
 ) -> Result[String, String] {
   // issue #24：直调者也必须带 spec（不静默兜底）
   if ds_is_blank(spec) {
@@ -696,7 +754,14 @@ pub fn Project::generate_multi(
     // 单通道信封不含 skipped——有丢段时在结果头部注入，保持可见性。
     let only = page_segs[0]
     let with_theme = if theme != "" { "\{only} \{theme}" } else { only }
-    let r = self.generate(intent_text=with_theme, name~, spec~)
+    let r = self.generate(
+      intent_text=with_theme,
+      name~,
+      spec~,
+      width~,
+      height~,
+      device_tag~,
+    )
     if skipped.length() == 0 {
       return r
     }
@@ -751,15 +816,22 @@ pub fn Project::generate_multi(
     // 覆盖探测与单通道同口径：重跑同组合意图经 upsert 静默覆盖旧
     // Document（连同其上的 tier-2 精修），信封逐板 replaced 可见。
     let replaced = self.artboards.contains(ab_id)
+    let req_w = if width > 0.0 { width } else { gi.width }
+    let req_h = if height > 0.0 { height } else { gi.height }
     let ab = match
       self.apply_template(
         template_id=gi.template_id,
         name=ab_name,
-        width=gi.width,
-        height=gi.height,
+        width=req_w,
+        height=req_h,
       ) {
       Err(error) => return Err(error)
       Ok(id) => id
+    }
+    // 显式设备画布（组合/2in1 只保证尺寸+标签透传，内容重排 deferred）
+    match self.apply_device_canvas(ab, width~, height~, device_tag~) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
     }
     // issue #24：spec 应用到本板（与单板通道同一判据）
     match self.apply_design_spec(artboard=ab, spec~) {

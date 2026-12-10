@@ -121,7 +121,7 @@ fn sk_patch_style(
     None => @json.Json::empty_object()
   }
   let m = sk_patch_obj_copy(Some(old))
-  // 填色：只覆盖实色；原稿是渐变时保留渐变并上报（避免丢特性）
+  // 填色：只覆盖实色；原稿是渐变/图案时保留并上报（避免丢特性）
   let fills = sk_jarr(old, "fills")
   let new_fills : Array[@json.Json] = []
   if node.style.fill != "none" {
@@ -149,6 +149,22 @@ fn sk_patch_style(
           ]),
         ),
       )
+    }
+  } else {
+    // 项目 fill=none：未映射的非实底 fill（图案/渐变等）不能静默清空，
+    // 原样保留并上报；只有实底被项目置 none 才清空。
+    let mut unmapped = false
+    for f in fills.iter() {
+      if sk_jbool(f, "isEnabled", fallback=true) &&
+        sk_jnum(f, "fillType", fallback=0.0) != 0.0 {
+        unmapped = true
+      }
+    }
+    if unmapped {
+      for f in fills.iter() {
+        new_fills.push(f)
+      }
+      lossy.push("sketch_patch_fill_kept: " + node.name)
     }
   }
   m.set("fills", @json.Json::array(new_fills))
@@ -236,28 +252,103 @@ fn sk_patch_text(layer : @json.Json, node : Node) -> Map[String, @json.Json] {
 }
 
 ///|
+/// 单板 flow_map：源节点 id → destination。
+/// destination 优先用原稿画板 do_objectID（再导入可解析），只有项目
+/// 新板（无原稿 artboard 对象）才回退 `sketch_uuid("board:"+bid)`。
+/// 非 tap trigger 不写入 Sketch flow，统一进 lossy。
+fn sk_patch_flow_map(
+  project : Project,
+  bid : String,
+  board_object_ids : Map[String, String],
+  lossy : Array[String],
+) -> Map[String, String] {
+  let m : Map[String, String] = Map([])
+  for edge in project.flows.iter() {
+    if edge.from != bid {
+      continue
+    }
+    if !edge.trigger.has_prefix("tap:") {
+      lossy.push(
+        "sketch_flow_trigger_unsupported: " +
+        edge.trigger +
+        " (" +
+        edge.from +
+        " -> " +
+        edge.to +
+        ")",
+      )
+      continue
+    }
+    let node_id = edge.trigger[4:].to_owned()
+    let dest = match board_object_ids.get(edge.to) {
+      Some(oid) => oid
+      None => sketch_uuid("board:" + edge.to)
+    }
+    m.set(node_id, dest)
+  }
+  m
+}
+
+///|
+/// 既有 bitmap 的图片数据回写：按 data URL 内容寻址命名，命中原稿同名即复用；
+/// 新字节进 images/image_order，由补丁末尾统一追加 images/ 条目。
+fn sk_patch_image_ref(
+  node : Node,
+  images : Map[String, Bytes],
+  image_order : Array[String],
+  lossy : Array[String],
+) -> @json.Json? {
+  match sk_data_url(node.text) {
+    Some(pair) => {
+      let (bytes, ext) = pair
+      let name = "img_" + sk_pad_hex8(sk_fnv32(node.text)) + "." + ext
+      if !images.contains(name) {
+        images.set(name, bytes)
+        image_order.push(name)
+      }
+      Some(
+        @json.Json::object(
+          Map([
+            ("_class", @json.Json::string("MSJSONFileReference")),
+            ("_ref_class", @json.Json::string("MSImageData")),
+            ("_ref", @json.Json::string("images/" + name)),
+          ]),
+        ),
+      )
+    }
+    None => {
+      if node.text != "" {
+        lossy.push("sketch_patch_image_no_data: " + node.name)
+      }
+      None
+    }
+  }
+}
+
+///|
 fn sk_patch_layer(
   doc : Document,
   rects : Map[String, Rect],
   parent_id : String,
+  path : String,
   layer : @json.Json,
   board_id : String,
+  flow_map : Map[String, String],
   seen : Map[String, Bool],
+  images : Map[String, Bytes],
+  image_order : Array[String],
   counters : Array[Int],
   warnings : Array[String],
   lossy : Array[String],
 ) -> @json.Json? {
   let oid = sk_jstr(layer, "do_objectID")
+  // 无 objectID 时用导入侧同款结构路径锚定，原地回写而不是删除后重发
   let nid = if oid == "" {
-    ""
+    sanitize_id("sk_path_" + path)
   } else {
     sanitize_id("sk_" + oid)
   }
-  let node : Node? = if nid == "" {
-    None
-  } else {
-    doc.nodes.get(nid)
-  }
+  let node : Node? = doc.nodes.get(nid)
   match node {
     None => {
       // 原稿图层在当前 Project 中已删除（或从未映射）
@@ -289,18 +380,52 @@ fn sk_patch_layer(
         m.set("fixedRadius", @json.Json::number(n.style.corner_radius))
       }
       m.set("style", sk_patch_style(layer, n, lossy))
-      // 容器递归；shapeGroup 的子路径未导入，不递归
-      if sk_jclass(layer) == "group" {
+      // 既有 bitmap：Project 改图后重写 image 引用与归档字节
+      match n.kind {
+        Image => {
+          match sk_patch_image_ref(n, images, image_order, lossy) {
+            Some(img) => m.set("image", img)
+            None => ()
+          }
+        }
+        _ => ()
+      }
+      // flow：project.flows 是唯一事实源——旧边删除、改向、新增都在这落
+      match flow_map.get(nid) {
+        Some(dest) => {
+          let f = sk_patch_field_obj(m, "flow")
+          f.set("_class", @json.Json::string("flowConnection"))
+          f.set("destinationArtboardID", @json.Json::string(dest))
+          match f.get("animationType") {
+            Some(_) => ()
+            None => f.set("animationType", @json.Json::number(0.0))
+          }
+          m.set("flow", @json.Json::object(f))
+        }
+        None => m.remove("flow")
+      }
+      // 容器递归：导入把 symbol/未知容器也降级为 Group 并递归，补丁同样按
+      // Project 节点类型判断；shapeGroup 的子路径未导入（node 是 Rect），不递归。
+      let recurse = match n.kind {
+        Group => true
+        _ => false
+      }
+      if recurse {
         let children = sk_jarr(layer, "layers")
         let out : Array[@json.Json] = []
+        let mut idx = 0
         for child in children.iter() {
           match sk_patch_layer(
             doc,
             rects,
             nid,
+            path + "/" + idx.to_string(),
             child,
             board_id,
+            flow_map,
             seen,
+            images,
+            image_order,
             counters,
             warnings,
             lossy,
@@ -308,6 +433,7 @@ fn sk_patch_layer(
             Some(j) => out.push(j)
             None => ()
           }
+          idx = idx + 1
         }
         // 新增节点：Project 中存在、原稿没有的 child
         for cid in n.children.iter() {
@@ -317,9 +443,9 @@ fn sk_patch_layer(
               doc,
               cid,
               board_id,
-              Map([]),
-              Map([]),
-              [],
+              flow_map,
+              images,
+              image_order,
               warnings,
               lossy,
               dummy,
@@ -342,12 +468,16 @@ fn sk_patch_layer(
 fn sk_patch_artboard(
   project : Project,
   bid : String,
+  board_object_ids : Map[String, String],
   layer : @json.Json,
+  images : Map[String, Bytes],
+  image_order : Array[String],
   counters : Array[Int],
   warnings : Array[String],
   lossy : Array[String],
 ) -> @json.Json {
   let ab = project.artboards.get(bid).unwrap()
+  let flow_map = sk_patch_flow_map(project, bid, board_object_ids, lossy)
   let m = sk_patch_obj_copy(Some(layer))
   // 画板尺寸以 Project 为准；x/y 保留原稿排布
   let frame_old = sk_patch_value(layer, "frame")
@@ -378,14 +508,19 @@ fn sk_patch_artboard(
   let rects = solve(ab.doc).rects
   let seen : Map[String, Bool] = Map([])
   let out : Array[@json.Json] = []
+  let mut idx = 0
   for child in sk_jarr(layer, "layers").iter() {
     match sk_patch_layer(
       ab.doc,
       rects,
       ab.doc.root_id,
+      bid + "/" + idx.to_string(),
       child,
       bid,
+      flow_map,
       seen,
+      images,
+      image_order,
       counters,
       warnings,
       lossy,
@@ -393,6 +528,7 @@ fn sk_patch_artboard(
       Some(j) => out.push(j)
       None => ()
     }
+    idx = idx + 1
   }
   counters[0] = counters[0] + 1
   for cid in root.children.iter() {
@@ -402,9 +538,9 @@ fn sk_patch_artboard(
         ab.doc,
         cid,
         bid,
-        Map([]),
-        Map([]),
-        [],
+        flow_map,
+        images,
+        image_order,
         warnings,
         lossy,
         dummy,
@@ -459,6 +595,50 @@ fn sk_patch_extra_boards(
 }
 
 ///|
+/// project 画板 id → 原稿画板 do_objectID。
+/// 按 `sk_board_<n>` 与原稿页内 artboard 出现序配对（与导入侧一致）。
+/// 整页导入板没有原稿 artboard 对象，不回填——flow destination 回退 hash。
+fn sk_patch_board_object_ids(
+  archive : SketchArchive,
+  page_files : Array[String],
+  imported : Map[Int, String],
+) -> Map[String, String] {
+  let out : Map[String, String] = Map([])
+  let mut idx = 0
+  for file in page_files.iter() {
+    let page = match archive.json(file) {
+      Ok(j) => j
+      Err(_) => continue
+    }
+    let layers = sk_jarr(page, "layers")
+    let mut found = false
+    for layer in layers.iter() {
+      if !sk_layer_is_artboard(layer) {
+        continue
+      }
+      found = true
+      match imported.get(idx) {
+        Some(bid) => {
+          let oid = sk_jstr(layer, "do_objectID")
+          if oid != "" {
+            out.set(bid, oid)
+          }
+        }
+        None => ()
+      }
+      idx = idx + 1
+    }
+    if !found && layers.length() > 0 {
+      match imported.get(idx) {
+        Some(_) => idx = idx + 1
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+///|
 /// 原稿 → 补丁回写字节。导入板按 `sk_board_<n>` 与原稿画板序号配对；
 /// 非导入板（Agent 新建）追加到最后一页，不会打乱原稿配对。
 pub fn sketch_patch_export(
@@ -482,7 +662,20 @@ pub fn sketch_patch_export(
   if page_files.length() == 0 {
     return Err("sketch_no_pages")
   }
+  let board_object_ids = sk_patch_board_object_ids(archive, page_files, imported)
   let patched : Map[String, String] = Map([])
+  // 新增节点的图片字节：先以原稿 images/ 条目占名，避免生成名与原稿重名；
+  // 只有 image_order 里的（本次新生成）条目会追加进归档。
+  let images : Map[String, Bytes] = Map([])
+  for name in archive.names.iter() {
+    if name.has_prefix("images/") {
+      match archive.entries.get(name) {
+        Some(b) => images.set(name[7:].to_owned(), b)
+        None => ()
+      }
+    }
+  }
+  let image_order : Array[String] = []
   let mut artboard_index = 0
   let mut last_page_file = ""
   let mut last_page_id = ""
@@ -513,14 +706,26 @@ pub fn sketch_patch_export(
         Some(bid) => {
           used.set(bid, true)
           out.push(
-            sk_patch_artboard(project, bid, layer, counters, warnings, lossy),
+            sk_patch_artboard(
+              project,
+              bid,
+              board_object_ids,
+              layer,
+              images,
+              image_order,
+              counters,
+              warnings,
+              lossy,
+            ),
           )
         }
         None => counters[2] = counters[2] + 1
       }
     }
-    // 整页导入（无 artboard）的板：不原地改写，报缺口并占位
-    if !found_artboard {
+    // 整页导入（无 artboard 且有图层）的板：不原地改写，报缺口并占位。
+    // 空页在导入侧不建板（sketch_import 仅 layers.length() > 0 时整页建板），
+    // 这里同样不消耗序号，否则后续页的 sk_board 配对整体错位、画板被误删。
+    if !found_artboard && sk_jarr(page, "layers").length() > 0 {
       match imported.get(artboard_index) {
         Some(bid) => {
           used.set(bid, true)
@@ -569,8 +774,9 @@ pub fn sketch_patch_export(
         project,
         bid,
         max_right + 100.0,
-        Map([]),
-        [],
+        board_object_ids,
+        images,
+        image_order,
         warnings,
         lossy,
         dummy,
@@ -634,6 +840,13 @@ pub fn sketch_patch_export(
             None => ()
           }
       }
+    }
+  }
+  // 新增节点的图片字节：名字生成时已避开原稿 images/ 重名，按生成序追加
+  for name in image_order.iter() {
+    match images.get(name) {
+      Some(b) => entries.push(("images/" + name, b))
+      None => ()
     }
   }
   let bytes = match sketch_archive_write(entries) {

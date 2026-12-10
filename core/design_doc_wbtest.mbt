@@ -7,6 +7,24 @@ fn dd_with_mobile(doc : String) -> String {
 }
 
 ///|
+fn dd_with_pc(doc : String) -> String {
+  doc +
+  "\n## 设备适配\n### pc\n- 画布 1440×900\n- 触控 44\n- 正文 13 / 最小 10\n- 断点 600 / 840 / 1200 / 1600\n"
+}
+
+///|
+fn dd_with_wide(doc : String) -> String {
+  doc +
+  "\n## 设备适配\n### wide\n- 画布 834×1194\n- 触控 44\n- 正文 15 / 最小 11\n- 断点 600 / 840 / 1200 / 1600\n"
+}
+
+///|
+/// 可提取出完整 spec 的最小文档（配色/字号/圆角齐备）。
+fn dd_spec_doc() -> String {
+  "## 配色\n主色 #0F766E\n背景 #F2FBF8\n卡片 #FFFFFF\n正文 #0B2A26\n## 字号\n正文 15\n## 圆角\n圆角 8 / 12 / 16\n"
+}
+
+///|
 /// 设计文档 → 规范提取（0.2 规范流程）：中文文档的配色/字号/圆角/间距/
 /// 动效/触控按关键词确定性归类；缺关键项进 gaps，引擎不猜。
 test "design_doc：完整设计文档提取出可用的规范" {
@@ -344,4 +362,93 @@ test "design_doc：色值在前/覆盖淘汰按次/emoji 紧贴三类回归" {
       )
     }
   }
+}
+
+///|
+/// P3 回归：platform_class=pc 必须落 1440×900 设备画布并打 [pc] 标签。
+/// 旧实现 generate_from_doc 解析出设备类却不传尺寸：login 模板内建
+/// 390×844，画板仍是手机尺寸（comply 只按 plan.classes[0] 放行）。
+test "design_doc：platform_class=pc 落 1440×900 画布并打 [pc] 标签" {
+  let p = Project::new()
+  let doc = dd_spec_doc()
+  match
+    p.generate_from_doc(
+      intent_text="登录页",
+      doc=dd_with_pc(doc),
+      name="pc_login",
+      platform_class="pc",
+    ) {
+    Ok(j) => {
+      assert_true(j.contains("\"spec_source\":\"design_doc\""))
+      assert_true(j.contains("\"width\":1440"))
+      assert_true(j.contains("\"height\":900"))
+    }
+    Err(e) => fail("generate_from_doc(pc) 失败：" + e)
+  }
+  match p.artboards.get("pc_login") {
+    Some(ab) => {
+      assert_eq(ab.width, 1440.0)
+      assert_eq(ab.height, 900.0)
+      assert_true(ab.name.contains("[pc]"))
+    }
+    None => fail("缺少 pc_login 画板")
+  }
+  assert_eq(p.artboard_size_consistency_issues().length(), 0)
+  // 既有 mobile 路径尺寸不回归（device_profile 390×844，模板默认即此）
+  let pm = Project::new()
+  match
+    pm.generate_from_doc(
+      intent_text="登录页",
+      doc=dd_with_mobile(doc),
+      platform_class="mobile",
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("generate_from_doc(mobile) 失败：" + e)
+  }
+  match pm.artboards.get("login") {
+    Some(ab) => {
+      assert_eq(ab.width, 390.0)
+      assert_eq(ab.height, 844.0)
+    }
+    None => fail("缺少 login 画板")
+  }
+}
+
+///|
+/// P3 回归：wide 834 低于 §1.11 的 wide 阈值 840，仅按宽度会与 390
+/// 基板同落 mobile:portrait；device_tag 打 [wide] 后按声明设备类分组。
+test "design_doc：platform_class=wide 落 834×1194 并打 [wide] 标签" {
+  let p = Project::new()
+  let _ = p.create_artboard(name="home", width=390.0, height=844.0)
+  let doc = dd_spec_doc()
+  match
+    p.generate_from_doc(
+      intent_text="登录页",
+      doc=dd_with_wide(doc),
+      name="wide_login",
+      platform_class="wide",
+    ) {
+    Ok(j) => {
+      assert_true(j.contains("\"spec_source\":\"design_doc\""))
+      assert_true(j.contains("\"width\":834"))
+      assert_true(j.contains("\"height\":1194"))
+    }
+    Err(e) => fail("generate_from_doc(wide) 失败：" + e)
+  }
+  match p.artboards.get("wide_login") {
+    Some(ab) => {
+      assert_eq(ab.width, 834.0)
+      assert_eq(ab.height, 1194.0)
+      assert_true(ab.name.contains("[wide]"))
+    }
+    None => fail("缺少 wide_login 画板")
+  }
+  // 若只按 834 宽度分组会与 home 的 mobile:portrait 撞组 → hard 1；
+  // 本断言锁住 device_tag 修复。
+  assert_eq(p.artboard_size_consistency_issues().length(), 0)
+  assert_eq(
+    p.artboard_consistency_hard_summary().length(),
+    0,
+    msg="wide 变体不应触发 §1.11 hard",
+  )
 }

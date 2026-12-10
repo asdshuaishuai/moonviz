@@ -550,8 +550,10 @@ pub fn Project::list_artboards_json(self : Project) -> String {
     match self.artboards.get(id) {
       Some(ab) => {
         let nv = ab.doc.nodes.length()
+        // id/name 必须与 json_escape 同规：裸插会让引号/控制符产出
+        // 非法 JSON（宿主 json.loads 直接报错）
         parts.push(
-          "{\"id\":\"\{ab.id}\",\"name\":\"\{ab.name}\",\"width\":\{ab.width},\"height\":\{ab.height},\"nodes\":\{nv}}",
+          "{\"id\":\"\{json_escape(ab.id)}\",\"name\":\"\{json_escape(ab.name)}\",\"width\":\{ab.width},\"height\":\{ab.height},\"nodes\":\{nv}}",
         )
       }
       None => ()
@@ -724,19 +726,11 @@ fn kind_of(n : Node) -> String {
 }
 
 ///|
-/// JSON 字符串字段转义（query 输出用）
+/// JSON 字符串字段转义（query 输出用）。
+/// 与 json_escape 同一实现：除引号/反斜杠/\n/\t 外，\r 与全部 C0
+/// 控制符也必须转义（裸控字符是非法 JSON）。
 fn json_escape_field(s : String) -> String {
-  let sb = StringBuilder()
-  for c in s.iter() {
-    match c {
-      '"' => sb.write_string("\\\"")
-      '\\' => sb.write_string("\\\\")
-      '\n' => sb.write_string("\\n")
-      '\t' => sb.write_string("\\t")
-      _ => sb.write_char(c)
-    }
-  }
-  sb.to_string()
+  json_escape(s)
 }
 
 // ---------------------------------------------------------------------------

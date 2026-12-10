@@ -327,3 +327,174 @@ test "device: 2in1 窗口尺寸变体 600/840/1200/1600，分组独立" {
   // 每个窗口类一组、组内仅一板 → 画板尺寸一致性通过
   assert_eq(p.artboard_size_consistency_issues().length(), 0)
 }
+
+///|
+/// 回归：源板名已带设备标签时，变体名曾拼成 `home [mobile] [wide]`——
+/// §1.11 先命中 [mobile] 把宽屏板误分到 mobile:portrait，hard:1。
+/// 变体名必须剥离源板旧标签，只保留一组方括号；源板自身的设备类
+/// （英文/中文标签同权）不得重复生成，否则 393×852 源板会多出一块
+/// 390×844 的 mobile 变体、§1.11 hard:1。
+test "device: 变体名去重设备标签（英/中），§1.11 hard:0" {
+  let cases : Array[(String, String)] = [
+    ("home [mobile]", "[mobile]"),
+    ("home [手机]", "[手机]"),
+  ]
+  for pair in cases.iter() {
+    let (src_name, old_tag) = pair
+    let p = Project::new()
+    let src_id = p.create_artboard(name=src_name, width=393.0, height=852.0)
+    let plan = match platform_plan_or_ask("", "mobile,wide", "auto") {
+      Ok(x) => x
+      Err(e) => fail("plan 失败：" + e)
+    }
+    let vid = sanitize_id(src_id + "_wide")
+    let mobile_vid = sanitize_id(src_id + "_mobile")
+    match p.generate_platform_variants(source=src_id, plan=plan) {
+      Err(e) => fail("变体生成失败：" + e)
+      Ok(json) => {
+        assert_true(json.contains("\"hard\":0"), msg=json)
+        assert_true(
+          json.contains("\"skipped\":[\"mobile\"]"),
+          msg="源板自身设备类应跳过：" + json,
+        )
+        assert_false(
+          p.artboards.contains(mobile_vid),
+          msg="源板自身设备类不应重复生成变体：" + mobile_vid,
+        )
+        assert_eq(p.artboards.length(), 2, msg="只应有源板 + wide 变体")
+        assert_true(p.artboards.contains(vid), msg="缺变体板 " + vid)
+        match p.artboards.get(vid) {
+          Some(ab) => {
+            assert_false(ab.name.contains(old_tag), msg="变体名残留旧标签：" + ab.name)
+            assert_true(ab.name.contains("[wide]"), msg="变体名缺 [wide]：" + ab.name)
+            let mut brackets = 0
+            for c in ab.name.iter() {
+              if c == '[' {
+                brackets = brackets + 1
+              }
+            }
+            assert_eq(brackets, 1, msg="变体名应只有一组方括号：" + ab.name)
+          }
+          None => fail("缺变体板 " + vid)
+        }
+        assert_true(
+          p.artboard_consistency_json().contains("\"hard\":0"),
+          msg=p.artboard_consistency_json(),
+        )
+      }
+    }
+  }
+}
+
+///|
+/// 回归：变体曾把 font_size/corner_radius 乘缩放因子（24→48.94、
+/// 999→2037.1），comply 报 type/radius 违规。字号与圆角必须与源板
+/// 逐值一致（几何仍可适配）。
+test "device: 变体 font_size/corner_radius 与源板逐值一致，comply ok" {
+  let p = Project::new()
+  let spec = "{\"v\":1,\"palette\":{\"primary\":\"#0F766E\",\"background\":\"#F2FBF8\",\"surface\":\"#FFFFFF\",\"text_primary\":\"#0B2A26\"},\"typography\":{\"body\":15},\"radius\":{\"sm\":8,\"md\":12,\"lg\":16}}"
+  match p.generate(spec~, intent_text="登录页", name="home") {
+    Err(e) => fail("generate 失败：" + e)
+    Ok(_) => ()
+  }
+  let plan = match platform_plan_or_ask("", "mobile,wide", "auto") {
+    Ok(x) => x
+    Err(e) => fail("plan 失败：" + e)
+  }
+  match p.generate_platform_variants(source="home", plan=plan) {
+    Err(e) => fail("变体生成失败：" + e)
+    Ok(json) => assert_true(json.contains("\"hard\":0"), msg=json)
+  }
+  let vid = sanitize_id("home_wide")
+  match (p.artboards.get("home"), p.artboards.get(vid)) {
+    (Some(src), Some(vab)) => {
+      for id in src.doc.nodes.keys() {
+        if id == src.doc.root_id {
+          continue
+        }
+        match (src.doc.nodes.get(id), vab.doc.nodes.get(id)) {
+          (Some(a), Some(b)) => {
+            assert_eq(
+              b.style.font_size,
+              a.style.font_size,
+              msg="font_size 漂移 " + id,
+            )
+            assert_eq(
+              b.style.corner_radius,
+              a.style.corner_radius,
+              msg="corner_radius 漂移 " + id,
+            )
+          }
+          (Some(_), None) => fail("变体缺节点 " + id)
+          _ => ()
+        }
+      }
+    }
+    _ => fail("缺源板或变体板")
+  }
+  let comply = p.design_spec_compliance(artboard=vid)
+  assert_true(comply.contains("\"ok\":true"), msg=comply)
+}
+
+///|
+/// 回滚用例的源板：Fixed 40×10 标题 + 长文本 → 变体必然触发
+/// text_overflow（hard），不依赖 Fill 适配路径。
+fn device_overflow_source(p : Project) -> String raise {
+  let src_id = p.create_artboard(name="home", width=390.0, height=844.0)
+  match p.artboards.get(src_id) {
+    Some(ab) => {
+      let n = {
+        ..Node::make("heading", Text),
+        component: "h1",
+        text: "这是一个非常长的标题文本用来触发溢出",
+        width: Fixed(40.0),
+        height: Fixed(10.0),
+        x: Fixed(0.0),
+        y: Fixed(0.0),
+      }
+      let _ = ab.doc.insert_node(n, ab.doc.root_id)
+    }
+    None => fail("源板缺失")
+  }
+  src_id
+}
+
+///|
+/// 回归：hard>0 的变体曾先删同 id 旧板再写入（预置 500×500 被替换，
+/// 数据丢失），且只统计 hard 不恢复。现在先审计暂存，hard>0 不写入项目，
+/// 旧板原样保留，信封以 discarded:true 上报。
+test "device: hard>0 不写入项目，旧板保留且信封 discarded" {
+  let plan = match platform_plan_or_ask("", "mobile,wide", "auto") {
+    Ok(x) => x
+    Err(e) => fail("plan 失败：" + e)
+  }
+  // 有预置旧板：hard>0 时旧板必须原样保留
+  let p = Project::new()
+  let src_id = device_overflow_source(p)
+  let _ = p.create_artboard(name="home_wide", width=500.0, height=500.0)
+  match p.generate_platform_variants(source=src_id, plan=plan) {
+    Err(e) => fail("变体生成失败：" + e)
+    Ok(json) => {
+      assert_true(json.contains("\"discarded\":true"), msg=json)
+      match p.artboards.get("home_wide") {
+        Some(ab) => {
+          assert_eq(ab.width, 500.0, msg="旧板宽度不应被替换")
+          assert_eq(ab.height, 500.0, msg="旧板高度不应被替换")
+          assert_eq(ab.name, "home_wide", msg="旧板名不应被替换")
+          assert_eq(ab.doc.nodes.length(), 1, msg="旧板内容不应被替换")
+        }
+        None => fail("旧板 home_wide 被删除")
+      }
+    }
+  }
+  // 无预置旧板：丢弃后不残留
+  let q = Project::new()
+  let q_src = device_overflow_source(q)
+  match q.generate_platform_variants(source=q_src, plan=plan) {
+    Err(e) => fail("变体生成失败：" + e)
+    Ok(json) => {
+      assert_true(json.contains("\"discarded\":true"), msg=json)
+      assert_false(q.artboards.contains("home_wide"), msg="丢弃的变体不应残留")
+    }
+  }
+}

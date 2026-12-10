@@ -1,5 +1,47 @@
 # MoonViz — The Agent-Driven Prototype Design Engine for the AI Era
 
+## What's New in the Next Release
+
+**dev (0.2.1-dev, unreleased) — Sketch interoperability v1 and unified device
+classes, plus the follow-up fixes from the 0.2.0 review.**
+
+- **Unified device classes (v3.2)** — standards are unified by device capability,
+  not per-platform: `wear` / `mobile` / `wide` (pad / foldable) / `pc` / `web`,
+  with touch 44/48, pointer 24/32, per-class type floors and unified radius /
+  breakpoint / motion tokens. Declaring `mobile+wide+pc` auto-enables the 2in1
+  adaptive standard (window size classes 600/840/1200/1600 + panes + input
+  switching). `design_compliance` runs six checks (color/type/radius/motion/
+  device/layout), including recursive layout audit and the §1.11 artboard-size
+  consistency hard gate (`artboard_size_inconsistent`): independent page
+  artboards in the same device class / form factor must share the exact same
+  canvas size.
+- **Sketch interoperability (v1)** — `sketch-import-b64` opens a `.sketch`
+  archive (v123 baseline) into the session; `sketch-inspect-b64` recognizes it
+  without loading; `sketch-export-b64` regenerates a deterministic ZIP (stable
+  UUIDs / entry order); `sketch-patch-b64` patches the original archive in
+  place (unknown JSON fields preserved; mapped layers updated/added/removed).
+  v1 maps artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap
+  flows; import also derives a `design_spec` draft (`source:"sketch"`), a
+  `spec_gaps` array (missing keys are never invented) and report-only component
+  candidates. symbols / Smart Layout / free paths / gradients are reported as
+  `lossy` and deferred. Also available as MCP `import_sketch` / `export_sketch`
+  / `patch_sketch` and SDK `@sdk.import_sketch` / `export_sketch` /
+  `patch_sketch`.
+- **0.2.0 review fixes** —
+  - Sketch patch write-back: truly empty pages no longer consume an imported
+    artboard index (following pages keep their `sk_board_<n>` pairing and are
+    not misread as deleted); bitmaps added inside new groups or new artboards
+    now write their bytes into the archive under collision-free `images/`
+    names.
+  - Responsive breakpoints align with the unified device baselines: tablet is
+    834×1194 (`[wide]`) and desktop 1440×900 (`[pc]`), with explicit device tags
+    on variant display names so §1.11 groups by declared class (834 < 840 would
+    otherwise be classified as mobile).
+  - `generate_from_doc` now lands the declared `platform_class` canvas size and
+    device tag on the generated artboard; `generate` / `generate_multi` accept
+    optional `width` / `height` / `device_tag` and resize via `resize_canvas`.
+- Test matrix: default target 453 / `--target native` 473, all green.
+
 ## What's New in 0.2.0
 
 **0.2 is a broad upgrade: design spec as the first authority, refined aesthetics
@@ -33,35 +75,17 @@ and breathing room, and a complete animation + interaction system.**
   two-tier type scale / grouped spacing systematized; catalog 65x118.
 - **Playground** — five requirement-spec presets plus side-by-side comparison of
   one intent under two specs (independent sessions).
-- **Enforced spec workflow + unified device standards (0.2 close-out)** — the
-  design spec moves from "advisory" to "process": CLI `generate-doc <intent>
-  doc=<b64(design doc)> [as <name>] platform_class=...` has the engine
-  DETERMINISTICALLY extract a spec from a design document (palette /
-  typography / radius / spacing / motion / touch sections) and requires one
-  section per declared device class. Device standards are unified, not
-  per-platform: `wear` / `mobile` / `wide` / `pc` / `web`, with
-  `mobile+wide+pc` auto-enabling the 2in1 adaptive standard. Missing key
-  items refuse generation (`design_doc_spec_gaps` / `design_doc_platform_gaps`,
-  no silent fallback); success carries `spec_source:"design_doc"` +
-  `platform_class`/`two_in_one`. `comply <ab>` (`design_compliance`) runs six
-  checks (color/type/radius/motion/device/layout), including recursive layout
-  audit and the §1.11 artboard-size consistency hard gate: all independent
-  page artboards in the same device class/form factor must share the exact
-  same canvas size.
-- **Sketch interoperability (v1)** — `sketch-import-b64` opens a `.sketch`
-  archive (v123 baseline) into the session; `sketch-inspect-b64` recognizes it
-  without loading; `sketch-export-b64` regenerates a deterministic ZIP
-  (stable UUIDs/entry order); `sketch-patch-b64` patches the original archive
-  in place (unknown JSON fields preserved; mapped layers updated/added/removed). v1 maps artboards, groups, text, rectangles/ovals,
-  bitmaps (data URL) and tap flows; import also derives a `design_spec` draft
-  (`source:"sketch"`: background/primary/surface/text colors, type sizes,
-  radii), a `spec_gaps` array — missing keys are never invented — and
-  report-only component candidates (app_bar/tab_bar/button/text_input/card/
-  list_item + `interaction_gaps`). symbols/Smart Layout/free paths/gradients/
-  patch write-back are reported as `lossy` and deferred. Also available as
-  MCP `import_sketch`/`export_sketch`/`patch_sketch` and SDK
-  `@sdk.import_sketch`/`export_sketch`/`patch_sketch`.
-- Test matrix: default target 433 / `--target native` 452, all green; dual wasm
+- **Enforced spec workflow (0.2 close-out)** — the design spec moves from
+  "advisory" to "process": CLI `generate-doc <intent> doc=<b64(design doc)>
+  [as <name>]` has the engine DETERMINISTICALLY extract a spec from a design
+  document (palette / typography / radius / spacing / motion / touch sections);
+  missing key items refuse generation with `design_doc_spec_gaps` (no silent
+  fallback to built-in specs), and the envelope carries
+  `spec_source:"design_doc"`. `spec-extract doc=<b64>` previews the extraction;
+  `comply <ab>` (`design_compliance`) runs four mechanical checks on the
+  generated UI (color/type/radius/motion) — interaction timing must equal the
+  spec's motion tokens, so both design and interaction fully obey the spec.
+- Test matrix: default target 407 / `--target native` 426, all green; dual wasm
   ABI assertions (classic 78 exports incl. memory / gc 77) and the component
   table consistency self-check pass.
 
@@ -235,7 +259,7 @@ and breathing room, and a complete animation + interaction system.**
 
 ## Selected Agent Tools (subset)
 
-Every name below is taken verbatim from the live dictionary (`list-tools` on the CLI / `tools/list` on MCP, 57 entries) — nothing here is a placeholder.
+Every name below is taken verbatim from the live dictionary (`list-tools` on the CLI / `tools/list` on MCP, 61 entries) — nothing here is a placeholder.
 
 | Tool | Semantics |
 | :--- | :--- |
@@ -565,21 +589,21 @@ One design adapts automatically to phone/tablet/desktop:
 
 ```moonbit
 p.generate_responsive(artboard="login")
-// → creates login_tablet (768×1024) + login_desktop (1200×800)
+// → creates login_tablet (834×1194) + login_desktop (1440×900)
 //   layout auto-adapts: phone vertical → tablet widened → desktop horizontal multi-column
 
 p.preview_breakpoint(artboard="login", breakpoint="tablet")
 // → preview the tablet variant
 
 p.list_breakpoint_variants(artboard="login")
-// → [{"breakpoint":"mobile","width":390}, {"breakpoint":"tablet","width":768}, ...]
+// → [{"breakpoint":"mobile","width":390}, {"breakpoint":"tablet","width":834}, ...]
 ```
 
 | Breakpoint | Size | Adaptation strategy |
 |:---|:---|:---|
 | mobile | 390×844 | Vertical single column, compact spacing |
-| tablet | 768×1024 | Vertical kept, cards widened ×1.2, spacing 16 |
-| desktop | 1200×800 | Horizontal multi-column, spacing 24, margins 48 |
+| tablet | 834×1194 | Vertical kept, cards widened ×1.3, spacing 16 |
+| desktop | 1440×900 | Horizontal multi-column, spacing 24, margins 48 |
 
 ## Multi-Agent Collaboration
 

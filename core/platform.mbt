@@ -1232,6 +1232,9 @@ fn pv_copy_subtree(
 }
 
 ///|
+/// 只缩放几何相关的描边/模糊；font_size 与 corner_radius 必须与源板
+/// 逐值一致——乘缩放因子会让 24→48.94、999→2037.1，comply 的
+/// type/radius 维度随即违规。
 fn pv_scale_styles(doc : Document, f : Double) -> Unit {
   if f <= 0.0 || (f - 1.0).abs() < 0.001 {
     return
@@ -1246,8 +1249,6 @@ fn pv_scale_styles(doc : Document, f : Double) -> Unit {
         ..n,
         style: {
           ..st,
-          font_size: st.font_size * f,
-          corner_radius: st.corner_radius * f,
           stroke_width: st.stroke_width * f,
           blur: st.blur * f,
         },
@@ -1321,7 +1322,46 @@ fn pv_src_family(src : ArtboardMeta) -> String {
 }
 
 ///|
-/// 复制源树到新画板并按目标画布适配；返回该变体的布局 hard 数。
+/// 方括号内是否为设备类标签（变体命名去重用）。
+fn pv_is_device_tag(inside : String) -> Bool {
+  match inside {
+    "wear" | "穿戴" | "mobile" | "手机" | "wide" | "宽屏" | "平板" | "pc" |
+    "桌面" | "web" | "浏览器" | "二合一" | "2 in 1" => true
+    _ => inside.has_prefix("2in1")
+  }
+}
+
+///|
+/// 剥离源板名里的设备类标签：`home [mobile]` → `home`。
+/// 变体名必须只保留一组方括号——`home [mobile] [wide]` 会让 §1.11
+/// 先命中旧标签，把宽屏板误分到 mobile:portrait。
+fn pv_base_name(name : String) -> String {
+  let sb = StringBuilder()
+  let n = name.length()
+  let mut i = 0
+  while i < n {
+    let c = char_at2(name, i)
+    if c == "[" {
+      let rest = name[i:].to_owned()
+      let close = match rest.find("]") {
+        Some(k) => i + k
+        None => -1
+      }
+      if close >= 0 &&
+        pv_is_device_tag(name[i + 1:close].to_owned().to_lower()) {
+        i = close + 1
+        continue
+      }
+    }
+    sb.write_string(c)
+    i = i + 1
+  }
+  sb.to_string().trim().to_owned()
+}
+
+///|
+/// 复制源树到按目标画布适配的暂存文档；返回该变体的布局 hard 数。
+/// 只有 hard == 0 才写入项目——hard>0 时同 id 旧板原样保留（不先删后写）。
 pub fn pv_make_variant(
   proj : Project,
   src : ArtboardMeta,
@@ -1330,116 +1370,133 @@ pub fn pv_make_variant(
   tw : Double,
   th : Double,
 ) -> Int {
-  if proj.artboards.contains(vid) {
-    proj.artboards.remove(vid)
+  let vdoc = Document::new({ width: tw, height: th, })
+  match src.doc.nodes.get(src.doc.root_id) {
+    None => ()
+    Some(r) =>
+      for cid in r.children.iter() {
+        pv_copy_subtree(src.doc, vdoc, cid, vdoc.root_id)
+      }
   }
-  let ab = proj.create_artboard(name=vid, width=tw, height=th)
-  match proj.artboards.get(ab) {
-    None => 0
-    Some(vab) => {
-      proj.artboards.set(ab, { ..vab, name: display_name })
-      match src.doc.nodes.get(src.doc.root_id) {
-        None => ()
-        Some(r) =>
-          for cid in r.children.iter() {
-            pv_copy_subtree(src.doc, vab.doc, cid, vab.doc.root_id)
-          }
+  let _ = vdoc.update_node(vdoc.root_id, fn(n) {
+    { ..n, width: Fixed(tw), height: Fixed(th) }
+  })
+  let root_layout = match vdoc.nodes.get(vdoc.root_id) {
+    Some(rn) => rn.layout
+    None => None
+  }
+  match root_layout {
+    None => {
+      let bp : Breakpoint = {
+        name: "device",
+        width: tw,
+        height: th,
+        columns: 12,
+        description: "",
       }
-      let _ = vab.doc.update_node(vab.doc.root_id, fn(n) {
-        { ..n, width: Fixed(tw), height: Fixed(th) }
-      })
-      let root_layout = match vab.doc.nodes.get(vab.doc.root_id) {
-        Some(rn) => rn.layout
-        None => None
-      }
-      match root_layout {
-        None => {
-          let bp : Breakpoint = {
-            name: "device",
-            width: tw,
-            height: th,
-            columns: 12,
-            description: "",
-          }
-          let layout = solve(vab.doc)
-          let mut min_x = 1.0e18
-          let mut min_y = 1.0e18
-          let mut max_x = -1.0e18
-          let mut max_y = -1.0e18
-          let mut has = false
-          for id in vab.doc.nodes.keys() {
-            if id != vab.doc.root_id {
-              match layout.rect_of(id) {
-                Some(r) => {
-                  has = true
-                  if r.x < min_x {
-                    min_x = r.x
-                  }
-                  if r.y < min_y {
-                    min_y = r.y
-                  }
-                  if r.x + r.width > max_x {
-                    max_x = r.x + r.width
-                  }
-                  if r.y + r.height > max_y {
-                    max_y = r.y + r.height
-                  }
-                }
-                None => ()
+      let layout = solve(vdoc)
+      let mut min_x = 1.0e18
+      let mut min_y = 1.0e18
+      let mut max_x = -1.0e18
+      let mut max_y = -1.0e18
+      let mut has = false
+      for id in vdoc.nodes.keys() {
+        if id != vdoc.root_id {
+          match layout.rect_of(id) {
+            Some(r) => {
+              has = true
+              if r.x < min_x {
+                min_x = r.x
+              }
+              if r.y < min_y {
+                min_y = r.y
+              }
+              if r.x + r.width > max_x {
+                max_x = r.x + r.width
+              }
+              if r.y + r.height > max_y {
+                max_y = r.y + r.height
               }
             }
+            None => ()
           }
-          if has && max_x > min_x && max_y > min_y {
-            let sx = (tw - 48.0) / (max_x - min_x)
-            let sy = (th - 48.0) / (max_y - min_y)
-            let mut f = if sx < sy { sx } else { sy }
-            if f > 3.0 {
-              f = 3.0
-            }
-            adapt_absolute(vab.doc, bp)
-            pv_scale_styles(vab.doc, f)
-          }
-        }
-        Some(_) => {
-          let sx = if src.width > 0.0 { tw / src.width } else { 1.0 }
-          let sy = if src.height > 0.0 { th / src.height } else { 1.0 }
-          let mut f = if sx < sy { sx } else { sy }
-          if f > 1.5 {
-            f = 1.5
-          }
-          for id in vab.doc.nodes.keys() {
-            if id == vab.doc.root_id {
-              continue
-            }
-            let _ = vab.doc.update_node(id, fn(n) {
-              {
-                ..n,
-                width: pv_scale_size(n.width, sx),
-                height: pv_scale_size(n.height, sy),
-                x: pv_scale_pos_x(n.x, sx),
-                y: pv_scale_pos_y(n.y, sy),
-              }
-            })
-          }
-          pv_scale_styles(vab.doc, f)
         }
       }
-      let audit = layout_audit_document(vid, vab.doc)
-      let mut hard = 0
-      for i in audit.iter() {
-        if i.severity == "hard" {
-          hard = hard + 1
+      if has && max_x > min_x && max_y > min_y {
+        let sx = (tw - 48.0) / (max_x - min_x)
+        let sy = (th - 48.0) / (max_y - min_y)
+        let mut f = if sx < sy { sx } else { sy }
+        if f > 3.0 {
+          f = 3.0
         }
+        adapt_absolute(vdoc, bp)
+        pv_scale_styles(vdoc, f)
       }
-      hard
     }
+    Some(_) => {
+      let sx = if src.width > 0.0 { tw / src.width } else { 1.0 }
+      let sy = if src.height > 0.0 { th / src.height } else { 1.0 }
+      let mut f = if sx < sy { sx } else { sy }
+      if f > 1.5 {
+        f = 1.5
+      }
+      for id in vdoc.nodes.keys() {
+        if id == vdoc.root_id {
+          continue
+        }
+        let _ = vdoc.update_node(id, fn(n) {
+          {
+            ..n,
+            width: pv_scale_size(n.width, sx),
+            height: pv_scale_size(n.height, sy),
+            x: pv_scale_pos_x(n.x, sx),
+            y: pv_scale_pos_y(n.y, sy),
+          }
+        })
+      }
+      pv_scale_styles(vdoc, f)
+    }
+  }
+  let audit = layout_audit_document(vid, vdoc)
+  let mut hard = 0
+  for i in audit.iter() {
+    if i.severity == "hard" {
+      hard = hard + 1
+    }
+  }
+  if hard == 0 {
+    proj.artboards.set(
+      vid,
+      { id: vid, name: display_name, width: tw, height: th, doc: vdoc },
+    )
+    proj.revision = proj.revision + 1
+  }
+  hard
+}
+
+///|
+/// 源板名是否带指定设备类的标签：英文 key 与中文别名同权。
+/// 用于「源板自身设备类不重复生成变体」的跳过判定——只匹配显式标签，
+/// 2in1 窗口标签不参与（它有自己的窗口尺寸变体通道）。
+fn pv_has_class_tag(name : String, cls : DeviceClass) -> Bool {
+  let lower = name.to_lower()
+  match cls {
+    Wear => lower.contains("[wear]") || lower.contains("[穿戴]")
+    Mobile => lower.contains("[mobile]") || lower.contains("[手机]")
+    Wide =>
+      lower.contains("[wide]") ||
+      lower.contains("[宽屏]") ||
+      lower.contains("[平板]")
+    PC => lower.contains("[pc]") || lower.contains("[桌面]")
+    Web => lower.contains("[web]") || lower.contains("[浏览器]")
   }
 }
 
 ///|
-/// 生成设备类变体：同族画布适配 + `[设备类]` 板名 + 几何/字号等比适配。
+/// 生成设备类变体：同族画布适配 + `[设备类]` 板名 + 几何适配
+/// （字号/圆角保持源板值，hard>0 的变体不写入项目）。
 /// 跨族不自动克隆（手机内容不能直接当 PC/穿戴设计），在 skipped 列出。
-/// 变体仍逐板布局审计，hard 数随信封上报。
+/// 变体仍逐板布局审计，hard 数与 discarded 随信封上报。
 pub fn Project::generate_platform_variants(
   self : Project,
   source~ : String,
@@ -1454,6 +1511,15 @@ pub fn Project::generate_platform_variants(
   let skipped : Array[String] = []
   let src_lower = src.name.to_lower()
   let src_class = pv_src_class(src)
+  // 变体名 = 去重后的基名 + 一组 [设备类]；源板旧标签先剥离
+  let base_name = {
+    let b = pv_base_name(src.name)
+    if b == "" {
+      source
+    } else {
+      b
+    }
+  }
   let mut src_has_tag = false
   for tag in [
     "[wear]", "[穿戴]", "[mobile]", "[手机]", "[wide]", "[宽屏]", "[平板]",
@@ -1466,7 +1532,6 @@ pub fn Project::generate_platform_variants(
   for cls in plan.classes.iter() {
     let fam = device_variant_family(cls)
     let key = device_class_key(cls)
-    let lower = src_lower
     if fam != src_family {
       skipped.push("\"" + key + "\"")
       continue
@@ -1477,12 +1542,13 @@ pub fn Project::generate_platform_variants(
       skipped.push("\"" + key + "\"")
       continue
     }
-    if lower.contains("[" + key + "]") {
+    // 源板已打设备类标签（英文或中文别名）时，同类不再重复生成
+    if pv_has_class_tag(src.name, cls) {
       skipped.push("\"" + key + "\"")
       continue
     }
     let (tw, th) = platform_canvas(cls)
-    let display_name = src.name + " [" + key + "]"
+    let display_name = base_name + " [" + key + "]"
     let vid = sanitize_id(source + "_" + key)
     let hard = pv_make_variant(self, src, vid, display_name, tw, th)
     variants.push(
@@ -1496,6 +1562,8 @@ pub fn Project::generate_platform_variants(
       th.to_int().to_string() +
       ",\"hard\":" +
       hard.to_string() +
+      ",\"discarded\":" +
+      (if hard > 0 { "true" } else { "false" }) +
       "}",
     )
   }
@@ -1512,7 +1580,7 @@ pub fn Project::generate_platform_variants(
       let (label, tw) = pair
       let th = 900.0
       let vid = sanitize_id(source + "_2in1_" + label)
-      let display_name = src.name + " [2in1:" + label + "]"
+      let display_name = base_name + " [2in1:" + label + "]"
       let hard = pv_make_variant(self, src, vid, display_name, tw, th)
       two_variants.push(
         "{\"artboard\":\"" +
@@ -1525,6 +1593,8 @@ pub fn Project::generate_platform_variants(
         th.to_int().to_string() +
         ",\"hard\":" +
         hard.to_string() +
+        ",\"discarded\":" +
+        (if hard > 0 { "true" } else { "false" }) +
         "}",
       )
     }

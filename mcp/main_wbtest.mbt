@@ -52,3 +52,22 @@ test "MCP：export_html/export_svg 信封为合法 JSON（preview 过转义）" 
     msg="svg 信封含裸换行（非法 JSON）",
   )
 }
+
+///|
+/// 回归：JSON 对象键序无约束，arguments 里也可能出现 "method"/"name"。
+/// 此前 handle_request 用全行 find("\"method\":")/find("\"name\":")，
+/// 反序请求会把 arguments 的同名键当顶层字段（unknown_tool: not_a_tool）。
+/// 解析必须只认顶层 method 与 params.name；正序请求行为不变。
+test "MCP：反序请求按顶层 method 与 params.name 解析" {
+  let req = "{\"jsonrpc\":\"2.0\",\"id\":7,\"params\":{\"arguments\":{\"method\":\"bogus\",\"name\":\"not_a_tool\"},\"name\":\"list_components\"},\"method\":\"tools/call\"}"
+  let resp = handle_request(req)
+  assert_true(resp.contains("\"id\":7"), msg=resp)
+  assert_false(resp.contains("unknown_tool"), msg=resp)
+  assert_true(resp.contains("button"), msg=resp)
+  // 正序请求：method/params.name 在常规位置，行为不变
+  let normal = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"list_components\",\"arguments\":{}}}"
+  let resp2 = handle_request(normal)
+  assert_true(resp2.contains("\"id\":8"), msg=resp2)
+  assert_false(resp2.contains("unknown_tool"), msg=resp2)
+  assert_true(resp2.contains("button"), msg=resp2)
+}

@@ -58,7 +58,7 @@ fn sk_style_json(style : NodeStyle, warnings : Array[String], lossy : Array[Stri
       ",\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":1}}",
     )
   } else if style.fill != "none" {
-    lossy.push("非 #RRGGBB 填充降级：" + label + " " + style.fill)
+    lossy.push("sketch_color_unmapped: " + label + " " + style.fill)
   }
   let borders : Array[String] = []
   if style.stroke != "none" && style.stroke_width > 0.0 &&
@@ -72,10 +72,10 @@ fn sk_style_json(style : NodeStyle, warnings : Array[String], lossy : Array[Stri
     )
   }
   if style.shadow != "none" {
-    lossy.push("阴影参数降级：" + label + " " + style.shadow)
+    lossy.push("sketch_shadow_lossy: " + label + " " + style.shadow)
   }
   if style.blur > 0.0 {
-    lossy.push("模糊未导出：" + label)
+    lossy.push("sketch_blur_not_exported: " + label)
   }
   "{\"_class\":\"style\",\"fills\":[" +
   fills.join(",") +
@@ -178,7 +178,7 @@ fn sk_export_image_ref(
     }
     None => {
       if node.text != "" {
-        lossy.push("图片非 data URL，未导出：" + node.name)
+        lossy.push("sketch_image_not_embedded: " + node.name)
       } else {
         warnings.push("图片无数据：" + node.name)
       }
@@ -356,6 +356,7 @@ fn sk_export_artboard(
   project : Project,
   bid : String,
   x : Double,
+  board_object_ids : Map[String, String],
   images : Map[String, Bytes],
   image_order : Array[String],
   warnings : Array[String],
@@ -369,10 +370,30 @@ fn sk_export_artboard(
   let uuid = sketch_uuid("board:" + bid)
   let flow_map : Map[String, String] = Map([])
   for edge in project.flows.iter() {
-    if edge.from == bid && edge.trigger.has_prefix("tap:") {
-      let node_id = edge.trigger[4:].to_owned()
-      flow_map.set(node_id, sketch_uuid("board:" + edge.to))
+    if edge.from != bid {
+      continue
     }
+    if !edge.trigger.has_prefix("tap:") {
+      // Sketch flow 不承载 trigger 类型；非 tap 边不写入并上报
+      lossy.push(
+        "sketch_flow_trigger_unsupported: " +
+        edge.trigger +
+        " (" +
+        edge.from +
+        " -> " +
+        edge.to +
+        ")",
+      )
+      continue
+    }
+    let node_id = edge.trigger[4:].to_owned()
+    // destination 必须是原稿画板 do_objectID（再导入可解析）；
+    // 项目新板没有原稿对象，回退自身导出的 hash UUID。
+    let dest = match board_object_ids.get(edge.to) {
+      Some(oid) => oid
+      None => sketch_uuid("board:" + edge.to)
+    }
+    flow_map.set(node_id, dest)
   }
   let root = match ab.doc.nodes.get(ab.doc.root_id) {
     None => abort("sketch_export: missing root")
@@ -450,6 +471,7 @@ pub fn sketch_export(project : Project) -> Result[SketchExportResult, String] {
       project,
       bid,
       offset,
+      Map([]),
       images,
       image_order,
       warnings,

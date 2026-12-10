@@ -132,6 +132,47 @@ test "sketch: 导入 artboard/text/rect/flow，导出再导入保持结构" {
 }
 
 ///|
+/// 通用合成归档：一个页面、一块 390×844 画板，layers 原样拼入；
+/// extra 为额外的 images/ 等条目。
+fn sk_test_archive_custom(
+  layers : String,
+  extra : Array[(String, Bytes)],
+) -> Bytes {
+  let art = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Board\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
+    layers +
+    "]}"
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"Page 1\",\"layers\":[" +
+    art +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"}]}"
+  let meta = "{\"version\":123,\"compatibilityVersion\":99}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode(meta)),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page)),
+  ]
+  for pair in extra.iter() {
+    entries.push(pair)
+  }
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成 sketch 失败：" + e)
+  }
+}
+
+///|
+fn sk_test_data_url_bytes(url : String) -> Bytes {
+  let comma = match url.find(",") {
+    Some(i) => i
+    None => abort("bad data url")
+  }
+  @base64.decode(url[comma + 1:].to_owned()) catch {
+    _ => abort("bad base64")
+  }
+}
+
+///|
 fn sk_test_component_archive_bytes() -> Bytes {
   let white = sk_test_color(1.0, 1.0, 1.0)
   let card_bg = sk_test_color(0.96, 0.96, 0.96)
@@ -308,6 +349,15 @@ test "sketch: 设计 spec 识别（source=sketch）与缺口上报" {
   assert_eq(imported.project.design_spec, spec)
   assert_true(spec.contains("\"v\":1"))
   assert_true(spec.contains("\"source\":\"sketch\""))
+  // 键名与引擎 spec 契约一致：text / muted，而不是 text_primary/text_secondary
+  assert_true(spec.contains("\"text\":\""))
+  assert_true(spec.contains("\"muted\":\""))
+  assert_false(spec.contains("\"text_primary\":"))
+  // 识别稿必须落到 DesignTokens：comply/生成按同一份配色判定
+  assert_eq(imported.project.tokens.resolve_color("background"), "#ffffff")
+  assert_eq(imported.project.tokens.resolve_color("surface"), "#e6f2e6")
+  let tp = imported.project.tokens.resolve_color("text_primary")
+  assert_true(tp == "#1a334d" || tp == "#111111")
   // 画板背景（白）成为 palette.background；浅色卡面成为 surface
   assert_true(spec.contains("\"background\":\"#ffffff\""))
   assert_true(spec.contains("\"surface\":\"#e6f2e6\""))
@@ -442,4 +492,587 @@ test "sketch: 空集合信封为 []，缺页拒绝" {
     Err(e) => assert_eq(e, "sketch_no_artboards")
     Ok(_) => fail("空项目不应导出")
   }
+}
+
+///|
+/// 三页 fixture：P1 空页 / P2 有图层无 artboard / P3 含 ART1。
+/// 导入侧只在「无 artboard 且有图层」时整页建板，空页不产生板。
+fn sk_test_three_page_archive_bytes() -> Bytes {
+  let loose = "{\"_class\":\"rectangle\",\"do_objectID\":\"LOOSE1\",\"name\":\"Loose\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":10,\"width\":100,\"height\":40},\"fixedRadius\":0,\"style\":{\"fills\":[]}}"
+  let p1 = "{\"_class\":\"page\",\"do_objectID\":\"PG_EMPTY\",\"name\":\"Empty\",\"layers\":[]}"
+  let p2 = "{\"_class\":\"page\",\"do_objectID\":\"PG_LOOSE\",\"name\":\"Loose Page\",\"layers\":[" +
+    loose +
+    "]}"
+  let art = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Demo\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"hasBackgroundColor\":false,\"layers\":[]}"
+  let p3 = "{\"_class\":\"page\",\"do_objectID\":\"PG_ART\",\"name\":\"With Art\",\"layers\":[" +
+    art +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PG_EMPTY\"},{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PG_LOOSE\"},{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PG_ART\"}]}"
+  let meta = "{\"version\":123,\"compatibilityVersion\":99}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode(meta)),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PG_EMPTY.json", @utf8.encode(p1)),
+    ("pages/PG_LOOSE.json", @utf8.encode(p2)),
+    ("pages/PG_ART.json", @utf8.encode(p3)),
+  ]
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成三页 sketch 失败：" + e)
+  }
+}
+
+///|
+/// 从补丁 JSON 文本里抽取 `"_ref":"images/..."` 引用（测试辅助）。
+fn sk_test_image_refs(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let parts = s.split("_ref\":\"images/").collect()
+  for i in 1..<parts.length() {
+    match parts[i].find("\"") {
+      Some(end) => out.push("images/" + parts[i][0:end].to_owned())
+      None => ()
+    }
+  }
+  out
+}
+
+///|
+/// 1×1 PNG（data URL），用于补丁新增 bitmap。
+let sk_test_png_data_url : String = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+///|
+/// 另一张 1×1 PNG：用于验证“改图”后补丁真的换了归档字节。
+let sk_test_png_data_url2 : String = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+///|
+test "sketch: 空页不消耗 sk_board 序号，后续画板不被误删" {
+  let data = sk_test_three_page_archive_bytes()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.boards, 2)
+  // 导入后立即补丁：P1 空页不占位，P2 占位 sk_board_0，P3 配 sk_board_1
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.boards, 2)
+  assert_eq(patched.removed, 0)
+  let mut empty_warn = false
+  for w in patched.warnings.iter() {
+    if w == "sketch_patch_page_without_artboard: Empty" {
+      empty_warn = true
+    }
+  }
+  assert_false(empty_warn)
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let p3 = match arch.json("pages/PG_ART.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  assert_true(p3.stringify().contains("\"do_objectID\":\"ART1\""))
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.boards, 2)
+}
+
+///|
+test "sketch: 补丁新增 bitmap 写入图片字节（组内新增 + 新增画板）" {
+  let data = sk_test_archive_bytes()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  // (a) sk_board_0 新建 Group，组内插入 Image
+  let login = project.artboards.get("sk_board_0").unwrap()
+  let doc = login.doc
+  let group = {
+    ..Node::make("patch_group", Group),
+    name: "Patch Group",
+    width: Fixed(160.0),
+    height: Fixed(120.0),
+    x: Fixed(40.0),
+    y: Fixed(300.0),
+  }
+  assert_true(doc.insert_node(group, doc.root_id))
+  let pic = {
+    ..Node::make("patch_pic", Image),
+    name: "Patch Pic",
+    text: sk_test_png_data_url,
+    width: Fixed(64.0),
+    height: Fixed(64.0),
+    x: Fixed(0.0),
+    y: Fixed(0.0),
+  }
+  assert_true(doc.insert_node(pic, "patch_group"))
+  // (b) 新建 gallery 画板，插入 Image
+  let gallery = project.create_artboard(name="gallery", width=390.0, height=844.0)
+  let gdoc = project.artboards.get(gallery).unwrap().doc
+  let gpic = {
+    ..Node::make("gallery_pic", Image),
+    name: "Gallery Pic",
+    text: sk_test_png_data_url,
+    width: Fixed(120.0),
+    height: Fixed(80.0),
+    x: Fixed(16.0),
+    y: Fixed(16.0),
+  }
+  assert_true(gdoc.insert_node(gpic, gdoc.root_id))
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  // 两条 images/ 条目、无重名
+  let image_names : Array[String] = []
+  for name in arch.names.iter() {
+    if name.has_prefix("images/") {
+      image_names.push(name)
+    }
+  }
+  assert_eq(image_names.length(), 2)
+  let unique : Map[String, Bool] = Map([])
+  for name in arch.names.iter() {
+    unique.set(name, true)
+  }
+  assert_eq(unique.length(), arch.names.length())
+  // 两个 bitmap 的 _ref 都能在归档条目中找到
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let refs = sk_test_image_refs(page.stringify())
+  assert_eq(refs.length(), 2)
+  for r in refs.iter() {
+    assert_true(arch.has(r))
+  }
+  // 再导入：图片字节随归档回读，无缺失告警
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_true(again.images >= 2)
+  let mut image_missing = false
+  for w in again.warnings.iter() {
+    if w.contains("sketch_image_missing") {
+      image_missing = true
+    }
+  }
+  assert_false(image_missing)
+}
+
+///|
+/// 子串出现次数（测试辅助）。
+fn sk_test_count(hay : String, needle : String) -> Int {
+  hay.split(needle).collect().length() - 1
+}
+
+///|
+/// 回归：补丁从不读 project.flows——删旧边/改向/新增导航都被保留为旧图。
+/// 补丁必须按 project.flows 重写：旧边删除、改向落到原稿 do_objectID。
+test "sketch: 补丁回写既有节点 flow（删旧边/改向，destination 用原稿 ID）" {
+  let data = sk_test_archive_bytes()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  assert_eq(project.flows.length(), 1)
+  let home = project.artboards.get("sk_board_1").unwrap()
+  let home_text = match sk_find_node_by_name(home.doc, "Home") {
+    Some(n) => n
+    None => fail("缺少 Home 文本")
+  }
+  // 删旧边（Login BTN1 → Home），改由 Home 文本 → Login
+  project.flows = []
+  project.add_flow(
+    from="sk_board_1",
+    to="sk_board_0",
+    trigger="tap:" + home_text.id,
+  )
+  // 非 tap trigger 不写入 Sketch flow，lossy 上报
+  project.add_flow(from="sk_board_0", to="sk_board_1", trigger="swipe_left")
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let mut unsupported = false
+  for l in patched.lossy.iter() {
+    if l.contains("sketch_flow_trigger_unsupported") {
+      unsupported = true
+    }
+  }
+  assert_true(unsupported, msg="swipe_left 应上报 unsupported")
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page_s = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  // 恰 1 条 flow，且 destination 是原稿画板 ART1（不是 hash）
+  assert_eq(sk_test_count(page_s, "\"destinationArtboardID\""), 1)
+  assert_true(page_s.contains("\"destinationArtboardID\":\"ART1\""), msg=page_s)
+  assert_false(page_s.contains("\"destinationArtboardID\":\"ART2\""))
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.project.flows.length(), 1)
+  let edge = again.project.flows[0]
+  assert_eq(edge.from, "sk_board_1")
+  assert_eq(edge.to, "sk_board_0")
+  assert_eq(edge.trigger, "tap:" + home_text.id)
+  let mut dest_unknown = false
+  for w in again.warnings.iter() {
+    if w.contains("sketch_flow_dest_unknown") {
+      dest_unknown = true
+    }
+  }
+  assert_false(dest_unknown, msg=again.warnings.join("; "))
+}
+
+///|
+/// 回归：新增子节点分支曾给 sk_export_node 传 Map([])，新节点的 tap 边
+/// 不写进 Sketch。补丁必须把本板 flow_map 传入新增节点导出。
+test "sketch: 补丁回写新增节点 flow（sk_export_node 传 flow_map）" {
+  let data = sk_test_archive_bytes()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  let login = project.artboards.get("sk_board_0").unwrap()
+  let nav = {
+    ..Node::make("patch_nav", Rect),
+    name: "Patch Nav",
+    width: Fixed(120.0),
+    height: Fixed(44.0),
+    x: Fixed(24.0),
+    y: Fixed(760.0),
+  }
+  assert_true(login.doc.insert_node(nav, login.doc.root_id))
+  project.add_flow(from="sk_board_0", to="sk_board_1", trigger="tap:patch_nav")
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  // 原 BTN1 边 + 新增 patch_nav 边
+  let mut same_pair = 0
+  for f in again.project.flows.iter() {
+    if f.from == "sk_board_0" && f.to == "sk_board_1" {
+      same_pair = same_pair + 1
+    }
+  }
+  assert_eq(same_pair, 2, msg="新增节点边应写入")
+  let expected_id = sanitize_id("sk_" + sketch_uuid("sk_board_0:patch_nav"))
+  let mut found = false
+  for f in again.project.flows.iter() {
+    if f.trigger == "tap:" + expected_id {
+      found = true
+    }
+  }
+  assert_true(found, msg="缺少新增节点 flow: " + expected_id)
+}
+
+///|
+/// 回归：新增板走 sk_export_artboard，flow 固定用 hash UUID，指向既有
+/// 原稿板的 destination 变成不存在的 UUID（再导入 sketch_flow_dest_unknown）。
+/// 补丁必须传入 board→原稿 do_objectID 映射，仅新板回退 hash。
+test "sketch: 补丁回写新增板 flow（destination 用原稿 do_objectID）" {
+  let data = sk_test_archive_bytes()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  let detail = project.create_artboard(name="detail", width=390.0, height=844.0)
+  let ddoc = project.artboards.get(detail).unwrap().doc
+  let btn = {
+    ..Node::make("detail_btn", Rect),
+    name: "Detail Btn",
+    width: Fixed(120.0),
+    height: Fixed(44.0),
+    x: Fixed(24.0),
+    y: Fixed(700.0),
+  }
+  assert_true(ddoc.insert_node(btn, ddoc.root_id))
+  project.add_flow(from=detail, to="sk_board_0", trigger="tap:detail_btn")
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.project.flows.length(), 2, msg="原边 + 新板边")
+  let expected_id = sanitize_id("sk_" + sketch_uuid(detail + ":detail_btn"))
+  let mut found = false
+  for f in again.project.flows.iter() {
+    if f.from == "sk_board_2" &&
+      f.to == "sk_board_0" &&
+      f.trigger == "tap:" + expected_id {
+      found = true
+    }
+  }
+  assert_true(found, msg="新增板 flow 缺失或 destination 未解析")
+  let mut dest_unknown = false
+  for w in again.warnings.iter() {
+    if w.contains("sketch_flow_dest_unknown") {
+      dest_unknown = true
+    }
+  }
+  assert_false(dest_unknown, msg=again.warnings.join("; "))
+}
+
+///|
+/// 图案/渐变 fill：补丁在 project fill=none 时曾无条件清空 fills 且无
+/// lossy。未映射的非实底 fill 必须原样保留并上报；实底置 none 仍清空。
+fn sk_test_fills_archive_bytes() -> Bytes {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let pattern = "{\"_class\":\"rectangle\",\"do_objectID\":\"PAT1\",\"name\":\"Pattern\",\"frame\":{\"_class\":\"rect\",\"x\":24,\"y\":100,\"width\":100,\"height\":100},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":4,\"image\":{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/pattern.png\"},\"patternFillType\":1,\"patternTileScale\":1}],\"borders\":[]}}"
+  let solid = "{\"_class\":\"rectangle\",\"do_objectID\":\"SOL1\",\"name\":\"Solid\",\"frame\":{\"_class\":\"rect\",\"x\":24,\"y\":220,\"width\":100,\"height\":100},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    red +
+    "}],\"borders\":[]}}"
+  let art = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Fills\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
+    pattern +
+    "," +
+    solid +
+    "]}"
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"Page 1\",\"layers\":[" +
+    art +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"}]}"
+  let meta = "{\"version\":123,\"compatibilityVersion\":99}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode(meta)),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page)),
+  ]
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成 fills sketch 失败：" + e)
+  }
+}
+
+///|
+test "sketch: 补丁保留未映射图案 fills，实底置 none 仍清空" {
+  let data = sk_test_fills_archive_bytes()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  let ab = project.artboards.get("sk_board_0").unwrap()
+  let solid = match sk_find_node_by_name(ab.doc, "Solid") {
+    Some(n) => n
+    None => fail("缺少 Solid")
+  }
+  // 项目把实底 fill 置 none；图案节点导入即 none（未映射）
+  let _ = ab.doc.update_node(solid.id, fn(n) {
+    { ..n, style: { ..n.style, fill: "none" } }
+  })
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let mut kept = false
+  for l in patched.lossy.iter() {
+    if l.contains("sketch_patch_fill_kept") {
+      kept = true
+    }
+  }
+  assert_true(kept, msg="图案 fill 保留应上报 lossy")
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page_s = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_eq(sk_test_count(page_s, "\"fillType\":4"), 1, msg=page_s)
+  // 实底置 none 仍清空：不再有 fillType 0，且出现空 fills
+  assert_eq(sk_test_count(page_s, "\"fillType\":0"), 0, msg=page_s)
+  assert_true(page_s.contains("\"fills\":[]"), msg=page_s)
+}
+
+///|
+fn sk_test_has_lossy(lossy : Array[String], needle : String) -> Bool {
+  for l in lossy.iter() {
+    if l.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "sketch: 补丁更新既有 bitmap 的图片数据与引用" {
+  let old_bytes = sk_test_data_url_bytes(sk_test_png_data_url)
+  let bitmap = "{\"_class\":\"bitmap\",\"do_objectID\":\"PIC1\",\"name\":\"Pic\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":10,\"width\":64,\"height\":64},\"image\":{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/old.png\"}}"
+  let data = sk_test_archive_custom(bitmap, [("images/old.png", old_bytes)])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let pic = match sk_find_node_by_name(doc, "Pic") {
+    Some(n) => n
+    None => fail("缺少 Pic")
+  }
+  let _ = doc.update_node(pic.id, fn(n) {
+    { ..n, text: sk_test_png_data_url2 }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page_s = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_false(page_s.contains("images/old.png"), msg=page_s)
+  let want = @base64.encode(
+    sk_test_data_url_bytes(sk_test_png_data_url2).exact_view(),
+  )
+  let mut found = false
+  for name in arch.names.iter() {
+    if name.has_prefix("images/") {
+      match arch.entries.get(name) {
+        Some(b) =>
+          if @base64.encode(b.exact_view()) == want {
+            found = true
+          }
+        None => ()
+      }
+    }
+  }
+  assert_true(found, msg="新图片字节未写入归档")
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let doc2 = again.project.artboards.get("sk_board_0").unwrap().doc
+  let pic2 = match sk_find_node_by_name(doc2, "Pic") {
+    Some(n) => n
+    None => fail("再导入缺少 Pic")
+  }
+  assert_eq(pic2.text, sk_test_png_data_url2)
+}
+
+///|
+test "sketch: 补丁递归 symbol/未知容器子层" {
+  let label = "{\"_class\":\"text\",\"do_objectID\":\"SYMTXT\",\"name\":\"Label\",\"frame\":{\"_class\":\"rect\",\"x\":8,\"y\":8,\"width\":100,\"height\":24},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Label\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":5,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}}}}]}}"
+  let symbol = "{\"_class\":\"symbolMaster\",\"do_objectID\":\"SYM1\",\"symbolID\":\"SYMID\",\"name\":\"Symbol\",\"frame\":{\"_class\":\"rect\",\"x\":20,\"y\":40,\"width\":160,\"height\":80},\"layers\":[" +
+    label +
+    "]}"
+  let data = sk_test_archive_custom(symbol, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_flattened"),
+    msg="symbol 摊平应上报",
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "Label") {
+    Some(n) => n
+    None => fail("缺少 Label")
+  }
+  let _ = doc.update_node(node.id, fn(n) {
+    { ..n, text: "Changed" }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page_s = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(page_s.contains("\"string\":\"Changed\""), msg=page_s)
+}
+
+///|
+test "sketch: 渐变/图案/多填充导入上报 lossy key" {
+  let blue = sk_test_color(0.2, 0.4, 1.0)
+  let grad = "{\"_class\":\"rectangle\",\"do_objectID\":\"GRAD1\",\"name\":\"Grad\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":10,\"width\":100,\"height\":40},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":1,\"gradient\":{\"stops\":[]}}]}}"
+  let pat = "{\"_class\":\"rectangle\",\"do_objectID\":\"PAT1\",\"name\":\"Pat\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":60,\"width\":100,\"height\":40},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":4,\"pattern\":{}}]}}"
+  let multi = "{\"_class\":\"rectangle\",\"do_objectID\":\"MULTI1\",\"name\":\"Multi\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":110,\"width\":100,\"height\":40},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    blue +
+    "},{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    blue +
+    "}]}}"
+  let data = sk_test_archive_custom(grad + "," + pat + "," + multi, [
+    ("fonts/test.ttf", @utf8.encode("fake-font")),
+  ])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_gradient"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_pattern_fill"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_multi_fill"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_font_embedded"))
+}
+
+///|
+test "sketch: 无 do_objectID 图层按结构路径原地回写（未知字段保留）" {
+  let text = "{\"_class\":\"text\",\"name\":\"NoId\",\"frame\":{\"_class\":\"rect\",\"x\":12,\"y\":20,\"width\":120,\"height\":24},\"userInfo\":{\"plugin\":\"keep-me\"},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Before\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":6,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}}}}]}}"
+  let data = sk_test_archive_custom(text, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "NoId") {
+    Some(n) => n
+    None => fail("缺少 NoId")
+  }
+  let _ = doc.update_node(node.id, fn(n) {
+    { ..n, text: "After" }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page_s = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(page_s.contains("\"string\":\"After\""), msg=page_s)
+  assert_true(page_s.contains("\"plugin\":\"keep-me\""), msg=page_s)
+  assert_eq(sk_test_count(page_s, "\"_class\":\"text\""), 1, msg=page_s)
 }

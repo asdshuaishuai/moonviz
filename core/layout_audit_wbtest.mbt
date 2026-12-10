@@ -194,3 +194,53 @@ test "layout_audit: JSON 信封空集输出 [] 且 ok 由 hard 决定" {
   assert_true(j.contains("\"issues\":[]"))
   assert_true(j.contains("\"ok\":true"))
 }
+
+///|
+/// 回归：只判 Fixed 维度会让 Fill 宽度下的真实裁切漏报。
+/// Fill 390 宽 + Fixed 20 高 + 长文本必须报 text_overflow hard；
+/// Hug 宽与 Hug 高由求解器给出内在尺寸，不得误报。
+test "layout_audit: Fill 宽度按求解 rect 判文本溢出，Hug 宽高不误报" {
+  // Fill 宽取根内容宽 390；Fixed 高 20，长文本折行后必然裁切
+  let doc = Document::new({ width: 390.0, height: 844.0 })
+  let fill_txt = {
+    ..Node::make("fill_txt", Text),
+    text: "这是一段很长的正文内容用来验证填充宽度下的文本裁切必须被布局审计报出来而不是静默跳过",
+    width: Fill,
+    height: Fixed(20.0),
+    x: Fixed(0.0),
+    y: Fixed(0.0),
+    style: { ..NodeStyle::default(), font_size: 16.0 },
+  }
+  let _ = doc.insert_node(fill_txt, doc.root_id)
+  let issues = layout_audit_document("a", doc)
+  let mut overflow = false
+  for i in issues.iter() {
+    if i.code == "text_overflow" &&
+      i.severity == "hard" &&
+      i.node_id == "fill_txt" {
+      overflow = true
+    }
+  }
+  assert_true(overflow, msg="Fill 宽度 + Fixed 20 高应报 text_overflow hard")
+
+  // Hug 宽 + Hug 高：rect 即文本内在尺寸，不得误报文本溢出
+  let hug = Document::new({ width: 390.0, height: 844.0 })
+  let hug_txt = {
+    ..Node::make("hug_txt", Text),
+    text: "这是一段很长的正文内容用来验证 Hug 宽高不应触发文本溢出误报",
+    width: Hug,
+    height: Hug,
+    x: Fixed(0.0),
+    y: Fixed(0.0),
+    style: { ..NodeStyle::default(), font_size: 16.0 },
+  }
+  let _ = hug.insert_node(hug_txt, hug.root_id)
+  let issues2 = layout_audit_document("a", hug)
+  let mut hug_overflow = false
+  for i in issues2.iter() {
+    if i.code == "text_overflow" && i.node_id == "hug_txt" {
+      hug_overflow = true
+    }
+  }
+  assert_false(hug_overflow, msg="Hug 宽高不得误报文本溢出")
+}

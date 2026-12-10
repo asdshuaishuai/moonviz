@@ -199,15 +199,59 @@ test "响应式：生成变体" {
   assert_true(variants.contains("\"mobile\""))
   assert_true(variants.contains("\"tablet\""))
   assert_true(variants.contains("\"desktop\""))
-  // 平板应该比手机宽
+  // 平板/桌面断点对齐五设备类基线（wide 834×1194 / pc 1440×900）
   match p.artboards.get("resp_test_tablet") {
-    Some(tab) => assert_eq(tab.width, 768.0)
+    Some(tab) => assert_eq(tab.width, 834.0)
     None => assert_true(false)
   }
   match p.artboards.get("resp_test_desktop") {
-    Some(dsk) => assert_eq(dsk.width, 1200.0)
+    Some(dsk) => assert_eq(dsk.width, 1440.0)
     None => assert_true(false)
   }
+}
+
+///|
+/// 回归：响应式自产变体不能触发 §1.11 画板尺寸一致性 hard。
+/// tablet 834 宽低于 wide 阈值 840（core/platform.mbt 的分组逻辑），
+/// 变体显示名必须带 [wide]/[pc] 显式设备标签，否则 390 基板与 tablet
+/// 同落 mobile:portrait，generate-doc 被 layout_audit_failed 拒绝。
+test "响应式：断点标签消除 §1.11 自产 hard（预览/列表仍按 id 可用）" {
+  let p = Project::new()
+  let home = p.create_artboard(name="home", width=390.0, height=844.0)
+  let _ = p.place_component(
+    artboard=home,
+    component_id="button",
+    instance_id="home_btn",
+  )
+  match p.generate_responsive(artboard=home) {
+    Ok(_) => ()
+    Err(e) => fail("生成响应式失败：" + e)
+  }
+  match p.artboards.get("home_tablet") {
+    Some(tab) => {
+      assert_eq(tab.width, 834.0)
+      assert_eq(tab.height, 1194.0)
+      assert_true(tab.name.contains("[wide]"))
+    }
+    None => fail("缺少 home_tablet")
+  }
+  match p.artboards.get("home_desktop") {
+    Some(dsk) => {
+      assert_eq(dsk.width, 1440.0)
+      assert_eq(dsk.height, 900.0)
+      assert_true(dsk.name.contains("[pc]"))
+    }
+    None => fail("缺少 home_desktop")
+  }
+  assert_eq(p.artboard_size_consistency_issues().length(), 0)
+  assert_true(p.artboard_consistency_json().contains("\"hard\":0"))
+  match p.preview_breakpoint(artboard="home", breakpoint="tablet") {
+    Ok(json) => assert_true(json.contains("\"width\":834"))
+    Err(e) => fail("预览 tablet 失败：" + e)
+  }
+  let variants = p.list_breakpoint_variants(artboard="home")
+  assert_true(variants.contains("\"tablet\""))
+  assert_true(variants.contains("\"desktop\""))
 }
 
 ///|

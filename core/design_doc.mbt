@@ -685,7 +685,23 @@ pub fn Project::generate_from_doc(
   }
   // 会话态记住设备规范：comply 的 device 维度据此判定
   self.platform_spec = platform_store(plan)
-  match self.generate(spec=ex.spec_json, intent_text~, name~) {
+  // 设备类画布落板：以 plan.classes[0] 的声明尺寸为准（模板多内建
+  // 390×844，不消费 width/height——由 generate 的 resize_canvas 强制
+  // 对齐）；device_tag 保证 §1.11 按声明设备类分组（834<840 防误判
+  // mobile）。多设备类/2in1 先透传首类尺寸与标签，逐类内容重排 deferred。
+  let profile = if plan.classes.length() > 0 {
+    device_profile(plan.classes[0])
+  } else {
+    device_profile(Mobile)
+  }
+  match self.generate(
+    spec=ex.spec_json,
+    intent_text~,
+    name~,
+    width=profile.canvas_w,
+    height=profile.canvas_h,
+    device_tag=profile.key,
+  ) {
     Err(e) => Err(e)
     Ok(json) => {
       // 强制验收：

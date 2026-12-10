@@ -2,7 +2,7 @@
 /// 响应式断点系统：同一设计在手机/平板/桌面三种尺寸下自动适配。
 ///
 /// Agent 创建一个 390px 的手机原型后，调用 `generate_responsive`：
-/// - 引擎自动生成 `_tablet`（768px）和 `_desktop`（1200px）变体
+/// - 引擎自动生成 `_tablet`（834px，wide 设备类）和 `_desktop`（1440px，pc 设备类）变体
 /// - 垂直布局 → 平板变 2 列 → 桌面变 3 列（或侧边栏）
 /// - 组件尺寸按比例适配（卡片加宽、字号保持可读）
 pub(all) struct Breakpoint {
@@ -25,15 +25,15 @@ pub fn default_breakpoints() -> Array[Breakpoint] {
     },
     {
       name: "tablet",
-      width: 768.0,
-      height: 1024.0,
+      width: 834.0,
+      height: 1194.0,
       columns: 8,
       description: "平板",
     },
     {
       name: "desktop",
-      width: 1200.0,
-      height: 800.0,
+      width: 1440.0,
+      height: 900.0,
       columns: 12,
       description: "桌面",
     },
@@ -73,6 +73,17 @@ pub fn Project::generate_responsive(
         let _ = self.create_artboard(name=vid, width=bp.width, height=bp.height)
         match self.artboards.get(vid) {
           Some(vab) => {
+            // 显示名打显式设备标签：§1.11 分组先看 [wide]/[pc] 标签再看宽度。
+            // tablet 834 低于 wide 阈值 840，仅靠尺寸会与 390 基板同落
+            // mobile:portrait，让引擎自产变体触发 §1.11 hard（generate-doc 被拒）。
+            let tag = match bp.name {
+              "tablet" => " [wide]"
+              "desktop" => " [pc]"
+              _ => ""
+            }
+            if tag != "" {
+              self.artboards.set(vid, { ..vab, name: vab.name + tag })
+            }
             // 按原树递归重建层级：顶层挂 root，子节点挂回各自父节点。
             // 旧实现把所有节点平铺挂到 root 下却保留原 children 表，
             // TreeValid 报重复引用、几何错乱——自产变体过不了引擎自身门禁。
@@ -275,7 +286,7 @@ fn scale_size_spec(s : SizeSpec, factor : Double) -> SizeSpec {
 
 ///|
 fn adapt_tablet(doc : Document) -> Unit {
-  let scale = 768.0 / 390.0
+  let scale = 834.0 / 390.0
   for id in doc.nodes.keys() {
     if id != "root" {
       let _ = doc.update_node(id, fn(n) {
@@ -304,7 +315,7 @@ fn adapt_tablet(doc : Document) -> Unit {
 
 ///|
 fn adapt_desktop(doc : Document) -> Unit {
-  let scale = 1200.0 / 390.0
+  let scale = 1440.0 / 390.0
   for id in doc.nodes.keys() {
     if id != "root" {
       let _ = doc.update_node(id, fn(n) {

@@ -1,8 +1,12 @@
 # MoonViz 发展路线图
 
-> 当前基线：**v0.2.0**（moonc ≥ 0.10.14 · tag engine-v0.2.0 待打，GitHub Release / mooncakes 待发布） · `moon test` 全绿（默认目标 + native） · 组件目录 65×118 · 仓库 200+ commits
+> 当前基线：**v0.2.0**（moonc ≥ 0.10.20 · tag engine-v0.2.0 已发布，GitHub Release 已上架） · `moon test` 全绿（默认目标 + native） · 组件目录 65×118 · 仓库 200+ commits
 
-## 0.2 收口 · 统一设备类标准（v3.2）
+## dev（0.2.1-dev，未发布）
+
+0.2.0 已发布；以下能力与修复在 dev 线累积，随下一基线归档。
+
+### 统一设备类标准（v3.2）
 
 不再按 iOS/Android/HarmonyOS/macOS/Windows 分化，按五类设备能力统一：
 
@@ -15,11 +19,27 @@
 - **文档**：`docs/13-platform-standards.md` v3.2 + `docs/platform-profiles.json`
   五类档案；CLI `platform-standards` / `platform-variants` / `layout-audit` /
   `artboard-consistency`；`design_compliance` 六维。
-- **Sketch v1**：`.sketch` ↔ Project（artboard/group/text/rect/oval/bitmap/
-  tap flow），CLI `sketch-import-b64` / `sketch-inspect-b64` /
-  `sketch-export-b64` / `sketch-patch-b64`；确定性 ZIP 导出 + 原稿补丁回写
-  （未知字段保留）；识别 `design_spec`/`spec_gaps` 与组件候选。
-  symbol/Smart Layout/自由路径/渐变仍按 lossy 降级。
+- **响应式断点对齐（P2）**：tablet 834×1194（`[wide]`）、desktop 1440×900
+  （`[pc]`），变体显示名打显式设备标签，消除 834<840 被判 mobile 导致的
+  §1.11 自产 hard。
+- **generate-from-doc 设备画布（P3）**：按声明 `platform_class` 落设备画布
+  尺寸与设备标签；`generate`/`generate_multi` 新增可选
+  `width`/`height`/`device_tag`，经 `resize_canvas` 强制对齐。
+
+### Sketch v1
+
+`.sketch` ↔ Project（artboard/group/text/rect/oval/bitmap/tap flow），CLI
+`sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64` /
+`sketch-patch-b64`；确定性 ZIP 导出 + 原稿补丁回写（未知字段保留）；识别
+`design_spec`/`spec_gaps` 与组件候选。symbol/Smart Layout/自由路径/渐变仍按
+lossy 降级。
+
+- **补丁回写修复（P1）**：真正空白的页不再消耗导入画板序号（后续页
+  `sk_board_<n>` 配对不错位、画板不被误删）；新增组内/新增画板上的 bitmap
+  字节写入归档（`images/` 条目，命名避开原稿重名），补丁再导入不再出现
+  悬空图片。
+
+测试矩阵：默认目标 453 / `--target native` 473，全绿。
 
 ## 0.1.9 · 组件规范（norms）——弱模型的"能用但不精致"三类根因
 

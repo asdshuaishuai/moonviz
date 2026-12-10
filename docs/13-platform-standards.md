@@ -210,7 +210,7 @@
    与固定操作栏按基线高度计算。
 4. **设备类变体分组**：`[mobile]`、`[wide]`、`[pc]`、`[web]`、`[wear]` 各自成组；
    跨组允许不同尺寸，组内必须一致。2in1 的每个窗口尺寸类
-   （390/744/1024/1440…）也是独立分组，同组内所有页面一致。
+   （600/840/1200/1600…）也是独立分组，同组内所有页面一致。
 5. **方向单独成组**：竖屏与横屏是两个形态组，不得把 390×844 与 844×390
    混在同一组比较；同一方向内仍须一致。
 6. **例外**：
@@ -603,11 +603,13 @@ Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop
 - `.sketch` 是适配器，不是第二事实源；`.mbt.md` 仍是唯一事实源；
 - 导入 → 统一设备类识别 → 生成 → 导出/补丁回写，不按平台分叉；
 - 实现顺序：ZIP/JSON 读写 → 导入映射 → 导出 → 回写；v1 四步全通
-  （补丁回写保留未知 JSON 字段，节点按 `do_objectID` 锚定）；
+  （补丁回写保留未知 JSON 字段；节点按 `do_objectID` 锚定，无 objectID 走结构路径）；
 - 平台候选识别已改为**设备类候选**（wear/mobile/wide/pc/web），导入板按
   画布尺寸归组；
 - v1 已支持 artboard/group/text/rect/oval/bitmap/tap flow；symbol/Smart Layout/
-  自由路径/渐变/补丁回写按 `docs/14` 的 lossy 列表降级；
+  自由路径/渐变按 `docs/14` 的 lossy 列表降级；
+- 补丁回写已支持 flow 重写、既有 bitmap 换图、symbol/未知容器子层递归、
+  新增/删除节点与画板、未知 JSON 字段保留；
 - v1 同时识别 `design_spec` 草案（`source:"sketch"`：background/surface/primary/
   文字色/字号/圆角）与 `spec_gaps` 缺口数组——spec 是配色第一权威，缺失键由
   Agent 补全，引擎不臆造品牌色；

@@ -107,11 +107,50 @@ fn sk_import_node_id(doc : Document, name : String) -> String {
 }
 
 ///|
+/// 填充降级上报（docs/14 §7.2.6）：渐变/图案/多填充都进 lossy，
+/// 不只取首色静默降级。
+fn sk_note_fill_lossy(
+  layer : @json.Json,
+  name : String,
+  lossy : Array[String],
+) -> Unit {
+  let style = match sk_jobj(layer, "style") {
+    Some(s) => s
+    None => return
+  }
+  let mut enabled = 0
+  let mut gradient = false
+  let mut pattern = false
+  for fill in sk_jarr(style, "fills").iter() {
+    if !sk_jbool(fill, "isEnabled", fallback=true) {
+      continue
+    }
+    enabled = enabled + 1
+    let ft = sk_jnum(fill, "fillType", fallback=0.0)
+    if ft == 1.0 {
+      gradient = true
+    } else if ft == 4.0 {
+      pattern = true
+    }
+  }
+  if gradient {
+    lossy.push("sketch_gradient: " + name)
+  }
+  if pattern {
+    lossy.push("sketch_pattern_fill: " + name)
+  }
+  if enabled > 1 {
+    lossy.push("sketch_multi_fill: " + name)
+  }
+}
+
+///|
 fn sk_import_layer(
   archive : SketchArchive,
   doc : Document,
   layer : @json.Json,
   parent : String,
+  path : String,
   board_id : String,
   object_map : Map[String, String],
   flows : Array[(String, String, String)],
@@ -126,11 +165,17 @@ fn sk_import_layer(
   // 无 objectID 的生成节点退回序号（补丁按缺失处理）。
   let object_id = sk_jstr(layer, "do_objectID")
   let seed = if object_id == "" {
-    "n_" + doc.nodes.length().to_string()
+    // 无 objectID：用结构路径锚定（board/层序），补丁可按同一路径原地回写
+    "sk_path_" + path
   } else {
     "sk_" + object_id
   }
   let nid = sk_import_node_id(doc, seed)
+  sk_note_fill_lossy(layer, name, lossy)
+  match sk_jobj(layer, "groupLayout") {
+    Some(_) => lossy.push("sketch_smart_layout_flattened: " + name)
+    None => ()
+  }
   let kind = match cls {
     "text" => Text
     "bitmap" => Image
@@ -141,6 +186,13 @@ fn sk_import_layer(
   let mut style = sk_layer_style(layer)
   let mut text = ""
   if cls == "text" {
+    match sk_jobj(layer, "attributedString") {
+      Some(a) =>
+        if sk_jarr(a, "attributes").length() > 1 {
+          lossy.push("sketch_text_runs: " + name)
+        }
+      None => ()
+    }
     text = sk_text_string(layer)
     let fs = sk_text_font_size(layer)
     style = {
@@ -160,7 +212,7 @@ fn sk_import_layer(
       style = { ..style, corner_radius: radius, }
     }
     if cls == "shapeGroup" && sk_jarr(layer, "layers").length() > 0 {
-      lossy.push("shapeGroup 子路径按外接框降级：" + name)
+      lossy.push("sketch_shape_unsupported: " + name)
     }
   } else if cls == "bitmap" {
     let ref = match sk_jobj(layer, "image") {
@@ -193,9 +245,9 @@ fn sk_import_layer(
       warnings.push("sketch_image_ref_missing: " + name)
     }
   } else if cls == "symbolInstance" || cls == "symbolMaster" {
-    lossy.push("symbol 摊平为 Group：" + name)
+    lossy.push("sketch_symbol_flattened: " + name)
   } else if cls != "group" && cls != "artboard" && cls != "page" {
-    lossy.push("未知图层降级为 Group/Rect：" + cls + " " + name)
+    lossy.push("sketch_unknown_layer: " + cls + " " + name)
   }
   let node = {
     ..Node::make(nid, kind),
@@ -232,12 +284,14 @@ fn sk_import_layer(
     _ => false
   }
   if recurse {
+    let mut idx = 0
     for child in sk_jarr(layer, "layers").iter() {
       let _ = sk_import_layer(
         archive,
         doc,
         child,
         nid,
+        path + "/" + idx.to_string(),
         board_id,
         object_map,
         flows,
@@ -245,6 +299,7 @@ fn sk_import_layer(
         lossy,
         counters,
       )
+      idx = idx + 1
     }
   }
   Some(nid)
@@ -259,6 +314,12 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   }
   let warnings : Array[String] = []
   let lossy : Array[String] = []
+  for name in archive.names.iter() {
+    if name.has_prefix("fonts/") {
+      lossy.push("sketch_font_embedded: " + name)
+      break
+    }
+  }
   let device_classes : Array[String] = []
   if archive.format_version > 123 {
     warnings.push(
@@ -371,12 +432,14 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
     } else {
       sk_jarr(b.layer, "layers")
     }
+    let mut idx = 0
     for layer in layers.iter() {
       let _ = sk_import_layer(
         archive,
         doc,
         layer,
         doc.root_id,
+        b.bid + "/" + idx.to_string(),
         b.bid,
         object_map,
         flows,
@@ -384,6 +447,7 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
         lossy,
         counters,
       )
+      idx = idx + 1
     }
   }
   for f in flows.iter() {
@@ -435,6 +499,9 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   let (design_spec, spec_gaps) = sk_build_spec(stats)
   // spec 第一权威：识别稿随项目生效（critique/norms/重生成读 project.design_spec）
   project.design_spec = design_spec
+  // spec 令牌同步落到 DesignTokens：comply/generate 按同一份配色判定，
+  // 不再拿默认主题调色板去判导入稿。
+  let _ = project.apply_spec_tokens(design_spec)
   let recognized = sketch_recognize(project)
   Ok({
     project,
@@ -643,7 +710,7 @@ fn sk_build_spec(stats : SkSpecStats) -> (String, Array[String]) {
   }
   let text_primary = sk_mode_string(stats.texts)
   if text_primary == "" {
-    gaps.push("palette.text_primary")
+    gaps.push("palette.text")
   }
   // 次要文字：第二高频且不同于正文
   let mut text_secondary = ""
@@ -659,7 +726,7 @@ fn sk_build_spec(stats : SkSpecStats) -> (String, Array[String]) {
     }
   }
   if text_secondary == "" {
-    gaps.push("palette.text_secondary")
+    gaps.push("palette.muted")
   }
   // 错误色：红显著高于绿/蓝
   let mut error = ""
@@ -717,10 +784,10 @@ fn sk_build_spec(stats : SkSpecStats) -> (String, Array[String]) {
     pp.push("\"background\":\"" + background + "\"")
   }
   if text_primary != "" {
-    pp.push("\"text_primary\":\"" + text_primary + "\"")
+    pp.push("\"text\":\"" + text_primary + "\"")
   }
   if text_secondary != "" {
-    pp.push("\"text_secondary\":\"" + text_secondary + "\"")
+    pp.push("\"muted\":\"" + text_secondary + "\"")
   }
   if error != "" {
     pp.push("\"error\":\"" + error + "\"")

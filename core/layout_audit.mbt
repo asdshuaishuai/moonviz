@@ -85,17 +85,17 @@ fn layout_content_rect(n : Node, rect : Rect) -> Rect {
 }
 
 ///|
-/// 文本是否溢出自身盒（宽/高任一）。只判 Fixed 维度；Fill/Hug 交给求解器。
+/// 文本是否溢出求解后的盒子（宽/高任一）。
+/// 必须用 solve 后的 rect 判定：只判 Fixed 维度会让 Fill 宽度 / Hug
+/// 尺寸直接跳过——Fill 390 宽 + Fixed 20 高的真实裁切此前漏报。
 fn layout_text_overflow(
   n : Node,
+  rect : Rect,
 ) -> (Bool, String) {
   if n.text == "" {
     return (false, "")
   }
-  let w = match n.width {
-    Fixed(v) => v
-    _ => 0.0
-  }
+  let w = rect.width
   if w <= 0.0 {
     return (false, "")
   }
@@ -105,10 +105,7 @@ fn layout_text_overflow(
     w,
     line_height=n.style.line_height,
   )
-  let h = match n.height {
-    Fixed(v) => v
-    _ => 0.0
-  }
+  let h = rect.height
   if intr.width > w + 1.5 {
     return (
       true,
@@ -262,7 +259,7 @@ pub fn layout_audit_document(
         match n.kind {
           Text => {
             texts.push((cur, rect))
-            let (bad, why) = layout_text_overflow(n)
+            let (bad, why) = layout_text_overflow(n, rect)
             if bad {
               out.push(
                 layout_issue("text_overflow", board, cur, "", "hard", why),

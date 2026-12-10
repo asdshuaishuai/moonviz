@@ -97,7 +97,7 @@ fn handle_request(line : String) -> String {
     Some(v) => v
     None => return ""
   }
-  let method = extract_json_string(line, "method")
+  let method = extract_root_string(line, "method")
   match method {
     "initialize" =>
       "{\"jsonrpc\":\"2.0\",\"id\":\{id},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"moonviz\",\"version\":\"\{@core.ENGINE_VERSION}\"}}}"
@@ -107,7 +107,7 @@ fn handle_request(line : String) -> String {
       "{\"jsonrpc\":\"2.0\",\"id\":\{id},\"result\":{\"tools\":\{tools}}}"
     }
     "tools/call" => {
-      let tool_name = extract_json_string(line, "name")
+      let tool_name = extract_params_string(line, "name")
       let result = execute_tool(line, tool_name)
       // MCP 要求 text 字段是 JSON 字符串（需要转义引号）
       let escaped = json_escape_text(result)
@@ -1392,33 +1392,204 @@ fn extract_arg_num(line : String, key : String) -> Double? {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 通用 JSON 辅助
-// ---------------------------------------------------------------------------
+///|
+/// 跳过 JSON 空白。
+fn mcp_skip_ws(s : String, pos : Int32) -> Int32 {
+  let n = s.length()
+  let mut i = pos
+  while i < n {
+    match s.get_char(i) {
+      Some(' ') | Some('\n') | Some('\r') | Some('\t') => i = i + 1
+      _ => break
+    }
+  }
+  i
+}
 
 ///|
-fn extract_json_string(json : String, key : String) -> String {
-  // 容忍 "key":"v" 与 "key": "v" 两种写法：多数 JSON 客户端会在冒号后加空格，
-  // 固定无空格模式会让 method/name 解析为空（表现为 Method not found）。
-  let pattern = "\"" + key + "\":"
-  match json.find(pattern) {
-    Some(idx) => {
-      let mut start = idx + pattern.length()
-      while start < json.length() && json.get_char(start) == Some(' ') {
-        start = start + 1
-      }
-      if json.get_char(start) != Some('"') {
-        return ""
-      }
-      let rest = json[start + 1:].to_owned()
-      match rest.find("\"") {
-        Some(end) => rest[0:end].to_owned()
-        None => ""
-      }
+/// start 指向 JSON 字符串开引号，返回闭引号之后的下标（转义感知）。
+fn mcp_skip_string(s : String, start : Int32) -> Int32 {
+  let n = s.length()
+  let mut i = start + 1
+  while i < n {
+    match s.get_char(i) {
+      Some('\\') => i = i + 2
+      Some('"') => return i + 1
+      _ => i = i + 1
     }
+  }
+  n
+}
+
+///|
+/// 跳过 pos 起的一个 JSON 值（字符串/对象/数组/标量），返回结束后下标。
+fn mcp_skip_value(s : String, pos : Int32) -> Int32 {
+  let n = s.length()
+  let mut i = mcp_skip_ws(s, pos)
+  if i >= n {
+    return n
+  }
+  match s.get_char(i) {
+    Some('"') => mcp_skip_string(s, i)
+    Some('{') | Some('[') => {
+      let mut depth = 0
+      let mut done = false
+      while i < n && !done {
+        match s.get_char(i) {
+          Some('"') => i = mcp_skip_string(s, i)
+          Some('{') | Some('[') => {
+            depth = depth + 1
+            i = i + 1
+          }
+          Some('}') | Some(']') => {
+            depth = depth - 1
+            i = i + 1
+            if depth <= 0 {
+              done = true
+            }
+          }
+          _ => i = i + 1
+        }
+      }
+      i
+    }
+    _ => {
+      while i < n {
+        match s.get_char(i) {
+          Some(',') | Some('}') | Some(']') => break
+          _ => i = i + 1
+        }
+      }
+      i
+    }
+  }
+}
+
+///|
+/// 在对象（s[obj_start] == '{'）的**直接成员**中找 key，返回值起始下标。
+/// 字符串内容与嵌套对象里的同名键都不命中（JSON 键序无约束）。
+fn mcp_find_member(s : String, obj_start : Int32, key : String) -> Int32? {
+  let n = s.length()
+  let mut i = obj_start
+  if i >= n || s.get_char(i) != Some('{') {
+    return None
+  }
+  i = i + 1
+  while i < n {
+    i = mcp_skip_ws(s, i)
+    if i >= n || s.get_char(i) != Some('"') {
+      return None
+    }
+    let key_end = mcp_skip_string(s, i)
+    if key_end <= i + 1 {
+      return None
+    }
+    let member_key = s[i + 1:key_end - 1].to_owned()
+    i = mcp_skip_ws(s, key_end)
+    if i >= n || s.get_char(i) != Some(':') {
+      return None
+    }
+    i = mcp_skip_ws(s, i + 1)
+    if member_key == key {
+      return Some(i)
+    }
+    i = mcp_skip_value(s, i)
+    i = mcp_skip_ws(s, i)
+    if i >= n || s.get_char(i) != Some(',') {
+      return None
+    }
+    i = i + 1
+  }
+  None
+}
+
+///|
+/// 解码 pos 处的 JSON 字符串（转义感知，支持 \uXXXX 与代理对）。
+fn mcp_decode_string(s : String, pos : Int32) -> String {
+  let n = s.length()
+  if pos >= n || s.get_char(pos) != Some('"') {
+    return ""
+  }
+  let sb = StringBuilder()
+  let mut i = pos + 1
+  while i < n {
+    match s.get_char(i) {
+      Some('"') => return sb.to_string()
+      Some('\\') => {
+        if i + 1 >= n {
+          return ""
+        }
+        match s.get_char(i + 1) {
+          Some('"') => sb.write_char('"')
+          Some('\\') => sb.write_char('\\')
+          Some('/') => sb.write_char('/')
+          Some('n') => sb.write_char('\n')
+          Some('t') => sb.write_char('\t')
+          Some('r') => sb.write_char('\r')
+          Some('b') => sb.write_char('\u{0008}')
+          Some('f') => sb.write_char('\u{000C}')
+          Some('u') =>
+            match decode_unicode_escape(s, i, n) {
+              Some(pair) => {
+                let (ch, next) = pair
+                sb.write_char(ch)
+                i = next
+                continue
+              }
+              None => {
+                sb.write_char('\\')
+                i = i + 1
+                continue
+              }
+            }
+          Some(other) => {
+            sb.write_char('\\')
+            sb.write_char(other)
+          }
+          None => return ""
+        }
+        i = i + 2
+      }
+      Some(ch) => {
+        sb.write_char(ch)
+        i = i + 1
+      }
+      None => i = i + 1
+    }
+  }
+  ""
+}
+
+///|
+/// 提取 JSON 顶层对象的字符串成员（只认根对象直接成员）。
+fn extract_root_string(json : String, key : String) -> String {
+  let root = mcp_skip_ws(json, 0)
+  match mcp_find_member(json, root, key) {
+    Some(pos) => mcp_decode_string(json, pos)
     None => ""
   }
 }
+
+///|
+/// 提取顶层 params 对象的字符串成员（只认 params 直接成员）。
+fn extract_params_string(json : String, key : String) -> String {
+  let root = mcp_skip_ws(json, 0)
+  let params = match mcp_find_member(json, root, "params") {
+    Some(pos) => pos
+    None => return ""
+  }
+  if json.get_char(params) != Some('{') {
+    return ""
+  }
+  match mcp_find_member(json, params, key) {
+    Some(pos) => mcp_decode_string(json, pos)
+    None => ""
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 通用 JSON 辅助
+// ---------------------------------------------------------------------------
 
 ///|
 /// 提取 JSON-RPC 请求 id（F54）：

@@ -125,16 +125,16 @@ fn load_one_artboard(obj : String) -> LoadOutcome {
 }
 
 ///|
-/// 提取 "key":"value" 的 value（已反转义）
+/// 提取 "key":"value" 的 value（已反转义）。
+/// 不能用 find("\"") 找闭引号——value 内的 \" 会被误当结尾
+/// （name `a"b` 被截成 `a\`）。pattern 末尾就是值的开引号，交给
+/// doc_load 的完整 JSON 字符串解码器（\\ \" \uXXXX 等一并还原）。
 fn jstr_field(obj : String, key : String) -> String {
   let pattern = "\"" + key + "\":\""
   match obj.find(pattern) {
     Some(i) => {
-      let rest = obj[i + pattern.length():].to_owned()
-      match rest.find("\"") {
-        Some(e) => unescape_json(rest[0:e].to_owned())
-        None => ""
-      }
+      let (value, _) = parse_string(obj, i + pattern.length() - 1)
+      value
     }
     None => ""
   }
