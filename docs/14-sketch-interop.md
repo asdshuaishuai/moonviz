@@ -79,7 +79,7 @@
 | Sketch `_class` | MoonViz 落点 | 保真度 | 说明 |
 |---|---|---|---|
 | `page` | 画板命名空间 | 结构 | 页面不是图层；板名 `<Page>/<Artboard>` |
-| `artboard` | `ArtboardMeta`（一板一 `Document`） | 高 | frame→宽高；背景色→板底；`isFlowHome` 字段保留（v1 未用） |
+| `artboard` | `ArtboardMeta`（一板一 `Document`） | 高 | frame→宽高；背景色→板底；`isFlowHome`→`entry_board`（导出/补丁可回写） |
 | `group` | `Group` | 高 | `layers` 递归；智能布局见 7.2.6 |
 | `rectangle` / `oval` / `polygon` / `star` | `Rect` | 中 | 矩形+圆角精确；多边形/星形取外接框 |
 | `shapeGroup` / `shapePath` | `Rect` | 中 | 自由路径/布尔运算降级外接框 + 上报 |
@@ -111,9 +111,10 @@ Sketch `style` → `NodeStyle`：
 | `isVisible=false` | `visible=false` | 保留节点，不渲染 |
 | `windingRule` / `booleanOperation` / `clippingMask` | — | 无对应，上报 |
 
-颜色统一走 `#RRGGBB`；带 alpha 的颜色把 alpha 合入节点 `opacity`，不写 8 位 hex
-（norms 与 spec 只认 `#RRGGBB`）。Sketch `blendMode` 枚举 0–17，MoonViz 仅四档，
-其余按 normal 处理并上报。
+颜色统一走 `#RRGGBB`；填充色与文本色的 `alpha × contextSettings.opacity`
+合入节点 `opacity`，不写 8 位 hex（norms 与 spec 只认 `#RRGGBB`）。
+`blendMode`、`shadows`、虚线、line-height/tracking 等未映射样式 v1 忽略
+（不改变节点结构）；对应 lossy 上报随 §7.2.6 的实现批次补齐。
 
 #### 7.2.3 文本映射
 
@@ -476,14 +477,17 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | 组件实例 | `group`（v1 摊平） | 不写 symbolID/overrideValues；子层按 Group 发射 |
 | `FlowEdge` | 源节点 `flow` | destinationArtboardID、animationType=0 |
 
-- 栈布局：v1 先按求解后的绝对 frame 发射（自由布局），v2 发
-  `MSImmutableStackGroupLayout`；不把 MoonViz 内部 id 写进 Sketch。
+- 栈布局：v1 先按 `solve()` 的绝对 rect 减去父 rect，发射父相对 frame
+  （自由布局），v2 发 `MSImmutableStackGroupLayout`；`AlignEnd`/`CenterInParent`/
+  `Hug`/`Fill` 均由求解值落 frame，不按原始 spec 猜 0/100；不把 MoonViz 内部 id
+  写进 Sketch。
 - 文本：`attributedString.attributes` 至少 1 个 run；`style.textStyle.
   encodedAttributes` 与 run 属性一致。
 - 样式：实色→`fillType=0`；描边→`borders[0]`；阴影 e1/e2/e3→固定参数表
   （与 norms 的组件层默认阴影一致）；opacity→contextSettings。
 - 图片：`Image.text` 读 base64 data URL → 字节写 `images/<hash>.<ext>` → `_ref`
-  同路径；缺失则占位 + `sketch_image_not_embedded`。
+  同路径；无数据或非法 data URL 发同尺寸矩形占位并上报
+  `sketch_image_not_embedded`，不产生悬空 `images/missing.png`。
 
 #### 7.6.3 导出预设
 

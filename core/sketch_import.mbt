@@ -210,12 +210,19 @@ fn sk_import_layer(
     }
     text = sk_text_string(layer)
     let fs = sk_text_font_size(layer)
+    let text_alpha = sk_text_color_alpha(layer)
+    let opacity = if style.opacity * text_alpha > 1.0 {
+      1.0
+    } else {
+      style.opacity * text_alpha
+    }
     style = {
       ..style,
       font_size: fs,
       text_color: sk_text_color(layer),
       text_align: sk_text_align(layer),
       font_weight: sk_text_weight(layer),
+      opacity,
     }
     counters[1] = counters[1] + 1
   } else if cls == "oval" {

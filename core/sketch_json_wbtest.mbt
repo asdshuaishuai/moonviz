@@ -12,6 +12,19 @@ fn sk_test_color(r : Double, g : Double, b : Double) -> String {
 }
 
 ///|
+fn sk_test_color_alpha(r : Double, g : Double, b : Double, a : Double) -> String {
+  "{\"_class\":\"color\",\"alpha\":" +
+  a.to_string() +
+  ",\"red\":" +
+  r.to_string() +
+  ",\"green\":" +
+  g.to_string() +
+  ",\"blue\":" +
+  b.to_string() +
+  "}"
+}
+
+///|
 fn sk_test_archive_bytes() -> Bytes {
   let color = sk_test_color(0.9, 0.95, 0.9)
   let text_color = sk_test_color(0.1, 0.2, 0.3)
@@ -1306,4 +1319,246 @@ test "sketch: 无 do_objectID 图层按结构路径原地回写（未知字段�
   assert_true(page_s.contains("\"string\":\"After\""), msg=page_s)
   assert_true(page_s.contains("\"plugin\":\"keep-me\""), msg=page_s)
   assert_eq(sk_test_count(page_s, "\"_class\":\"text\""), 1, msg=page_s)
+}
+
+///|
+fn sk_test_find_layer(layers : Array[@json.Json], name : String) -> @json.Json? {
+  for l in layers.iter() {
+    if sk_jstr(l, "name") == name {
+      return Some(l)
+    }
+  }
+  None
+}
+
+///|
+test "sketch: 导出按 solve() 绝对 rect 转父相对 frame" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="layout", width=390.0, height=844.0)
+  let doc = p.artboards.get(ab).unwrap().doc
+  // CenterInParent + Hug：旧实现落 x=0 / width=100
+  let centered = {
+    ..Node::make("centered", Text),
+    name: "Centered",
+    text: "Hi",
+    x: CenterInParent,
+    y: Fixed(40.0),
+    width: Hug,
+    height: Hug,
+  }
+  let _ = doc.insert_node(centered, doc.root_id)
+  // AlignEnd：旧实现落 x=0
+  let right = {
+    ..Node::make("right", Rect),
+    name: "Right",
+    x: AlignEnd(16.0),
+    y: Fixed(100.0),
+    width: Fixed(40.0),
+    height: Fixed(20.0),
+  }
+  let _ = doc.insert_node(right, doc.root_id)
+  // Fill：旧实现落 width=100
+  let fill = {
+    ..Node::make("fill", Rect),
+    name: "Fill",
+    x: Fixed(10.0),
+    y: Fixed(130.0),
+    width: Fill,
+    height: Fixed(20.0),
+  }
+  let _ = doc.insert_node(fill, doc.root_id)
+  // 嵌套组：子层 frame 必须相对组，而不是绝对坐标
+  let card = {
+    ..Node::make("card", Group),
+    name: "Card",
+    x: Fixed(50.0),
+    y: Fixed(200.0),
+    width: Fixed(200.0),
+    height: Fixed(100.0),
+  }
+  let _ = doc.insert_node(card, doc.root_id)
+  let inner = {
+    ..Node::make("inner", Text),
+    name: "Inner",
+    text: "X",
+    x: CenterInParent,
+    y: CenterInParent,
+    width: Hug,
+    height: Hug,
+  }
+  let _ = doc.insert_node(inner, "card")
+  let solved = solve(doc)
+  let exported = match sketch_export(p) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let archive = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail("打开导出归档失败：" + e)
+  }
+  let mut page_file = ""
+  for name in archive.names.iter() {
+    if name.starts_with("pages/") {
+      page_file = name
+      break
+    }
+  }
+  if page_file == "" {
+    fail("导出归档缺页面")
+  }
+  let page = match archive.json(page_file) {
+    Ok(j) => j
+    Err(e) => fail("页面 JSON 解析失败：" + e)
+  }
+  let art = sk_jarr(page, "layers")[0]
+  let layers = sk_jarr(art, "layers")
+  // 绝对坐标 = 父相对（artboard root 在 0,0）
+  let centered_json = match sk_test_find_layer(layers, "Centered") {
+    Some(j) => j
+    None => fail("缺 Centered")
+  }
+  let cf = match sk_jobj(centered_json, "frame") {
+    Some(f) => f
+    None => fail("Centered 缺 frame")
+  }
+  let cr = match solved.rect_of("centered") {
+    Some(r) => r
+    None => fail("求解缺 centered")
+  }
+  assert_eq(sk_jnum(cf, "x", fallback=-1.0), cr.x)
+  assert_eq(sk_jnum(cf, "y", fallback=-1.0), cr.y)
+  assert_eq(sk_jnum(cf, "width", fallback=-1.0), cr.width)
+  assert_eq(sk_jnum(cf, "height", fallback=-1.0), cr.height)
+  let right_json = match sk_test_find_layer(layers, "Right") {
+    Some(j) => j
+    None => fail("缺 Right")
+  }
+  let rf = match sk_jobj(right_json, "frame") {
+    Some(f) => f
+    None => fail("Right 缺 frame")
+  }
+  let rr = match solved.rect_of("right") {
+    Some(r) => r
+    None => fail("求解缺 right")
+  }
+  assert_eq(sk_jnum(rf, "x", fallback=-1.0), rr.x)
+  assert_eq(sk_jnum(rf, "x", fallback=-1.0), 334.0)
+  let fill_json = match sk_test_find_layer(layers, "Fill") {
+    Some(j) => j
+    None => fail("缺 Fill")
+  }
+  let ff = match sk_jobj(fill_json, "frame") {
+    Some(f) => f
+    None => fail("Fill 缺 frame")
+  }
+  assert_eq(sk_jnum(ff, "width", fallback=-1.0), 380.0)
+  // 嵌套组：组相对 artboard，子层相对组
+  let card_json = match sk_test_find_layer(layers, "Card") {
+    Some(j) => j
+    None => fail("缺 Card")
+  }
+  let card_f = match sk_jobj(card_json, "frame") {
+    Some(f) => f
+    None => fail("Card 缺 frame")
+  }
+  assert_eq(sk_jnum(card_f, "x", fallback=-1.0), 50.0)
+  assert_eq(sk_jnum(card_f, "y", fallback=-1.0), 200.0)
+  let inner_json = match sk_test_find_layer(sk_jarr(card_json, "layers"), "Inner") {
+    Some(j) => j
+    None => fail("缺 Inner")
+  }
+  let in_f = match sk_jobj(inner_json, "frame") {
+    Some(f) => f
+    None => fail("Inner 缺 frame")
+  }
+  let ir = match solved.rect_of("inner") {
+    Some(r) => r
+    None => fail("求解缺 inner")
+  }
+  assert_eq(sk_jnum(in_f, "x", fallback=-1.0), ir.x - 50.0)
+  assert_eq(sk_jnum(in_f, "y", fallback=-1.0), ir.y - 200.0)
+  assert_eq(sk_jnum(in_f, "width", fallback=-1.0), ir.width)
+}
+
+///|
+test "sketch: 非法 data URL 导出为矩形占位，不产生悬空图片引用" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="img", width=390.0, height=844.0)
+  let doc = p.artboards.get(ab).unwrap().doc
+  let bad = {
+    ..Node::make("bad", Image),
+    name: "Bad",
+    text: "data:image/png;base64,!!!not-base64!!!",
+    width: Fixed(120.0),
+    height: Fixed(80.0),
+  }
+  let _ = doc.insert_node(bad, doc.root_id)
+  let exported = match sketch_export(p) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(exported.lossy, "sketch_image_not_embedded"),
+    msg=exported.lossy.join("; "),
+  )
+  let archive = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail("打开导出归档失败：" + e)
+  }
+  for name in archive.names.iter() {
+    assert_false(
+      name == "images/missing.png",
+      msg="不得写入悬空 images/missing.png",
+    )
+  }
+  let mut page_file = ""
+  for name in archive.names.iter() {
+    if name.starts_with("pages/") {
+      page_file = name
+      break
+    }
+  }
+  let page = match archive.json(page_file) {
+    Ok(j) => j
+    Err(e) => fail("页面 JSON 解析失败：" + e)
+  }
+  let art = sk_jarr(page, "layers")[0]
+  let layer = match sk_test_find_layer(sk_jarr(art, "layers"), "Bad") {
+    Some(j) => j
+    None => fail("缺 Bad")
+  }
+  assert_eq(sk_jclass(layer), "rectangle")
+  // 占位矩形保持原尺寸
+  let f = match sk_jobj(layer, "frame") {
+    Some(x) => x
+    None => fail("Bad 缺 frame")
+  }
+  assert_eq(sk_jnum(f, "width", fallback=-1.0), 120.0)
+  assert_eq(sk_jnum(f, "height", fallback=-1.0), 80.0)
+}
+
+///|
+test "sketch: 颜色 alpha 与 context opacity 相乘落入节点 opacity" {
+  let faded = sk_test_color_alpha(0.2, 0.4, 1.0, 0.5)
+  let rect = "{\"_class\":\"rectangle\",\"do_objectID\":\"FADE1\",\"name\":\"Faded\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":10,\"width\":100,\"height\":40},\"style\":{\"fills\":[{\"isEnabled\":true,\"color\":" +
+    faded +
+    "}],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"opacity\":0.8}}}"
+  let text = "{\"_class\":\"text\",\"do_objectID\":\"FADE2\",\"name\":\"FadedText\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":60,\"width\":100,\"height\":24},\"style\":{\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"opacity\":0.8}},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Hi\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":2,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}},\"MSAttributedStringColorAttribute\":" +
+    faded +
+    "}}]}}"
+  let imported = match sketch_import(sk_test_archive_custom(rect + "," + text, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = match sk_find_node_by_name(doc, "Faded") {
+    Some(n) => n
+    None => fail("缺 Faded")
+  }
+  assert_eq(rn.style.opacity, 0.4)
+  let tn = match sk_find_node_by_name(doc, "FadedText") {
+    Some(n) => n
+    None => fail("缺 FadedText")
+  }
+  assert_eq(tn.style.opacity, 0.4)
 }

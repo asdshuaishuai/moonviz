@@ -161,7 +161,7 @@ fn sk_export_image_ref(
   image_order : Array[String],
   warnings : Array[String],
   lossy : Array[String],
-) -> String {
+) -> String? {
   match sk_data_url(node.text) {
     Some(pair) => {
       let (bytes, ext) = pair
@@ -174,9 +174,11 @@ fn sk_export_image_ref(
       }
       images.set(name, bytes)
       image_order.push(name)
-      "{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/" +
-      name +
-      "\"}"
+      Some(
+        "{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/" +
+        name +
+        "\"}",
+      )
     }
     None => {
       if node.text != "" {
@@ -184,7 +186,7 @@ fn sk_export_image_ref(
       } else {
         warnings.push("图片无数据：" + node.name)
       }
-      "{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/missing.png\"}"
+      None
     }
   }
 }
@@ -194,6 +196,8 @@ fn sk_export_node(
   doc : Document,
   id : String,
   board_id : String,
+  rects : Map[String, Rect],
+  parent_id : String,
   flow_map : Map[String, String],
   images : Map[String, Bytes],
   image_order : Array[String],
@@ -212,12 +216,14 @@ fn sk_export_node(
   }
   counters[0] = counters[0] + 1
   let uuid = sketch_uuid(board_id + ":" + id)
-  let frame = sk_frame_json(
-    node_x(node),
-    node_y(node),
-    node_w(node),
-    node_h(node),
-  )
+  // Sketch frame 是父相对坐标：用 solve() 的绝对 rect 减去父 rect，
+  // 而不是原始 PosSpec/SizeSpec（后者的 AlignEnd/CenterInParent/Hug/Fill
+  // 在 Sketch 里没有等价字段，直接导出会落 0/100 而错位）。
+  let (fx, fy, fw, fh) = match (rects.get(id), rects.get(parent_id)) {
+    (Some(r), Some(pr)) => (r.x - pr.x, r.y - pr.y, r.width, r.height)
+    _ => (node_x(node), node_y(node), node_w(node), node_h(node))
+  }
+  let frame = sk_frame_json(fx, fy, fw, fh)
   let flow = match flow_map.get(id) {
     Some(dest) =>
       ",\"flow\":{\"_class\":\"flowConnection\",\"destinationArtboardID\":\"" +
@@ -235,43 +241,43 @@ fn sk_export_node(
     Text =>
       sk_text_layer_json(node, uuid, frame, flow)
     Image => {
-      let image_ref = sk_export_image_ref(
+      match sk_export_image_ref(
         node,
         images,
         image_order,
         warnings,
         lossy,
-      )
-      if node.text == "" || !node.text.starts_with("data:") {
-        // 无图数据：发射同尺寸矩形占位，避免空 bitmap 引用
-        "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
-        uuid +
-        "\",\"name\":\"" +
-        json_escape(node.name) +
-        "\",\"frame\":" +
-        frame +
-        ",\"fixedRadius\":0,\"style\":" +
-        sk_style_json(
-          { ..node.style, fill: "#EEEEEE", stroke: "none", },
-          warnings,
-          lossy,
-          node.name,
-        ) +
-        tail +
-        "}"
-      } else {
-        "{\"_class\":\"bitmap\",\"do_objectID\":\"" +
-        uuid +
-        "\",\"name\":\"" +
-        json_escape(node.name) +
-        "\",\"frame\":" +
-        frame +
-        ",\"image\":" +
-        image_ref +
-        ",\"fillReplacesImage\":false,\"style\":" +
-        sk_style_json(node.style, warnings, lossy, node.name) +
-        tail +
-        "}"
+      ) {
+        Some(image_ref) =>
+          "{\"_class\":\"bitmap\",\"do_objectID\":\"" +
+          uuid +
+          "\",\"name\":\"" +
+          json_escape(node.name) +
+          "\",\"frame\":" +
+          frame +
+          ",\"image\":" +
+          image_ref +
+          ",\"fillReplacesImage\":false,\"style\":" +
+          sk_style_json(node.style, warnings, lossy, node.name) +
+          tail +
+          "}"
+        None =>
+          // 无图数据/非法 data URL：发射同尺寸矩形占位，避免悬空 bitmap 引用
+          "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
+          uuid +
+          "\",\"name\":\"" +
+          json_escape(node.name) +
+          "\",\"frame\":" +
+          frame +
+          ",\"fixedRadius\":0,\"style\":" +
+          sk_style_json(
+            { ..node.style, fill: "#EEEEEE", stroke: "none", },
+            warnings,
+            lossy,
+            node.name,
+          ) +
+          tail +
+          "}"
       }
     }
     Rect =>
@@ -295,6 +301,8 @@ fn sk_export_node(
             doc,
             cid,
             board_id,
+            rects,
+            id,
             flow_map,
             images,
             image_order,
@@ -402,6 +410,7 @@ fn sk_export_artboard(
     None => abort("sketch_export: missing root")
     Some(r) => r
   }
+  let rects = solve(ab.doc).rects
   let layers : Array[String] = []
   for cid in root.children.iter() {
     layers.push(
@@ -409,6 +418,8 @@ fn sk_export_artboard(
         ab.doc,
         cid,
         bid,
+        rects,
+        ab.doc.root_id,
         flow_map,
         images,
         image_order,

@@ -130,6 +130,19 @@ fn sk_color_hex(j : @json.Json) -> String {
 }
 
 ///|
+/// Sketch color 的 alpha（0..1，缺省 1）；越界 clamp。
+fn sk_color_alpha(j : @json.Json) -> Double {
+  let a = sk_jnum(j, "alpha", fallback=1.0)
+  if a < 0.0 {
+    0.0
+  } else if a > 1.0 {
+    1.0
+  } else {
+    a
+  }
+}
+
+///|
 fn sk_hex2(v : Int) -> String {
   let digits = "0123456789abcdef"
   let hi = (v / 16) % 16
@@ -166,6 +179,33 @@ fn sk_fill_hex(style : @json.Json) -> String {
 }
 
 ///|
+/// 与 sk_fill_hex 同一只填充的 alpha；无填充返回 1.0。
+fn sk_fill_alpha(style : @json.Json) -> Double {
+  for fill in sk_jarr(style, "fills").iter() {
+    if !sk_jbool(fill, "isEnabled", fallback=true) {
+      continue
+    }
+    match fill.value("color") {
+      Some(c) => return sk_color_alpha(c)
+      None => ()
+    }
+    match fill.value("gradient") {
+      Some(g) => {
+        let stops = sk_jarr(g, "stops")
+        if stops.length() > 0 {
+          match stops[0].value("color") {
+            Some(c) => return sk_color_alpha(c)
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  1.0
+}
+
+///|
 fn sk_border(style : @json.Json) -> (String, Double) {
   for b in sk_jarr(style, "borders").iter() {
     if !sk_jbool(b, "isEnabled", fallback=true) {
@@ -193,7 +233,14 @@ fn sk_layer_style(layer : @json.Json) -> NodeStyle {
     Some(c) => c
     None => @json.Json::null()
   }
-  let opacity = sk_jnum(ctx, "opacity", fallback=1.0)
+  let opacity = sk_jnum(ctx, "opacity", fallback=1.0) * sk_fill_alpha(style)
+  let opacity = if opacity < 0.0 {
+    0.0
+  } else if opacity > 1.0 {
+    1.0
+  } else {
+    opacity
+  }
   let visible = sk_jbool(layer, "isVisible", fallback=true)
   let rotation = sk_jnum(layer, "rotation", fallback=0.0)
   {
@@ -300,6 +347,19 @@ fn sk_text_color(layer : @json.Json) -> String {
         None => "#111111"
       }
     None => "#111111"
+  }
+}
+
+///|
+/// 文本颜色 alpha；缺省 1.0。与 context opacity 相乘后落到节点 opacity。
+fn sk_text_color_alpha(layer : @json.Json) -> Double {
+  match sk_text_attrs(layer) {
+    Some(a) =>
+      match a.value("MSAttributedStringColorAttribute") {
+        Some(c) => sk_color_alpha(c)
+        None => 1.0
+      }
+    None => 1.0
   }
 }
 
