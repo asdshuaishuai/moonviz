@@ -73,6 +73,42 @@ test "MCP：反序请求按顶层 method 与 params.name 解析" {
 }
 
 ///|
+/// 协议契约（JSON 转义）：method 与字符串 id 是已解码的请求字段，回填
+/// 响应前必须重新转义。此前原样插值会让 `"` / `\` 裸奔、字符串 id 在
+/// 首个转义引号处截断——合法请求即可让服务端输出非法 JSON（宿主
+/// json.loads 直接炸）。
+test "MCP：method 与字符串 id 在响应中按 JSON 转义" {
+  // method 请求形态 unknown_\"evil\\path（解码后 unknown_"evil\path）
+  let bad_method = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"unknown_\\\"evil\\\\path\"}"
+  let resp = handle_request(bad_method)
+  assert_true(resp.contains("unknown_\\\"evil\\\\path"), msg=resp)
+  assert_false(resp.contains("unknown_\"evil\\path"), msg=resp)
+  // 字符串 id 请求形态 a\"b：回显必须是重新转义后的 "id":"a\"b"，
+  // 而不是在转义引号处截断成 "id":"a\",
+  let bad_id = "{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\",\"method\":\"ping\"}"
+  let resp2 = handle_request(bad_id)
+  assert_true(resp2.contains("\"id\":\"a\\\"b\""), msg=resp2)
+  assert_false(resp2.contains("\"id\":\"a\\\","), msg=resp2)
+  // 反斜杠 id 同样解码-再编码往返一致
+  let slash_id = "{\"jsonrpc\":\"2.0\",\"id\":\"a\\\\b\",\"method\":\"ping\"}"
+  let resp3 = handle_request(slash_id)
+  assert_true(resp3.contains("\"id\":\"a\\\\b\""), msg=resp3)
+  // 无 id 的通知仍必须静默
+  assert_eq(handle_request("{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}"), "")
+}
+
+///|
+/// json_escape_text 必须覆盖 \r、\t 与全部 C0（core/json.mbt 的 RFC 8259
+/// 契约）：裸控制字符会让信封 JSON 非法。
+test "MCP：json_escape_text 覆盖 \\r \\t 与全部 C0" {
+  assert_eq(json_escape_text("\r"), "\\r")
+  assert_eq(json_escape_text("\t"), "\\t")
+  assert_eq(json_escape_text("\u{0000}"), "\\u0000")
+  assert_eq(json_escape_text("\u{0008}"), "\\u0008")
+  assert_eq(json_escape_text("\u{001f}"), "\\u001f")
+}
+
+///|
 /// 两板 .sketch（ART2 标 isFlowHome）的 base64，供 MCP 传输层测试。
 fn mcp_sketch_b64() -> String {
   let art = fn(id : String, name : String, x : Double, home : Bool) -> String {

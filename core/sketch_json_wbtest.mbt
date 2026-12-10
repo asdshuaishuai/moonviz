@@ -508,6 +508,63 @@ test "sketch: 组件/交互识别只报告候选（app_bar/card/button/tab_bar�
 }
 
 ///|
+/// 状态候选的 base 由图层名派生后必须 JSON 转义：图层名含 `"` 与 `\` 时，
+/// recognized 与导入摘要仍必须是可解析的合法 JSON（修复前直接拼接会截断字符串）。
+test "sketch: 状态候选 base 含引号/反斜杠仍是合法 JSON" {
+  // 原始 JSON 中的图层名：Button \"Primary\"_C:\\Temp_pressed
+  // （解析后即 Button "Primary"_C:\Temp_pressed）
+  let escaped_name = "Button \\\"Primary\\\"_C:\\\\Temp_pressed"
+  let group = "{\"_class\":\"group\",\"do_objectID\":\"BTNQ\",\"name\":\"" +
+    escaped_name +
+    "\",\"frame\":{\"_class\":\"rect\",\"x\":24,\"y\":24,\"width\":342,\"height\":48},\"layers\":[{\"_class\":\"rectangle\",\"do_objectID\":\"BTNQ_BG\",\"name\":\"Bg\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":342,\"height\":48},\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":{\"_class\":\"color\",\"alpha\":1,\"red\":0.2,\"green\":0.4,\"blue\":1.0}}]}}]}"
+  let imported = match sketch_import(sk_test_archive_custom(group, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let rec = imported.recognized
+  // recognized 可解析；解析失败（截断/非法转义）即断言 false
+  let rec_json = @json.parse(rec) catch {
+    _ => @json.Json::null()
+  }
+  let mut states_count = -1
+  let mut base = ""
+  match rec_json {
+    @json.Json::Object(obj) =>
+      match obj.get("states") {
+        Some(@json.Json::Array(states)) => {
+          states_count = states.length()
+          if states.length() > 0 {
+            match states[0] {
+              @json.Json::Object(st) =>
+                match st.get("base") {
+                  Some(@json.Json::String(b)) => base = b
+                  _ => ()
+                }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    _ => ()
+  }
+  // 只有组节点命中 pressed（子层 Bg 不命中），base 完整保留引号与反斜杠
+  assert_eq(states_count, 1)
+  assert_eq(base, "button \"primary\"_c:\\temp")
+  // 摘要把 recognized 原样嵌入，也必须是合法 JSON 对象
+  let summary = sketch_import_summary_json(imported)
+  let summary_json = @json.parse(summary) catch {
+    _ => @json.Json::null()
+  }
+  let mut summary_ok = false
+  match summary_json {
+    @json.Json::Object(_) => summary_ok = true
+    _ => ()
+  }
+  assert_true(summary_ok)
+}
+
+///|
 test "sketch: 设计 spec 识别（source=sketch）与缺口上报" {
   let data = sk_test_archive_bytes()
   let imported = match sketch_import(data) {

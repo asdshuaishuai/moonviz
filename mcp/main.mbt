@@ -114,8 +114,12 @@ fn handle_request(line : String) -> String {
       "{\"jsonrpc\":\"2.0\",\"id\":\{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\{escaped}\"}]}}"
     }
     "ping" => "{\"jsonrpc\":\"2.0\",\"id\":\{id},\"result\":{}}"
-    _ =>
-      "{\"jsonrpc\":\"2.0\",\"id\":\{id},\"error\":{\"code\":-32601,\"message\":\"Method not found: \{method}\"}}"
+    _ => {
+      // method 是已解码的请求字段：原样插值会把 \" / \\ 变成裸引号，令响应
+      // 不再是合法 JSON（协议层事故，宿主 json.loads 直接炸）
+      let escaped_method = json_escape_text(method)
+      "{\"jsonrpc\":\"2.0\",\"id\":\{id},\"error\":{\"code\":-32601,\"message\":\"Method not found: \{escaped_method}\"}}"
+    }
   }
 }
 
@@ -1606,62 +1610,54 @@ fn extract_params_string(json : String, key : String) -> String {
 ///|
 /// 提取 JSON-RPC 请求 id（F54）：
 /// - 数字 id（含负号）：原样回显；
-/// - 字符串 id：回显含引号形态（嵌入响应即合法 JSON 字符串），修复
-///   字符串 id 被回成 0 破坏请求-响应关联；
+/// - 字符串 id：先按 JSON 解码，再统一重新转义编码后回显（含引号形态）。
+///   原样回显请求片段会把 \" 留成裸引号、在首个转义引号处截断 id，响应
+///   因此不再是合法 JSON；解码-再编码后 id 值语义不变且保证合法；
 /// - id 存在但非串/数（null 等）：以 null 回显；
 /// - 无 id 成员：返回 None——JSON-RPC 2.0 通知，调用方不得响应。
 fn extract_json_id(json : String) -> String? {
-  match json.find("\"id\":") {
-    None => None
-    Some(idx) => {
-      let mut start = idx + 5
-      while start < json.length() && json.get_char(start) == Some(' ') {
-        start = start + 1
+  let root = mcp_skip_ws(json, 0)
+  let pos = match mcp_find_member(json, root, "id") {
+    Some(p) => p
+    None => return None
+  }
+  match json.get_char(pos) {
+    Some('"') => {
+      // 字符串 id：定位闭引号（转义感知）后解码，再按 JSON 规则重新编码
+      let end = mcp_skip_string(json, pos)
+      if end <= pos + 1 || json.get_char(end - 1) != Some('"') {
+        return None // 截断请求：无合法 id，按通知静默
       }
-      match json.get_char(start) {
-        Some('"') => {
-          // 字符串 id：扫描到闭引号，保留引号形态回显
-          let rest = json[start + 1:].to_owned()
-          match rest.find("\"") {
-            Some(end) => Some("\"" + rest[0:end].to_owned() + "\"")
-            None => None // 截断请求：无合法 id，按通知静默
-          }
+      let raw = mcp_decode_string(json, pos)
+      Some("\"" + json_escape_text(raw) + "\"")
+    }
+    Some(_) => {
+      let rest = json[pos:].to_owned()
+      let mut result = ""
+      for c in rest.iter() {
+        let code = c.to_int()
+        if (code >= 48 && code <= 57) || c == '-' {
+          result = result + c.to_string()
+        } else {
+          break
         }
-        Some(_) => {
-          let rest = json[start:].to_owned()
-          let mut result = ""
-          for c in rest.iter() {
-            let code = c.to_int()
-            if (code >= 48 && code <= 57) || c == '-' {
-              result = result + c.to_string()
-            } else {
-              break
-            }
-          }
-          if result == "" {
-            Some("null")
-          } else {
-            Some(result)
-          }
-        }
-        None => None
+      }
+      if result == "" {
+        Some("null")
+      } else {
+        Some(result)
       }
     }
+    None => None
   }
 }
 
 ///|
+/// JSON 字符串转义：直接复用 core 的 RFC 8259 契约（引号、反斜杠、
+/// `\n`/`\r`/`\t` 与全部 C0 控制符 → `\u00xx`）。裸控制字符会让响应
+/// 变成非法 JSON；单一实现避免 MCP 层与 core 转义规则漂移。
 fn json_escape_text(s : String) -> String {
-  let sb = StringBuilder()
-  for c in s.iter() {
-    match c {
-      '"' => sb.write_string("\\\"")
-      '\\' => sb.write_string("\\\\")
-      '\n' => sb.write_string("\\n")
-      _ => sb.write_char(c)
-    }
-  }
-  sb.to_string()
+  @core.json_escape(s)
 }
 
 ///|

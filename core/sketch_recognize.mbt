@@ -267,6 +267,8 @@ fn sk_rec_trim_seps(text : String) -> String {
 ///|
 /// 状态候选（docs/14 §7.4.5）：图层名含 pressed/disabled/hover/active 时，
 /// 上报 base 名称与状态，交给 Agent 建 ComponentStateDef；只报告不落模型。
+/// base 由图层名派生（可能含引号/反斜杠/控制符），拼信封前必须 json_escape，
+/// 否则 recognized 被原样嵌入导入摘要时整份 JSON 非法。
 fn sk_rec_states(
   board_id : String,
   doc : Document,
@@ -287,7 +289,7 @@ fn sk_rec_states(
               "\",\"state\":\"" +
               token +
               "\",\"base\":\"" +
-              base +
+              json_escape(base) +
               "\",\"confidence\":\"low\"}",
             )
             break

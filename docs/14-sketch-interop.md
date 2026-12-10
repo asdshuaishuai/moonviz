@@ -565,9 +565,10 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 #### 7.8.2 CLI / MCP / SDK
 
 ```
-sketch-import <file.sketch> [as <project>] [platform_class=…] [strict_version=true]
-sketch-export [project] out=<file.sketch> [mode=regenerate|patch]
-sketch-inspect <file.sketch>        # 只识别，不落项目
+sketch-import-b64 <base64(.sketch)>         # 导入进会话 Project
+sketch-inspect-b64 <base64(.sketch)>        # 只识别，不落项目
+sketch-export-b64 [board]                   # 当前 Project 导出为 base64(.sketch)；可选 board 写 isFlowHome
+sketch-patch-b64 <base64(.sketch)> [board]  # 原稿 + 会话 Project 补丁回写；可选 board 写 isFlowHome
 ```
 
 - v1 已落 CLI（行协议用 `*_b64` 命令，见 docs/13 §7）+ SDK

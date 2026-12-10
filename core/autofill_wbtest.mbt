@@ -325,6 +325,43 @@ test "autofill：缺失清单解析限定 missing 数组作用域" {
 }
 
 ///|
+/// mock 数据缺口只报 id、不内置内容；信封里 `mock_missing` 必须是扁平的
+/// 字符串数组——空集合恒 `[]`（issue #10 红线）。此前 `json_string_array`
+/// 已带方括号，信封又套一层，输出 `[[]]`。
+test "autofill：mock_missing 空集合输出 []" {
+  let p = Project::new()
+  let _ = p.create_artboard(name="blank")
+  // 空板只缺通用加载态（body_text），不构成 mock 数据缺口
+  let json = match p.autofill_missing(artboard="blank") {
+    Ok(j) => j
+    Err(_) => ""
+  }
+  assert_true(json.contains("\"mock_missing\":[]"), msg=json)
+  assert_false(json.contains("\"mock_missing\":[["), msg=json)
+}
+
+///|
+/// 非空缺口同样保持单层：空壳 list_item（无子节点无文本）报 id 字符串，
+/// 不是嵌套数组。
+test "autofill：mock_missing 非空为扁平 id 数组" {
+  let p = Project::new()
+  let _ = p.create_artboard(name="shells")
+  let _ = p.place_component(
+    artboard="shells",
+    component_id="list_item",
+    instance_id="li1",
+    x=24.0,
+    y=24.0,
+  )
+  let json = match p.autofill_missing(artboard="shells") {
+    Ok(j) => j
+    Err(_) => ""
+  }
+  assert_true(json.contains("\"mock_missing\":[\"li1\"]"), msg=json)
+  assert_false(json.contains("\"mock_missing\":[["), msg=json)
+}
+
+///|
 /// 导出去重按组隔离（CORE-5）：CSS 变量名自带 --ds-{group}- 前缀，跨组
 /// 同 slug 本不冲突——非标准共同值（18px 同为间距与字号）不再被强行
 /// -2 改名。随本批修复锚定于此（文件集约束下导出侧用例落本文件）。
