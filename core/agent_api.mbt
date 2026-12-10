@@ -295,7 +295,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "import_sketch",
-    "Import a .sketch archive (v123 baseline) into the session: artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap flows become a Project. Also derives a design_spec draft (source:sketch — background/primary/surface/text colors, body/h1/caption sizes, sm/md/lg radii), a spec_gaps array for missing keys (never invented), and report-only component candidates (app_bar/tab_bar/button/text_input/card/list_item in recognized.components), state candidates from layer names (pressed/disabled/hover/active in recognized.states), plus interaction_gaps. ZIP limits and path traversal are enforced; symbols/Smart Layout/free paths/gradients are reported in lossy. Returns board/node/text/image counts + device_classes + design_spec + spec_gaps + recognized + warnings/lossy (empty arrays are []).",
+    "Import a .sketch archive (v123 baseline) into the session: artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap flows become a Project. Also derives a design_spec draft (source:sketch — background/primary/surface/text colors, body/h1/caption sizes, sm/md/lg radii), a spec_gaps array for missing keys (never invented), and report-only component candidates (app_bar/tab_bar/button/text_input/card/list_item in recognized.components), state candidates from layer names (pressed/disabled/hover/active in recognized.states), plus interaction_gaps. ZIP limits and path traversal are enforced; symbols/Smart Layout/free paths/gradients are reported in lossy. Returns board/node/text/image counts + device_classes + entry_board/entry_source (Sketch isFlowHome, else first board) + design_spec + spec_gaps + recognized + warnings/lossy (empty arrays are []).",
     [
       s(
         "data_b64", "base64 of the .sketch ZIP bytes (line protocol safe; no file path needed)",
@@ -304,8 +304,13 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "export_sketch",
-    "Export the current Project as a deterministic .sketch ZIP (v123, stable UUIDs/entry order): returns base64 in b64 plus boards/nodes/images counts and warnings/lossy. Regenerate semantics. Use patch_sketch instead when the original archive should keep its unknown fields/unmapped layers.",
-    [],
+    "Export the current Project as a deterministic .sketch ZIP (v123, stable UUIDs/entry order): returns base64 in b64 plus boards/nodes/images counts, the board written as isFlowHome (entry_board), and warnings/lossy. entry_board defaults to the first board with no incoming flow, else the first board. Regenerate semantics. Use patch_sketch instead when the original archive should keep its unknown fields/unmapped layers.",
+    [
+      so(
+        "entry_board",
+        "board id to mark isFlowHome (Sketch prototype start); default = first root board",
+      ),
+    ],
   )
   add(
     "patch_sketch",

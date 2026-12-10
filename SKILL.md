@@ -149,9 +149,10 @@ recursive layout audit and same-device-class artboard-size consistency ·
 `artboard-consistency` reports grouped canvas-size mismatches ·
 `platform-variants <ab> platform_class=...` generates same-family variants ·
 `sketch-inspect-b64 <b64>` recognizes a .sketch without loading (device classes +
-`design_spec` draft + `spec_gaps` + report-only component/state candidates) ·
-`sketch-import-b64 <b64>` imports a .sketch into the session ·
-`sketch-export-b64` exports the current project as a deterministic .sketch ·
+`design_spec` draft + `spec_gaps` + `entry_board` + report-only component/state candidates) ·
+`sketch-import-b64 <b64>` imports a .sketch into the session (entry from `isFlowHome`) ·
+`sketch-export-b64 [board]` exports the current project as a deterministic .sketch
+(optional board becomes `isFlowHome`) ·
 `sketch-patch-b64 <b64>` patches the original archive (unknown fields preserved) ·
 MCP `import_sketch` / `export_sketch` / `patch_sketch` mirror the CLI (tool count 61) ·
 `theme <name>` (`light dark high_contrast sepia nord sunset apple apple_dark harmony harmony_dark vivid editorial playful`;

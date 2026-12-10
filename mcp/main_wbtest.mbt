@@ -71,3 +71,74 @@ test "MCP：反序请求按顶层 method 与 params.name 解析" {
   assert_false(resp2.contains("unknown_tool"), msg=resp2)
   assert_true(resp2.contains("button"), msg=resp2)
 }
+
+///|
+/// 两板 .sketch（ART2 标 isFlowHome）的 base64，供 MCP 传输层测试。
+fn mcp_sketch_b64() -> String {
+  let art = fn(id : String, name : String, x : Double, home : Bool) -> String {
+    "{\"_class\":\"artboard\",\"do_objectID\":\"" +
+    id +
+    "\",\"name\":\"" +
+    name +
+    "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+    x.to_string() +
+    ",\"y\":0,\"width\":390,\"height\":844}" +
+    (if home { ",\"isFlowHome\":true" } else { "" }) +
+    ",\"layers\":[]}"
+  }
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"Page 1\",\"layers\":[" +
+    art("ART1", "Login", 0.0, false) +
+    "," +
+    art("ART2", "Home", 480.0, true) +
+    "]}"
+  let entries : Array[(String, Bytes)] = [
+    (
+      "document.json",
+      @utf8.encode("{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"}]}"),
+    ),
+    ("meta.json", @utf8.encode("{\"version\":123,\"compatibilityVersion\":99}")),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page)),
+  ]
+  let bytes = match @core.sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成 sketch 失败：" + e)
+  }
+  @base64.encode(bytes.exact_view())
+}
+
+///|
+test "MCP：sketch import/export/patch 信封与 entry_board 参数" {
+  let saved = g_project.clone()
+  let b64 = mcp_sketch_b64()
+  let imported = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"import_sketch\",\"arguments\":{\"data_b64\":\"" +
+    b64 +
+    "\"}}}",
+    "import_sketch",
+  )
+  assert_true(imported.contains("\"ok\":true"), msg=imported)
+  assert_true(imported.contains("\"entry_board\":\"sk_board_1\""), msg=imported)
+  assert_true(imported.contains("\"entry_source\":\"isFlowHome\""), msg=imported)
+  let exported = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"export_sketch\",\"arguments\":{\"entry_board\":\"sk_board_1\"}}}",
+    "export_sketch",
+  )
+  assert_true(exported.contains("\"ok\":true"), msg=exported)
+  assert_true(exported.contains("\"entry_board\":\"sk_board_1\""), msg=exported)
+  assert_true(exported.contains("\"b64\":\""), msg=exported)
+  let patched = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"patch_sketch\",\"arguments\":{\"data_b64\":\"" +
+    b64 +
+    "\"}}}",
+    "patch_sketch",
+  )
+  assert_true(patched.contains("\"ok\":true"), msg=patched)
+  assert_true(patched.contains("\"b64\":\""), msg=patched)
+  let missing = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"import_sketch\",\"arguments\":{}}}",
+    "import_sketch",
+  )
+  assert_true(missing.contains("missing data_b64"), msg=missing)
+  g_project.replace_with(saved)
+}

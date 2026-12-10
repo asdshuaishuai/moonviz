@@ -78,3 +78,69 @@ test "sketch_archive: 读取侧拒绝路径穿越条目" {
     Ok(_) => fail("读取侧必须拒绝路径穿越")
   }
 }
+
+///|
+test "sketch_archive: 条目数上限被拒绝" {
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode("{}")),
+    ("meta.json", @utf8.encode("{\"version\":123}")),
+  ]
+  // 2049 条目 > SKETCH_MAX_ENTRIES（2048）
+  for i in 0..<2047 {
+    entries.push(("images/x" + i.to_string() + ".png", @utf8.encode("x")))
+  }
+  assert_eq(entries.length(), 2049)
+  let bytes = match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成归档失败：" + e)
+  }
+  match SketchArchive::open(bytes) {
+    Err(e) =>
+      assert_true(
+        e.has_prefix("sketch_zip_error:"),
+        msg="条目数上限应落 zip 限额错误：" + e,
+      )
+    Ok(_) => fail("超过 SKETCH_MAX_ENTRIES 必须拒绝")
+  }
+}
+
+///|
+fn sk_test_nested_json(depth : Int) -> String {
+  let mut s = "0"
+  for _ in 0..<depth {
+    s = "[" + s + "]"
+  }
+  s
+}
+
+///|
+test "sketch_archive: JSON 嵌套深度上限（64）" {
+  let ok_page = "{\"_class\":\"page\",\"layers\":" +
+    sk_test_nested_json(32) +
+    "}"
+  let deep_page = "{\"_class\":\"page\",\"layers\":" +
+    sk_test_nested_json(65) +
+    "}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode("{}")),
+    ("meta.json", @utf8.encode("{\"version\":123}")),
+    ("pages/ok.json", @utf8.encode(ok_page)),
+    ("pages/deep.json", @utf8.encode(deep_page)),
+  ]
+  let bytes = match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成归档失败：" + e)
+  }
+  let archive = match SketchArchive::open(bytes) {
+    Ok(a) => a
+    Err(e) => fail("归档应可打开：" + e)
+  }
+  match archive.json("pages/ok.json") {
+    Ok(_) => ()
+    Err(e) => fail("深度 32 应可解析：" + e)
+  }
+  match archive.json("pages/deep.json") {
+    Err(e) => assert_eq(e, "sketch_invalid_json: pages/deep.json")
+    Ok(_) => fail("深度 65 必须拒绝（SKETCH_JSON_DEPTH=64）")
+  }
+}

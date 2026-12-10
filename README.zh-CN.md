@@ -14,9 +14,10 @@
   到会话；`sketch-inspect-b64` 只识别不落项目；`sketch-export-b64` 重新生成
   确定性 ZIP（UUID/条目序稳定）；`sketch-patch-b64` 以原稿为底补丁回写
   （保留未知 JSON 字段，更新/新增/删除映射层）。v1 支持
-  artboard/group/text/rect/oval/bitmap（data URL）/tap flow；同时识别
+  artboard/group/text/rect/oval/bitmap（data URL）/tap flow；
+  `artboard.isFlowHome` 识别为 `entry_board`（导出可回写原型起点）；同时识别
   `design_spec` 草案（`source:"sketch"`）、`spec_gaps` 缺口数组（缺失键
-  不臆造）与只读组件候选。symbol/Smart Layout/自由路径/渐变按 `lossy`
+  不臆造）与只读组件候选。symbol/Smart Layout/自由路径/渐变/约束按 `lossy`
   上报并后置。同时提供 MCP `import_sketch`/`export_sketch`/`patch_sketch`
   与 SDK `@sdk.import_sketch`/`export_sketch`/`patch_sketch`。
 - **0.2.0 评审修复**——
@@ -29,7 +30,7 @@
   - `generate_from_doc` 按声明 `platform_class` 落画布尺寸与设备标签；
     `generate`/`generate_multi` 新增可选 `width`/`height`/`device_tag`，
     经 `resize_canvas` 强制对齐。
-- 测试矩阵：默认目标 453 / `--target native` 473，全绿。
+- 测试矩阵：默认目标 456 / `--target native` 478，全绿。
 
 ## 0.2.0 新特性
 

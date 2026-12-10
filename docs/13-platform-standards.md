@@ -603,7 +603,8 @@ Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop
 - `.sketch` 是适配器，不是第二事实源；`.mbt.md` 仍是唯一事实源；
 - 导入 → 统一设备类识别 → 生成 → 导出/补丁回写，不按平台分叉；
 - 实现顺序：ZIP/JSON 读写 → 导入映射 → 导出 → 回写；v1 四步全通
-  （补丁回写保留未知 JSON 字段；节点按 `do_objectID` 锚定，无 objectID 走结构路径）；
+  （补丁回写保留未知 JSON 字段；节点按 `do_objectID` 锚定，无 objectID 走结构路径；
+  入口板按 `artboard.isFlowHome` 识别并在导出/CLI/MCP 可回写）；
 - 平台候选识别已改为**设备类候选**（wear/mobile/wide/pc/web），导入板按
   画布尺寸归组；
 - v1 已支持 artboard/group/text/rect/oval/bitmap/tap flow；symbol/Smart Layout/

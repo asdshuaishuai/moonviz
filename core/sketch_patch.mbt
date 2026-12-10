@@ -780,6 +780,7 @@ pub fn sketch_patch_export(
         warnings,
         lossy,
         dummy,
+        false,
       )
       let parsed = @json.parse(fresh) catch {
         _ => @json.Json::null()

@@ -21,12 +21,13 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   UUIDs / entry order); `sketch-patch-b64` patches the original archive in
   place (unknown JSON fields preserved; mapped layers updated/added/removed).
   v1 maps artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap
-  flows; import also derives a `design_spec` draft (`source:"sketch"`), a
+  flows; `artboard.isFlowHome` becomes `entry_board` (and can be written back on
+  export); import also derives a `design_spec` draft (`source:"sketch"`), a
   `spec_gaps` array (missing keys are never invented) and report-only component
-  candidates. symbols / Smart Layout / free paths / gradients are reported as
-  `lossy` and deferred. Also available as MCP `import_sketch` / `export_sketch`
-  / `patch_sketch` and SDK `@sdk.import_sketch` / `export_sketch` /
-  `patch_sketch`.
+  candidates. symbols / Smart Layout / free paths / gradients / constraints are
+  reported as `lossy` and deferred. Also available as MCP `import_sketch` /
+  `export_sketch` / `patch_sketch` and SDK `@sdk.import_sketch` /
+  `export_sketch` / `patch_sketch`.
 - **0.2.0 review fixes** —
   - Sketch patch write-back: truly empty pages no longer consume an imported
     artboard index (following pages keep their `sk_board_<n>` pairing and are
@@ -40,7 +41,7 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   - `generate_from_doc` now lands the declared `platform_class` canvas size and
     device tag on the generated artboard; `generate` / `generate_multi` accept
     optional `width` / `height` / `device_tag` and resize via `resize_canvas`.
-- Test matrix: default target 453 / `--target native` 473, all green.
+- Test matrix: default target 456 / `--target native` 478, all green.
 
 ## What's New in 0.2.0
 

@@ -12,10 +12,11 @@
 >
 > v1 已支持：artboard、group、text、rectangle/oval、bitmap（data URL）、tap flow、
 > 背景色、基础填充/描边/圆角/透明度/可见性、ZIP 限额与路径穿越拒绝、
-> `design_spec` 识别与令牌落库、原稿补丁回写（flow/未知字段/新增删除、既有
-> bitmap 换图）、确定性导出。
+> `design_spec` 识别与令牌落库、组件/状态识别、`isFlowHome` 入口板识别与导出回写、
+> 原稿补丁回写（flow/未知字段/新增删除、既有 bitmap 换图）、确定性导出。
 > v1 未支持：symbol 覆盖（摊平为 Group + `sketch_symbol_flattened`）、Smart Layout、
-> 自由路径/布尔/蒙版（外接框降级）、渐变/图案（首色 + lossy）、官方 golden fixtures。
+> 自由路径/布尔/蒙版（外接框降级）、渐变/图案（首色 + lossy）、约束迁移
+> （`sketch_constraint_lost`）、官方 golden fixtures。
 > 以下编号沿用原 v2 §7，作为字段参考。
 
 ## 7. Sketch 文件格式互操作（导入 / 修改 / 识别 / 导出）
@@ -148,7 +149,7 @@ Sketch `style` → `NodeStyle`：
 | `symbolMaster.name` | Group 名 | 保留名称，子层递归 |
 | `symbolInstance.overrideValues[]` | — | v1 不解析，整体摊平并上报 |
 | `flow.destinationArtboardID` | `FlowEdge{from,to,trigger}` | 触发统一 `tap:<node>`（v1）；`animationType` 不映射，上报 |
-| `artboard.isFlowHome` | 入口板 | **v1 未实现**；识别按板序取第一块，字段保留待补 |
+| `artboard.isFlowHome` | 入口板 | 识别为 `entry_board`（多标记取首个并告警）；识别/缺口判定按真实入口，导出可回写 |
 | `maintainScrollPosition` | — | 无对应，上报 |
 
 #### 7.2.6 有损项清单（必须随信封上报，空集输出 `[]`）
@@ -172,6 +173,7 @@ Sketch `style` → `NodeStyle`：
 | `sketch_patch_page_without_artboard` | 补丁遇到整页导入板 | 不原地改写 |
 | `sketch_smart_layout_flattened` | `groupLayout`（Smart Layout） | 按绝对定位 |
 | `sketch_text_runs` | 多 run 文本 | 取首 run |
+| `sketch_constraint_lost` | 非默认 `resizingConstraint` / `constrainProportions` | 不迁移约束，按绝对布局 |
 | `sketch_font_embedded` | `fonts/` 有条目 | 忽略字体二进制 |
 | `sketch_constraint_lost` | `resizingConstraint≠0` | 统一 `lt`（v1 暂未逐项上报） |
 - 所有数组空集输出 `[]`；错误信息不得裸拼接。
@@ -226,13 +228,18 @@ detect(ZIP magic PK\x03\x04)
  "device_classes":["mobile"],"warnings":[],"lossy":[],
  "design_spec":{"v":1,"source":"sketch","palette":{},"typography":{},"radius":{}},
  "spec_gaps":["palette.primary"],
+ "entry_board":"sk_board_0","entry_source":"default",
  "recognized":{"v":1,"source":"sketch","components":[],"states":[],
  "unmatched":[],"interaction_gaps":[]}}
 ```
 
 - `boards/nodes/texts/images` 为计数；`device_classes` 为 `wear|mobile|wide|pc|web` 候选；
+- `entry_board` 为入口板（`artboard.isFlowHome`；无标记回退板序第一块），
+  `entry_source` 为 `isFlowHome|default`；多标记取首个并告警
+  `sketch_multiple_flow_home`；
 - `warnings/lossy/spec_gaps` 与 `recognized` 内数组空集一律 `[]`；
-- 导出摘要含 `boards/nodes/images/warnings/lossy`，补丁摘要含
+- 导出摘要含 `boards/nodes/images/entry_board/warnings/lossy`（`entry_board` 为实际
+  写入 `isFlowHome` 的板），补丁摘要含
   `boards/updated/added/removed/warnings/lossy`。
 
 失败错误码（实际实现）：
@@ -344,7 +351,8 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 
 #### 7.4.4 结构与流程识别
 
-- 板序、`flow.destinationArtboardID` → `FlowEdge`；`isFlowHome` v1 未读取（识别按板序取第一块）；
+- 板序、`flow.destinationArtboardID` → `FlowEdge`；`artboard.isFlowHome` →
+  `entry_board`（无标记回退第一块），非入口板才判 `interaction_gaps`；
 - 导航范式：底部 tab / 侧栏 / 顶栏 → `nav` 提示，供 §5 文档生成；
 - 非入口板无出边 flow 且无返回类节点 → 按 norms `norm_back_issues` 判卡死页；
 - 列表行 ≥3 连排无分隔 → 按 norms 第 3 条提示，不自动插节点（识别阶段只报）。
@@ -398,10 +406,11 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
   未知容器降级成的 Group 也会递归回写子层；
 - 未映射的非实底填充（图案/渐变）在 Project `fill=none` 时原样保留并上报
   `sketch_patch_fill_kept`；实底填充被置 none 才清空；
-- **缺口**：`isFlowHome` 入口板未实现；Smart Layout 原样保留但子层 frame
-  可能与约束冲突；无 artboard 的整页导入板只报
-  `sketch_patch_page_without_artboard` 不原地改写；旧图片条目在换图后可能成为
-  孤儿；sidecar `sketch-map` / `content_hash` 未实现（node id 锚定已覆盖匹配需求）。
+- **缺口**：Smart Layout 原样保留但子层 frame 可能与约束冲突；无 artboard 的
+  整页导入板只报 `sketch_patch_page_without_artboard` 不原地改写；
+  换图后旧图片条目保留为孤儿（不主动删除：可能被未建模图层/插件数据引用，
+  保持原稿字节最小改动）；sidecar `sketch-map` / `content_hash` 未实现
+  （node id 锚定已覆盖匹配需求）。
 
 #### 7.5.3 sketch-map（派生 sidecar，v1 暂不需要）
 
@@ -445,12 +454,17 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
   `Compression::Deflate` 或 `Store`；条目序固定（document→meta→user→pages 按板序→
   images 按 hash 序）保证字节稳定。
 - 预览图：v1 不写；Sketch 打开后自行生成（**[派生]**，以实测为准）。
+- 入口板：`sketch_export(..., entry_board=…)` 指定写入 `isFlowHome` 的板；缺省取
+  「无入边 flow 的第一块 → 字典序第一块」，与 runtime 默认起点一致；未知板回退
+  推断并告警 `sketch_entry_board_unknown`。CLI `sketch-export-b64 [board]`、
+  MCP `export_sketch.entry_board` 同参。补丁回写保留原稿既有 `isFlowHome`，
+  新增板写 `false`。
 
 #### 7.6.2 图层发射
 
 | MoonViz | Sketch `_class` | 关键字段 |
 |---|---|---|
-| `ArtboardMeta` | `artboard` | frame、hasBackgroundColor/backgroundColor、isFlowHome（v1 恒 false）、layers |
+| `ArtboardMeta` | `artboard` | frame、hasBackgroundColor/backgroundColor、isFlowHome（由 `entry_board` 决定）、layers |
 | `Frame`（非板根） | `group` | frame、layers、hasClickThrough=false |
 | `Group` | `group` | 同上 |
 | `Rect` | `rectangle`（或 `shapeGroup`+`rectangle`） | frame、fixedRadius、style |

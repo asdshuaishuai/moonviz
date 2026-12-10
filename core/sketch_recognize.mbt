@@ -301,8 +301,12 @@ fn sk_rec_states(
 
 ///|
 /// 识别整个导入项目：组件候选 + 状态候选 + 无出边 flow 板的交互缺口。
+/// `entry_board` 为原稿 isFlowHome 板（缺省取板序第一块），入口板不判缺口。
 /// 输出 JSON（数组空集为 `[]`），供 `sketch_import_summary_json` 复用。
-pub fn sketch_recognize(project : Project) -> String {
+pub fn sketch_recognize(
+  project : Project,
+  entry_board~ : String = "",
+) -> String {
   let hits : Map[String, (String, String)] = Map([])
   let states : Array[String] = []
   let board_ids : Array[String] = []
@@ -376,10 +380,15 @@ pub fn sketch_recognize(project : Project) -> String {
   }
   // 交互缺口：非入口板没有出边 flow（Sketch 不编码手势，只报告）
   let gaps : Array[String] = []
-  let mut first = true
+  let entry = if entry_board != "" && project.artboards.contains(entry_board) {
+    entry_board
+  } else if board_ids.length() > 0 {
+    board_ids[0]
+  } else {
+    ""
+  }
   for bid in board_ids.iter() {
-    if first {
-      first = false
+    if bid == entry {
       continue
     }
     let mut has_out = false

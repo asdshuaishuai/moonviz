@@ -57,6 +57,129 @@ fn sk_test_archive_bytes() -> Bytes {
 }
 
 ///|
+/// 两板归档，可分别给 ART1/ART2 打 isFlowHome（用于入口板识别/回写）。
+fn sk_test_flow_home_archive(first_home : Bool, second_home : Bool) -> Bytes {
+  let art = fn(id : String, name : String, x : Double, home : Bool) -> String {
+    "{\"_class\":\"artboard\",\"do_objectID\":\"" +
+    id +
+    "\",\"name\":\"" +
+    name +
+    "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+    x.to_string() +
+    ",\"y\":0,\"width\":390,\"height\":844}" +
+    (if home { ",\"isFlowHome\":true" } else { "" }) +
+    ",\"layers\":[]}"
+  }
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"Page 1\",\"layers\":[" +
+    art("ART1", "Login", 0.0, first_home) +
+    "," +
+    art("ART2", "Home", 480.0, second_home) +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"}]}"
+  let meta = "{\"version\":123,\"compatibilityVersion\":99}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode(meta)),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page)),
+  ]
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成 sketch 失败：" + e)
+  }
+}
+
+///|
+fn sk_test_has_text(items : Array[String], needle : String) -> Bool {
+  for item in items.iter() {
+    if item.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "sketch: isFlowHome 入口板识别与导出回写" {
+  // 无标记：回退第一块（= runtime 默认起点），来源 default
+  let plain = match sketch_import(sk_test_flow_home_archive(false, false)) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(plain.entry_board, "sk_board_0")
+  assert_eq(plain.entry_source, "default")
+  let plain_summary = sketch_import_summary_json(plain)
+  assert_true(
+    plain_summary.contains("\"entry_board\":\"sk_board_0\""),
+    msg=plain_summary,
+  )
+  assert_true(plain_summary.contains("\"entry_source\":\"default\""))
+  // ART2 标记 isFlowHome：入口跟随标记，而非板序
+  let marked = match sketch_import(sk_test_flow_home_archive(false, true)) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(marked.entry_board, "sk_board_1")
+  assert_eq(marked.entry_source, "isFlowHome")
+  // 交互缺口按真实入口板判定：非入口的板序第一块缺出边被报，入口板豁免
+  assert_true(
+    marked.recognized.contains(
+      "{\"board\":\"sk_board_0\",\"missing\":[\"outgoing_flow\"]}",
+    ),
+    msg=marked.recognized,
+  )
+  assert_false(
+    marked.recognized.contains(
+      "{\"board\":\"sk_board_1\",\"missing\":[\"outgoing_flow\"]}",
+    ),
+    msg=marked.recognized,
+  )
+  assert_true(
+    sketch_import_summary_json(marked).contains("\"entry_board\":\"sk_board_1\""),
+  )
+  // 导出默认：无 flow 时字典序第一块（与 runtime 默认一致）
+  let auto = match sketch_export(marked.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  assert_eq(auto.entry_board, "sk_board_0")
+  let auto_back = match sketch_import(auto.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(auto_back.entry_board, "sk_board_0")
+  // 显式入口：isFlowHome 回写到指定板，再导入保持
+  let explicit = match sketch_export(marked.project, entry_board="sk_board_1") {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  assert_eq(explicit.entry_board, "sk_board_1")
+  assert_true(
+    sketch_export_summary_json(explicit).contains("\"entry_board\":\"sk_board_1\""),
+  )
+  let explicit_back = match sketch_import(explicit.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(explicit_back.entry_board, "sk_board_1")
+  assert_eq(explicit_back.entry_source, "isFlowHome")
+  // 未知入口：告警并回退推断
+  let fallback = match sketch_export(marked.project, entry_board="nope") {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  assert_eq(fallback.entry_board, "sk_board_0")
+  assert_true(sk_test_has_text(fallback.warnings, "sketch_entry_board_unknown"))
+  // 多个 isFlowHome：取第一个并告警
+  let multi = match sketch_import(sk_test_flow_home_archive(true, true)) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(multi.entry_board, "sk_board_0")
+  assert_true(sk_test_has_text(multi.warnings, "sketch_multiple_flow_home"))
+}
+
+///|
 fn sk_find_node_by_name(doc : Document, want : String) -> Node? {
   for id in doc.nodes.keys() {
     match doc.nodes.get(id) {
@@ -1031,9 +1154,11 @@ test "sketch: 渐变/图案/多填充导入上报 lossy key" {
     "},{\"isEnabled\":true,\"fillType\":0,\"color\":" +
     blue +
     "}]}}"
-  let data = sk_test_archive_custom(grad + "," + pat + "," + multi, [
-    ("fonts/test.ttf", @utf8.encode("fake-font")),
-  ])
+  let constrained = "{\"_class\":\"rectangle\",\"do_objectID\":\"CON1\",\"name\":\"Constrained\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":160,\"width\":100,\"height\":40,\"constrainProportions\":true},\"resizingConstraint\":12,\"style\":{\"fills\":[]}}"
+  let data = sk_test_archive_custom(
+    grad + "," + pat + "," + multi + "," + constrained,
+    [("fonts/test.ttf", @utf8.encode("fake-font"))],
+  )
   let imported = match sketch_import(data) {
     Ok(r) => r
     Err(e) => fail("导入失败：" + e)
@@ -1042,6 +1167,8 @@ test "sketch: 渐变/图案/多填充导入上报 lossy key" {
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_pattern_fill"))
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_multi_fill"))
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_font_embedded"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_constraint_lost: Constrained"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_constraint_lost: Constrained (proportions)"))
 }
 
 ///|

@@ -16,6 +16,10 @@ pub(all) struct SketchImportResult {
   spec_gaps : Array[String]
   /// 组件/交互识别（只报告：components/unmatched/interaction_gaps）
   recognized : String
+  /// 入口板：原稿 isFlowHome 标记的板；无标记时回退第一块（= runtime 默认）
+  entry_board : String
+  /// 入口来源："isFlowHome" | "default"
+  entry_source : String
 }
 
 ///|
@@ -174,6 +178,17 @@ fn sk_import_layer(
   sk_note_fill_lossy(layer, name, lossy)
   match sk_jobj(layer, "groupLayout") {
     Some(_) => lossy.push("sketch_smart_layout_flattened: " + name)
+    None => ()
+  }
+  // 布局约束不进 Project：非默认 resizingConstraint（63）与锁定比例上报。
+  if sk_jnum(layer, "resizingConstraint", fallback=63.0) != 63.0 {
+    lossy.push("sketch_constraint_lost: " + name)
+  }
+  match sk_jobj(layer, "frame") {
+    Some(f) =>
+      if sk_jbool(f, "constrainProportions", fallback=false) {
+        lossy.push("sketch_constraint_lost: " + name + " (proportions)")
+      }
     None => ()
   }
   let kind = match cls {
@@ -338,6 +353,10 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   let boards : Array[SkBoardInput] = []
   let object_map : Map[String, String] = Map([])
   let mut board_index = 0
+  // 入口板：Sketch 用 artboard.isFlowHome 指定原型起点；多个标记只取首个并告警
+  let mut entry_board = ""
+  let mut entry_source = "default"
+  let mut entry_conflict = false
   // 第一遍：建板 + objectID → board id
   for file in page_files.iter() {
     let page = match archive.json(file) {
@@ -375,6 +394,14 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
       if object_id != "" {
         object_map.set(object_id, bid)
       }
+      if sk_jbool(layer, "isFlowHome", fallback=false) {
+        if entry_board == "" {
+          entry_board = bid
+          entry_source = "isFlowHome"
+        } else {
+          entry_conflict = true
+        }
+      }
       boards.push({
         page_name,
         board_name,
@@ -405,6 +432,15 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   }
   if boards.length() == 0 {
     return Err("sketch_no_artboards")
+  }
+  if entry_conflict {
+    warnings.push(
+      "sketch_multiple_flow_home: 多个 artboard.isFlowHome，取第一个 " + entry_board,
+    )
+  }
+  if entry_board == "" {
+    entry_board = boards[0].bid
+    entry_source = "default"
   }
   // 第二遍：导入图层 + flow
   let flows : Array[(String, String, String)] = []
@@ -502,7 +538,7 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   // spec 令牌同步落到 DesignTokens：comply/generate 按同一份配色判定，
   // 不再拿默认主题调色板去判导入稿。
   let _ = project.apply_spec_tokens(design_spec)
-  let recognized = sketch_recognize(project)
+  let recognized = sketch_recognize(project, entry_board=entry_board)
   Ok({
     project,
     boards: boards.length(),
@@ -515,6 +551,8 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
     design_spec,
     spec_gaps,
     recognized,
+    entry_board,
+    entry_source,
   })
 }
 
@@ -555,7 +593,11 @@ pub fn sketch_import_summary_json(result : SketchImportResult) -> String {
   result.design_spec +
   ",\"spec_gaps\":[" +
   gaps.join(",") +
-  "],\"recognized\":" +
+  "],\"entry_board\":\"" +
+  json_escape(result.entry_board) +
+  "\",\"entry_source\":\"" +
+  json_escape(result.entry_source) +
+  "\",\"recognized\":" +
   result.recognized +
   "}"
 }

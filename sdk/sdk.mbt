@@ -93,8 +93,12 @@ pub fn import_sketch(data : Bytes) -> Result[@core.SketchImportResult, String] {
 
 ///|
 /// 把当前 Project 重新生成 `.sketch` 字节（确定性 UUID/条目序）。
-pub fn export_sketch(p : @core.Project) -> Result[@core.SketchExportResult, String] {
-  @core.sketch_export(p)
+/// `entry_board` 指定写入 `isFlowHome` 的板；缺省推断原型根。
+pub fn export_sketch(
+  p : @core.Project,
+  entry_board~ : String = "",
+) -> Result[@core.SketchExportResult, String] {
+  @core.sketch_export(p, entry_board=entry_board)
 }
 
 ///|

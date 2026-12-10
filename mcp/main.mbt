@@ -520,7 +520,13 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       }
     }
     "export_sketch" => {
-      match @core.sketch_export(g_project) {
+      let entry = extract_arg_string(request_line, "entry_board")
+      let exported = if entry == "" {
+        @core.sketch_export(g_project)
+      } else {
+        @core.sketch_export(g_project, entry_board=entry)
+      }
+      match exported {
         Err(e) => err_json(e)
         Ok(result) => {
           let summary = @core.sketch_export_summary_json(result)

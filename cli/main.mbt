@@ -459,7 +459,13 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
       }
     }
     "sketch-export-b64" => {
-      match @core.sketch_export(p) {
+      let entry = if parts.length() >= 2 { parts[1] } else { "" }
+      let exported = if entry == "" {
+        @core.sketch_export(p)
+      } else {
+        @core.sketch_export(p, entry_board=entry)
+      }
+      match exported {
         Err(e) => cli_err(e)
         Ok(result) => {
           let summary = @core.sketch_export_summary_json(result)
@@ -1536,7 +1542,8 @@ fn cli_help() -> String {
   "  load-mbt-b64 <b64> Load a complete .mbt.md into the temporary engine cache\n" +
   "  sketch-import-b64 <b64> Import a .sketch archive into the session (docs/14)\n" +
   "  sketch-inspect-b64 <b64> Recognize a .sketch archive without loading it\n" +
-  "  sketch-export-b64    Export the current project as a .sketch archive (base64)\n" +
+  "  sketch-export-b64 [board] Export the current project as a .sketch archive (base64);\n" +
+  "                       optional board id is written as isFlowHome\n" +
   "  sketch-patch-b64 <b64> Patch the original .sketch archive with the session project\n" +
   "  export-mbt-human      Canonical MBT after HumanGate validation\n" +
   "  export-mbt-agent      Canonical MBT after AgentGate validation\n" +

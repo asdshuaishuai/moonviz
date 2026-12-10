@@ -9,6 +9,8 @@ pub(all) struct SketchExportResult {
   images : Int
   warnings : Array[String]
   lossy : Array[String]
+  /// 写入 isFlowHome 的板 id（Sketch 原型起点）
+  entry_board : String
 }
 
 ///|
@@ -362,6 +364,7 @@ fn sk_export_artboard(
   warnings : Array[String],
   lossy : Array[String],
   counters : Array[Int],
+  is_entry : Bool,
 ) -> (String, String) {
   let ab = match project.artboards.get(bid) {
     None => abort("sketch_export: unknown artboard " + bid)
@@ -431,14 +434,21 @@ fn sk_export_artboard(
     bg +
     ",\"layers\":[" +
     layers.join(",") +
-    "],\"isFlowHome\":false,\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":1}}" +
+    "],\"isFlowHome\":" +
+    (if is_entry { "true" } else { "false" }) +
+    ",\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":1}}" +
     ",\"isVisible\":true,\"isLocked\":false,\"rotation\":0,\"resizingConstraint\":63}"
   (uuid, layer)
 }
 
 ///|
 /// Project → .sketch 字节（再生成语义）。
-pub fn sketch_export(project : Project) -> Result[SketchExportResult, String] {
+/// `entry_board` 指定写入 `isFlowHome` 的板；缺省按「第一条无入边 flow 的板 →
+/// 字典序第一块」推断，与 runtime 默认起点（第一块）对齐。
+pub fn sketch_export(
+  project : Project,
+  entry_board~ : String = "",
+) -> Result[SketchExportResult, String] {
   if project.artboards.length() == 0 {
     return Err("sketch_no_artboards")
   }
@@ -465,6 +475,37 @@ pub fn sketch_export(project : Project) -> Result[SketchExportResult, String] {
       }
     }
   }
+  // 入口板：显式参数优先；否则取第一条无入边 flow 的板（原型根），
+  // 全都有入边（成环）时回退字典序第一块。
+  let entry : String = if entry_board != "" {
+    if project.artboards.contains(entry_board) {
+      entry_board
+    } else {
+      warnings.push("sketch_entry_board_unknown: " + entry_board)
+      ""
+    }
+  } else {
+    ""
+  }
+  let resolved_entry : String = if entry != "" {
+    entry
+  } else {
+    let mut found = ""
+    for bid in artboard_ids.iter() {
+      let mut has_in = false
+      for edge in project.flows.iter() {
+        if edge.to == bid {
+          has_in = true
+          break
+        }
+      }
+      if !has_in {
+        found = bid
+        break
+      }
+    }
+    if found == "" { artboard_ids[0] } else { found }
+  }
   let mut offset = 0.0
   for bid in artboard_ids.iter() {
     let (uuid, layer_json) = sk_export_artboard(
@@ -477,6 +518,7 @@ pub fn sketch_export(project : Project) -> Result[SketchExportResult, String] {
       warnings,
       lossy,
       counters,
+      bid == resolved_entry,
     )
     let ab = project.artboards.get(bid).unwrap()
     artboard_jsons.push(layer_json)
@@ -547,6 +589,7 @@ pub fn sketch_export(project : Project) -> Result[SketchExportResult, String] {
     images: image_order.length(),
     warnings,
     lossy,
+    entry_board: resolved_entry,
   })
 }
 
@@ -568,7 +611,9 @@ pub fn sketch_export_summary_json(result : SketchExportResult) -> String {
   result.images.to_string() +
   ",\"bytes\":" +
   result.bytes.length().to_string() +
-  ",\"warnings\":[" +
+  ",\"entry_board\":\"" +
+  json_escape(result.entry_board) +
+  "\",\"warnings\":[" +
   warnings.join(",") +
   "],\"lossy\":[" +
   lossy.join(",") +

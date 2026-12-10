@@ -401,3 +401,69 @@ test "flow CLI：分板过渡参数与未知过渡报错" {
   assert_true(flows.contains("\"transition\":\"modal_present\""), msg=flows)
   assert_true(flows.contains("\"transition\":\"push\""), msg=flows)
 }
+
+///|
+/// 两板 .sketch（ART2 标 isFlowHome）的 base64，供 sketch 传输层测试。
+fn cli_sketch_b64() -> String {
+  let art = fn(id : String, name : String, x : Double, home : Bool) -> String {
+    "{\"_class\":\"artboard\",\"do_objectID\":\"" +
+    id +
+    "\",\"name\":\"" +
+    name +
+    "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+    x.to_string() +
+    ",\"y\":0,\"width\":390,\"height\":844}" +
+    (if home { ",\"isFlowHome\":true" } else { "" }) +
+    ",\"layers\":[]}"
+  }
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"Page 1\",\"layers\":[" +
+    art("ART1", "Login", 0.0, false) +
+    "," +
+    art("ART2", "Home", 480.0, true) +
+    "]}"
+  let entries : Array[(String, Bytes)] = [
+    (
+      "document.json",
+      @utf8.encode("{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"}]}"),
+    ),
+    ("meta.json", @utf8.encode("{\"version\":123,\"compatibilityVersion\":99}")),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page)),
+  ]
+  let bytes = match @core.sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成 sketch 失败：" + e)
+  }
+  @base64.encode(bytes.exact_view())
+}
+
+///|
+test "sketch CLI：inspect/import/export/patch 处理器与错误通道" {
+  let b64 = cli_sketch_b64()
+  let p = @core.Project::new()
+  // inspect 只读，不替换会话项目
+  let inspected = cli_exec(p, "sketch-inspect-b64 " + b64)
+  assert_true(inspected.contains("\"ok\":true"), msg=inspected)
+  assert_true(inspected.contains("\"entry_board\":\"sk_board_1\""), msg=inspected)
+  assert_true(inspected.contains("\"entry_source\":\"isFlowHome\""), msg=inspected)
+  assert_eq(p.artboards.length(), 0)
+  // import 替换会话项目
+  let imported = cli_exec(p, "sketch-import-b64 " + b64)
+  assert_true(imported.contains("\"revision\":"), msg=imported)
+  assert_true(imported.contains("\"boards\":2"), msg=imported)
+  assert_eq(p.artboards.length(), 2)
+  // export 第二参指定 isFlowHome
+  let exported = cli_exec(p, "sketch-export-b64 sk_board_1")
+  assert_true(exported.contains("\"ok\":true"), msg=exported)
+  assert_true(exported.contains("\"entry_board\":\"sk_board_1\""), msg=exported)
+  assert_true(exported.contains("\"b64\":\""), msg=exported)
+  // patch 以原稿为底
+  let patched = cli_exec(p, "sketch-patch-b64 " + b64)
+  assert_true(patched.contains("\"ok\":true"), msg=patched)
+  assert_true(patched.contains("\"b64\":\""), msg=patched)
+  // 错误通道
+  let bad = cli_exec(p, "sketch-import-b64 not-base64!")
+  assert_true(bad.contains("sketch_transport_invalid_base64"), msg=bad)
+  let empty = cli_exec(@core.Project::new(), "sketch-export-b64")
+  assert_true(empty.contains("sketch_no_artboards"), msg=empty)
+}
