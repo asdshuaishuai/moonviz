@@ -330,6 +330,69 @@ fn sk_patch_image_ref(
 }
 
 ///|
+/// 原稿图层子树的导入节点数：与 sk_import_layer 的递归口径一致
+///（text/bitmap/矩形/自由路径不吸收子层；group/未知容器递归）。
+fn sk_patch_original_layer_count(layer : @json.Json) -> Int {
+  let cls = sk_jclass(layer)
+  let recurse = match cls {
+    "text" | "bitmap" | "rectangle" | "oval" | "shapeGroup" | "shapePath" |
+    "line" | "triangle" | "polygon" | "star" => false
+    _ => true
+  }
+  if !recurse {
+    return 1
+  }
+  let mut n = 1
+  for child in sk_jarr(layer, "layers").iter() {
+    n = n + sk_patch_original_layer_count(child)
+  }
+  n
+}
+
+///|
+/// 原稿画板子树：画板自身 + 全部导入图层（用于整板删除计数）。
+fn sk_patch_original_artboard_count(layer : @json.Json) -> Int {
+  let mut n = 1
+  for child in sk_jarr(layer, "layers").iter() {
+    n = n + sk_patch_original_layer_count(child)
+  }
+  n
+}
+
+///|
+/// Project 子树节点数（含自身）。
+fn sk_patch_project_count(doc : Document, id : String) -> Int {
+  match doc.nodes.get(id) {
+    None => 0
+    Some(n) => {
+      let mut count = 1
+      for cid in n.children.iter() {
+        count = count + sk_patch_project_count(doc, cid)
+      }
+      count
+    }
+  }
+}
+
+///|
+/// 与导入侧 sk_import_node_id 同规：同名 base 首次原样，后续 `_1`/`_2`。
+/// 补丁按原稿遍历顺序消费，因此重复 do_objectID 的两个图层能分别命中
+/// 导入时分配的 sk_id / sk_id_1。
+fn sk_patch_allocate_id(base : String, used : Map[String, Bool]) -> String {
+  if !used.contains(base) {
+    used.set(base, true)
+    return base
+  }
+  let mut i = 1
+  while used.contains(base + "_" + i.to_string()) {
+    i = i + 1
+  }
+  let id = base + "_" + i.to_string()
+  used.set(id, true)
+  id
+}
+
+///|
 fn sk_patch_layer(
   doc : Document,
   rects : Map[String, Rect],
@@ -338,29 +401,29 @@ fn sk_patch_layer(
   layer : @json.Json,
   board_id : String,
   flow_map : Map[String, String],
-  seen : Map[String, Bool],
+  used_ids : Map[String, Bool],
   images : Map[String, Bytes],
   image_order : Array[String],
   counters : Array[Int],
   warnings : Array[String],
   lossy : Array[String],
-) -> @json.Json? {
+) -> (String, @json.Json)? {
   let oid = sk_jstr(layer, "do_objectID")
   // 无 objectID 时用导入侧同款结构路径锚定，原地回写而不是删除后重发
-  let nid = if oid == "" {
+  let base = if oid == "" {
     sanitize_id("sk_path_" + path)
   } else {
     sanitize_id("sk_" + oid)
   }
+  let nid = sk_patch_allocate_id(base, used_ids)
   let node : Node? = doc.nodes.get(nid)
   match node {
     None => {
-      // 原稿图层在当前 Project 中已删除（或从未映射）
-      counters[2] = counters[2] + 1
+      // 原稿图层在当前 Project 中已删除（或从未映射）：按整棵子树计数
+      counters[2] = counters[2] + sk_patch_original_layer_count(layer)
       None
     }
     Some(n) => {
-      seen.set(nid, true)
       counters[0] = counters[0] + 1
       let is_text = match n.kind {
         Text => true
@@ -416,7 +479,7 @@ fn sk_patch_layer(
       }
       if recurse {
         let children = sk_jarr(layer, "layers")
-        let out : Array[@json.Json] = []
+        let mapped : Map[String, @json.Json] = Map([])
         let mut idx = 0
         for child in children.iter() {
           match sk_patch_layer(
@@ -427,45 +490,50 @@ fn sk_patch_layer(
             child,
             board_id,
             flow_map,
-            seen,
+            used_ids,
             images,
             image_order,
             counters,
             warnings,
             lossy,
           ) {
-            Some(j) => out.push(j)
+            Some((child_id, j)) => mapped.set(child_id, j)
             None => ()
           }
           idx = idx + 1
         }
-        // 新增节点：Project 中存在、原稿没有的 child
+        // 按 Project 的 children 顺序发射：reorder 回写、删除项丢弃、
+        // 新增节点（原稿没有）在正确位置即时导出。
+        let out : Array[@json.Json] = []
         for cid in n.children.iter() {
-          if seen.get(cid) is None {
-            let dummy : Array[Int] = [0]
-            let fresh = sk_export_node(
-              doc,
-              cid,
-              board_id,
-              rects,
-              nid,
-              flow_map,
-              images,
-              image_order,
-              warnings,
-              lossy,
-              dummy,
-            )
-            let parsed = @json.parse(fresh) catch {
-              _ => @json.Json::null()
+          match mapped.get(cid) {
+            Some(j) => out.push(j)
+            None => {
+              let dummy : Array[Int] = [0]
+              let fresh = sk_export_node(
+                doc,
+                cid,
+                board_id,
+                rects,
+                nid,
+                flow_map,
+                images,
+                image_order,
+                warnings,
+                lossy,
+                dummy,
+              )
+              let parsed = @json.parse(fresh) catch {
+                _ => @json.Json::null()
+              }
+              out.push(parsed)
+              counters[1] = counters[1] + sk_patch_project_count(doc, cid)
             }
-            out.push(parsed)
-            counters[1] = counters[1] + 1
           }
         }
         m.set("layers", @json.Json::array(out))
       }
-      Some(@json.Json::object(m))
+      Some((nid, @json.Json::object(m)))
     }
   }
 }
@@ -476,6 +544,7 @@ fn sk_patch_artboard(
   bid : String,
   board_object_ids : Map[String, String],
   layer : @json.Json,
+  used_ids : Map[String, Bool],
   images : Map[String, Bytes],
   image_order : Array[String],
   counters : Array[Int],
@@ -517,8 +586,7 @@ fn sk_patch_artboard(
     }
   }
   let rects = solve(ab.doc).rects
-  let seen : Map[String, Bool] = Map([])
-  let out : Array[@json.Json] = []
+  let mapped : Map[String, @json.Json] = Map([])
   let mut idx = 0
   for child in sk_jarr(layer, "layers").iter() {
     match sk_patch_layer(
@@ -529,40 +597,46 @@ fn sk_patch_artboard(
       child,
       bid,
       flow_map,
-      seen,
+      used_ids,
       images,
       image_order,
       counters,
       warnings,
       lossy,
     ) {
-      Some(j) => out.push(j)
+      Some((child_id, j)) => mapped.set(child_id, j)
       None => ()
     }
     idx = idx + 1
   }
   counters[0] = counters[0] + 1
+  // 按 Project root.children 顺序发射，回写 reorder；原稿有但 Project 无的
+  // 图层已在 sk_patch_layer 中计入 removed，不再输出；新增节点即时导出。
+  let out : Array[@json.Json] = []
   for cid in root.children.iter() {
-    if seen.get(cid) is None {
-      let dummy : Array[Int] = [0]
-      let fresh = sk_export_node(
-        ab.doc,
-        cid,
-        bid,
-        rects,
-        ab.doc.root_id,
-        flow_map,
-        images,
-        image_order,
-        warnings,
-        lossy,
-        dummy,
-      )
-      let parsed = @json.parse(fresh) catch {
-        _ => @json.Json::null()
+    match mapped.get(cid) {
+      Some(j) => out.push(j)
+      None => {
+        let dummy : Array[Int] = [0]
+        let fresh = sk_export_node(
+          ab.doc,
+          cid,
+          bid,
+          rects,
+          ab.doc.root_id,
+          flow_map,
+          images,
+          image_order,
+          warnings,
+          lossy,
+          dummy,
+        )
+        let parsed = @json.parse(fresh) catch {
+          _ => @json.Json::null()
+        }
+        out.push(parsed)
+        counters[1] = counters[1] + sk_patch_project_count(ab.doc, cid)
       }
-      out.push(parsed)
-      counters[1] = counters[1] + 1
     }
   }
   m.set("layers", @json.Json::array(out))
@@ -685,6 +759,8 @@ pub fn sketch_patch_export(
   let counters : Array[Int] = [0, 0, 0]
   let imported = sk_patch_imported_boards(project)
   let used : Map[String, Bool] = Map([])
+  // 导入侧 ID 分配顺序（重复 do_objectID 的 _1/_2 后缀）在补丁侧重放
+  let imported_ids : Map[String, Bool] = Map([])
   let page_files = sk_page_files(archive, warnings)
   if page_files.length() == 0 {
     return Err("sketch_no_pages")
@@ -742,6 +818,7 @@ pub fn sketch_patch_export(
               bid,
               board_object_ids,
               layer,
+              imported_ids,
               images,
               image_order,
               counters,
@@ -751,7 +828,7 @@ pub fn sketch_patch_export(
             ),
           )
         }
-        None => counters[2] = counters[2] + 1
+        None => counters[2] = counters[2] + sk_patch_original_artboard_count(layer)
       }
     }
     // 整页导入（无 artboard 且有图层）的板：不原地改写，报缺口并占位。
@@ -820,7 +897,8 @@ pub fn sketch_patch_export(
       out.push(parsed)
       last_page_added.push((uuid, ab.name))
       max_right = max_right + ab.width + 100.0
-      counters[1] = counters[1] + 1
+      let board_count = sk_patch_project_count(ab.doc, ab.doc.root_id)
+      counters[1] = counters[1] + (if board_count > 0 { board_count } else { 1 })
     }
     m.set("layers", @json.Json::array(out))
     patched.set(last_page_file, @json.Json::object(m).stringify())

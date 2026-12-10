@@ -1562,3 +1562,142 @@ test "sketch: 颜色 alpha 与 context opacity 相乘落入节点 opacity" {
   }
   assert_eq(tn.style.opacity, 0.4)
 }
+
+///|
+test "sketch: 补丁按 Project children 顺序回写 reorder" {
+  let a = "{\"_class\":\"rectangle\",\"do_objectID\":\"RA\",\"name\":\"A\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":40},\"style\":{\"fills\":[]}}"
+  let b = "{\"_class\":\"rectangle\",\"do_objectID\":\"RB\",\"name\":\"B\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":50,\"width\":100,\"height\":40},\"style\":{\"fills\":[]}}"
+  let data = sk_test_archive_custom(a + "," + b, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let na = match sk_find_node_by_name(doc, "A") {
+    Some(n) => n
+    None => fail("缺 A")
+  }
+  // A 原在 B 之前；front 后 Project 顺序应为 B、A
+  match imported.project.reorder_node(
+    artboard="sk_board_0",
+    node_id=na.id,
+    order="front",
+  ) {
+    Ok(_) => ()
+    Err(e) => fail("reorder 失败：" + e)
+  }
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let root = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = root.nodes.get(root.root_id).unwrap()
+  assert_eq(rn.children.length(), 2)
+  assert_eq(root.nodes.get(rn.children[0]).unwrap().name, "B")
+  assert_eq(root.nodes.get(rn.children[1]).unwrap().name, "A")
+}
+
+///|
+test "sketch: 补丁按导入规则反查重复 do_objectID 的 _1 后缀" {
+  let t1 = "{\"_class\":\"text\",\"do_objectID\":\"DUP1\",\"name\":\"First\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"One\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":3,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}}}}]}}"
+  let t2 = "{\"_class\":\"text\",\"do_objectID\":\"DUP1\",\"name\":\"Second\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":30,\"width\":100,\"height\":24},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Two\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":3,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}}}}]}}"
+  let data = sk_test_archive_custom(t1 + "," + t2, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  assert_true(doc.nodes.contains("sk_dup1"))
+  assert_true(doc.nodes.contains("sk_dup1_1"))
+  let n1 = match sk_find_node_by_name(doc, "First") {
+    Some(n) => n
+    None => fail("缺 First")
+  }
+  let n2 = match sk_find_node_by_name(doc, "Second") {
+    Some(n) => n
+    None => fail("缺 Second")
+  }
+  let _ = doc.update_node(n1.id, fn(n) { { ..n, text: "Changed1", } })
+  let _ = doc.update_node(n2.id, fn(n) { { ..n, text: "Changed2", } })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let doc2 = again.project.artboards.get("sk_board_0").unwrap().doc
+  assert_true(sk_find_text(doc2, "Changed1"))
+  assert_true(sk_find_text(doc2, "Changed2"))
+}
+
+///|
+test "sketch: 补丁 added/removed 递归统计子树" {
+  let c1 = "{\"_class\":\"rectangle\",\"do_objectID\":\"C1\",\"name\":\"C1\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":40,\"height\":20},\"style\":{\"fills\":[]}}"
+  let c2 = "{\"_class\":\"rectangle\",\"do_objectID\":\"C2\",\"name\":\"C2\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":30,\"width\":40,\"height\":20},\"style\":{\"fills\":[]}}"
+  let g = "{\"_class\":\"group\",\"do_objectID\":\"G1\",\"name\":\"G\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"layers\":[" +
+    c1 +
+    "," +
+    c2 +
+    "]}"
+  let data = sk_test_archive_custom(g, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  // 删除含 2 子层的组：removed 应计 3（旧实现只计 1）
+  let ng = match sk_find_node_by_name(doc, "G") {
+    Some(n) => n
+    None => fail("缺 G")
+  }
+  match imported.project.delete_node(artboard="sk_board_0", node_id=ng.id) {
+    Ok(_) => ()
+    Err(e) => fail("删除失败：" + e)
+  }
+  let removed = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(removed.removed, 3)
+  // 反向：新组 + 2 子层，added 应计 3
+  let imported2 = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc2 = imported2.project.artboards.get("sk_board_0").unwrap().doc
+  let added_g = {
+    ..Node::make("new_g", Group),
+    name: "NewG",
+    width: Fixed(100.0),
+    height: Fixed(100.0),
+    x: Fixed(10.0),
+    y: Fixed(10.0),
+  }
+  let _ = doc2.insert_node(added_g, doc2.root_id)
+  let added_c1 = {
+    ..Node::make("new_c1", Rect),
+    name: "NewC1",
+    width: Fixed(20.0),
+    height: Fixed(20.0),
+  }
+  let added_c2 = {
+    ..Node::make("new_c2", Rect),
+    name: "NewC2",
+    width: Fixed(20.0),
+    height: Fixed(20.0),
+    y: Fixed(30.0),
+  }
+  let _ = doc2.insert_node(added_c1, "new_g")
+  let _ = doc2.insert_node(added_c2, "new_g")
+  let added = match sketch_patch_export(data, imported2.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(added.added, 3)
+}
