@@ -1235,7 +1235,7 @@ test "sketch: 补丁更新既有 bitmap 的图片数据与引用" {
 
 ///|
 test "sketch: 补丁递归 symbol/未知容器子层" {
-  let label = "{\"_class\":\"text\",\"do_objectID\":\"SYMTXT\",\"name\":\"Label\",\"frame\":{\"_class\":\"rect\",\"x\":8,\"y\":8,\"width\":100,\"height\":24},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Label\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":5,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}}}}]}}"
+  let label = "{\"_class\":\"text\",\"do_objectID\":\"SYMTXT\",\"name\":\"Label\",\"frame\":{\"_class\":\"rect\",\"x\":8,\"y\":8,\"width\":100,\"height\":24},\"textBehaviour\":0,\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Label\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":5,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}}}}]}}"
   let symbol = "{\"_class\":\"symbolMaster\",\"do_objectID\":\"SYM1\",\"symbolID\":\"SYMID\",\"name\":\"Symbol\",\"frame\":{\"_class\":\"rect\",\"x\":20,\"y\":40,\"width\":160,\"height\":80},\"layers\":[" +
     label +
     "]}"
@@ -1269,6 +1269,8 @@ test "sketch: 补丁递归 symbol/未知容器子层" {
     Err(e) => fail(e)
   }
   assert_true(page_s.contains("\"string\":\"Changed\""), msg=page_s)
+  // 导入落 Fixed/Fixed；补丁按 Project SizeSpec 修正原稿 Flexible 行为
+  assert_true(page_s.contains("\"textBehaviour\":2"), msg=page_s)
 }
 
 ///|

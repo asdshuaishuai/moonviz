@@ -431,7 +431,8 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
   重复 `do_objectID` 按导入顺序复用 `_1`/`_2` 后缀，补丁按同序消费，不会把两个
   原稿图层写到同一 Project 节点；
 - 映射层：覆盖 frame（求解后相对坐标）/ 样式（实色填充、描边、透明度）/
-  文本（字符串、字号、颜色、对齐）/ 圆角 / 显隐 / 旋转；
+  文本（字符串、字号、颜色、对齐、按 SizeSpec 修正 `textBehaviour`）/ 圆角 /
+  显隐 / 旋转；
 - 原稿有、Project 无 → 移除（`removed` 递归计整棵子树）；Project 有、原稿无 →
   按 Project `children` 位置插入（新 UUID，`added` 递归计子树）；已有图层按
   `children` 顺序发射，`reorder` 的 z-order 变化会回写；

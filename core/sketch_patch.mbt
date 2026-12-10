@@ -213,6 +213,12 @@ fn sk_patch_style(
 fn sk_patch_text(layer : @json.Json, node : Node) -> Map[String, @json.Json] {
   let m = sk_patch_obj_copy(Some(layer))
   m.set("name", @json.Json::string(node.name))
+  // Project 的 SizeSpec 是权威：固定尺寸文本写 2，避免原稿 Flexible 在
+  // Sketch 打开时按字体实测重排；Hug 文本仍允许自适应。
+  m.set(
+    "textBehaviour",
+    @json.Json::number(sk_text_behaviour(node).to_double()),
+  )
   match sk_jobj(layer, "attributedString") {
     Some(astr_j) => {
       let astr = sk_patch_obj_copy(Some(astr_j))
