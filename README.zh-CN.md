@@ -18,7 +18,9 @@
   `artboard.isFlowHome` 识别为 `entry_board`（导出可回写原型起点）；同时识别
   `design_spec` 草案（`source:"sketch"`）、`spec_gaps` 缺口数组（缺失键
   不臆造）与只读组件候选。Smart Layout/Flex 的 `groupLayout` 静态映射为
-  `Frame`+`StackLayout`（可完整表达时回写 Smart Layout）；symbol/自由路径/
+  `Frame`+`StackLayout`（可完整表达时回写 Smart Layout）；symbol 实例按
+  跨页 master 索引展开（实例 `scale`、直接子层文本 override、背景色、
+  循环/深度/节点预算守卫），定义子树里的嵌套实例保持静态；自由路径/
   渐变/约束仍按 `lossy` 上报并后置。同时提供 MCP `import_sketch`/
   `export_sketch`/`patch_sketch` 与 SDK `@sdk.import_sketch`/`export_sketch`/
   `patch_sketch`。
@@ -32,7 +34,7 @@
   - `generate_from_doc` 按声明 `platform_class` 落画布尺寸与设备标签；
     `generate`/`generate_multi` 新增可选 `width`/`height`/`device_tag`，
     经 `resize_canvas` 强制对齐。
-- 测试矩阵：默认目标 480 / `--target native` 504，全绿。
+- 测试矩阵：默认目标 495 / `--target native` 519，全绿。
 
 ## 0.2.0 新特性
 

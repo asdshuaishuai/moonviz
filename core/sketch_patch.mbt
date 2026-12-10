@@ -337,12 +337,13 @@ fn sk_patch_image_ref(
 
 ///|
 /// 原稿图层子树的导入节点数：与 sk_import_layer 的递归口径一致
-///（text/bitmap/矩形/自由路径不吸收子层；group/未知容器递归）。
+///（text/bitmap/矩形/自由路径不吸收子层；symbolInstance 的 layers 是展开
+/// 产物而非原稿子层，导入侧不读取，因此恒按 1 计；group/未知容器递归）。
 fn sk_patch_original_layer_count(layer : @json.Json) -> Int {
   let cls = sk_jclass(layer)
   let recurse = match cls {
     "text" | "bitmap" | "rectangle" | "oval" | "shapeGroup" | "shapePath" |
-    "line" | "triangle" | "polygon" | "star" => false
+    "line" | "triangle" | "polygon" | "star" | "symbolInstance" => false
     _ => true
   }
   if !recurse {
@@ -399,6 +400,110 @@ fn sk_patch_allocate_id(base : String, used : Map[String, Bool]) -> String {
 }
 
 ///|
+/// flow 回写的唯一事实源：project.flows 决定保留/改向/删除。通用路径、
+/// symbolInstance 的保留分支与扁平化分支都必须调用本函数，不能各自复制
+///（detached 分支尤其不能因为 obj_copy 保留了旧 flow 就跳过）。
+fn sk_patch_apply_flow(
+  flow_map : Map[String, String],
+  m : Map[String, @json.Json],
+  nid : String,
+) -> Unit {
+  match flow_map.get(nid) {
+    Some(dest) => {
+      let f = sk_patch_field_obj(m, "flow")
+      f.set("_class", @json.Json::string("flowConnection"))
+      f.set("destinationArtboardID", @json.Json::string(dest))
+      match f.get("animationType") {
+        Some(_) => ()
+        None => f.set("animationType", @json.Json::number(0.0))
+      }
+      m.set("flow", @json.Json::object(f))
+    }
+    None => m.remove("flow")
+  }
+}
+
+///|
+/// symbolInstance 的回写分支（docs/14 §7.5.2）：
+/// - 无子层：保留原 `symbolInstance`（symbolID/overrideValues/scale/style 原样），
+///   只写 name/frame/isVisible/rotation 与 flow；
+/// - 有子层：Project 已把实例展开为渲染内容且子层被编辑，整体转为普通
+///   `group`（丢弃 symbol 元数据），子层按 Project 顺序用 sk_export_node 物化。
+/// 克隆子层 ID 不进入 used_ids：补丁只分配原稿树 `sk_<oid>`。
+fn sk_patch_symbol_instance(
+  doc : Document,
+  rects : Map[String, Rect],
+  board_id : String,
+  parent_id : String,
+  nid : String,
+  n : Node,
+  layer : @json.Json,
+  flow_map : Map[String, String],
+  images : Map[String, Bytes],
+  image_order : Array[String],
+  warnings : Array[String],
+  lossy : Array[String],
+  counters : Array[Int],
+) -> @json.Json {
+  let m = sk_patch_obj_copy(Some(layer))
+  m.set("name", @json.Json::string(n.name))
+  let fr = match (rects.get(nid), rects.get(parent_id)) {
+    (Some(r), Some(pr)) => (r.x - pr.x, r.y - pr.y, r.width, r.height)
+    _ => (node_x(n), node_y(n), node_w(n), node_h(n))
+  }
+  let (rx, ry, rw, rh) = fr
+  m.set("frame", sk_patch_frame(sk_patch_value(layer, "frame"), rx, ry, rw, rh))
+  m.set("isVisible", @json.Json::boolean(n.style.visible))
+  m.set("rotation", @json.Json::number(n.style.rotate))
+  // `symbol_instance` 标记表示导入时已展开：即使子层被全部删掉也要
+  // detach 成空 group，不能走保留分支让 master 内容在再导入时复活。
+  // 无标记且无子层 = 未展开（缺失/尺寸不符/隐藏/循环等），保留原实例。
+  let expanded = n.component == "symbol_instance" || n.children.length() > 0
+  if !expanded {
+    sk_patch_apply_flow(flow_map, m, nid)
+    return @json.Json::object(m)
+  }
+  // 展开后被编辑：实例整体扁平化为普通 group
+  m.set("_class", @json.Json::string("group"))
+  m.remove("symbolID")
+  m.remove("overrideValues")
+  m.remove("scale")
+  m.remove("horizontalSpacing")
+  m.remove("verticalSpacing")
+  m.remove("preservesSpaceWhenHidden")
+  m.remove("allowsOverrides")
+  m.remove("overrideProperties")
+  m.remove("resizesContent")
+  m.set("hasClickThrough", @json.Json::boolean(false))
+  let out : Array[@json.Json] = []
+  for cid in n.children.iter() {
+    let dummy : Array[Int] = [0]
+    let fresh = sk_export_node(
+      doc,
+      cid,
+      board_id,
+      rects,
+      nid,
+      flow_map,
+      images,
+      image_order,
+      warnings,
+      lossy,
+      dummy,
+    )
+    let parsed = @json.parse(fresh) catch {
+      _ => @json.Json::null()
+    }
+    out.push(parsed)
+    counters[1] = counters[1] + sk_patch_project_count(doc, cid)
+  }
+  m.set("layers", @json.Json::array(out))
+  sk_patch_apply_flow(flow_map, m, nid)
+  lossy.push("sketch_symbol_detached: " + n.name)
+  @json.Json::object(m)
+}
+
+///|
 fn sk_patch_layer(
   doc : Document,
   rects : Map[String, Rect],
@@ -430,6 +535,29 @@ fn sk_patch_layer(
       None
     }
     Some(n) => {
+      // symbolInstance 独占分支（docs/14 §7.5.2）：必须在通用字段覆盖前
+      // 分流；只在此处自增一次 updated，不再落回通用递归。
+      if sk_jclass(layer) == "symbolInstance" {
+        counters[0] = counters[0] + 1
+        return Some((
+          nid,
+          sk_patch_symbol_instance(
+            doc,
+            rects,
+            board_id,
+            parent_id,
+            nid,
+            n,
+            layer,
+            flow_map,
+            images,
+            image_order,
+            warnings,
+            lossy,
+            counters,
+          ),
+        ))
+      }
       counters[0] = counters[0] + 1
       let is_text = match n.kind {
         Text => true
@@ -464,19 +592,7 @@ fn sk_patch_layer(
         _ => ()
       }
       // flow：project.flows 是唯一事实源——旧边删除、改向、新增都在这落
-      match flow_map.get(nid) {
-        Some(dest) => {
-          let f = sk_patch_field_obj(m, "flow")
-          f.set("_class", @json.Json::string("flowConnection"))
-          f.set("destinationArtboardID", @json.Json::string(dest))
-          match f.get("animationType") {
-            Some(_) => ()
-            None => f.set("animationType", @json.Json::number(0.0))
-          }
-          m.set("flow", @json.Json::object(f))
-        }
-        None => m.remove("flow")
-      }
+      sk_patch_apply_flow(flow_map, m, nid)
       // 容器递归：Group/Frame 都是容器（Smart Layout 会导入为 Frame）；
       // shapeGroup 的子路径未导入（node 是 Rect），不递归。
       let recurse = match n.kind {

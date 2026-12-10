@@ -283,6 +283,25 @@ fn sk_find_text(doc : Document, want : String) -> Bool {
 }
 
 ///|
+fn sk_find_text_node(doc : Document, want : String) -> Node? {
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      Some(n) => {
+        let is_text = match n.kind {
+          Text => true
+          _ => false
+        }
+        if is_text && n.text == want {
+          return Some(n)
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+///|
 test "sketch: 导入 artboard/text/rect/flow，导出再导入保持结构" {
   let data = sk_test_archive_bytes()
   let imported = match sketch_import(data) {
@@ -729,6 +748,26 @@ test "sketch: 空集合信封为 []，缺页拒绝" {
   assert_true(summary.contains("\"warnings\":["))
   assert_true(summary.contains("\"lossy\":["))
   assert_false(summary.contains("null"))
+  // 空集合信封必须是 JSON 数组且长度 0（不是裸 join / null）
+  let parsed = @json.parse(summary) catch {
+    _ => fail("summary 不是合法 JSON")
+  }
+  match parsed.value("warnings") {
+    Some(v) =>
+      match v.as_array() {
+        Some(a) => assert_eq(a.length(), 0)
+        None => fail("warnings 不是数组")
+      }
+    None => fail("缺少 warnings")
+  }
+  match parsed.value("lossy") {
+    Some(v) =>
+      match v.as_array() {
+        Some(a) => assert_eq(a.length(), 0)
+        None => fail("lossy 不是数组")
+      }
+    None => fail("缺少 lossy")
+  }
   let exported = match sketch_export(imported.project) {
     Ok(r) => r
     Err(e) => fail(e)
@@ -2441,4 +2480,1672 @@ test "sketch: 非法 groupLayout 轴/未知类回退并上报原因" {
     Group => ()
     _ => fail("未知布局类应回退 Group")
   }
+}
+
+// ---------------------------------------------------------------------------
+// symbolMaster / symbolInstance（docs/14 §7.2.5）
+// ---------------------------------------------------------------------------
+
+///|
+/// 符号 fixture：页序固定 [SCREEN, SYM]。SCREEN 含 ART1 画板；
+/// SYM 在 defs_has_artboard=true 时含空 DEFS 板（页级 master 只索引不导入），
+/// false 时整页成为 sk_board_1（定义就地摊平导入）。
+fn sk_test_symbol_archive(
+  defs_layers : Array[String],
+  screen_layers : Array[String],
+  defs_has_artboard : Bool,
+) -> Bytes {
+  let art = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Screen\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
+    screen_layers.join(",") +
+    "]}"
+  let screen = "{\"_class\":\"page\",\"do_objectID\":\"PAGE_SCREEN\",\"name\":\"Screen Page\",\"layers\":[" +
+    art +
+    "]}"
+  let sym_layers : Array[String] = []
+  if defs_has_artboard {
+    sym_layers.push(
+      "{\"_class\":\"artboard\",\"do_objectID\":\"ART_DEFS\",\"name\":\"Defs\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[]}",
+    )
+  }
+  for layer in defs_layers.iter() {
+    sym_layers.push(layer)
+  }
+  let sym = "{\"_class\":\"page\",\"do_objectID\":\"PAGE_SYM\",\"name\":\"Symbols\",\"layers\":[" +
+    sym_layers.join(",") +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE_SCREEN\"},{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE_SYM\"}]}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode("{\"version\":123,\"compatibilityVersion\":99}")),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE_SCREEN.json", @utf8.encode(screen)),
+    ("pages/PAGE_SYM.json", @utf8.encode(sym)),
+  ]
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成符号 sketch 失败：" + e)
+  }
+}
+
+///|
+fn sk_test_symbol_text(
+  id : String,
+  name : String,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  size : Double,
+  s : String,
+) -> String {
+  "{\"_class\":\"text\",\"do_objectID\":\"" +
+  id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+  x.to_string() +
+  ",\"y\":" +
+  y.to_string() +
+  ",\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"" +
+  s +
+  "\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":" +
+  s.length().to_string() +
+  ",\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":" +
+  size.to_string() +
+  "}}}}]}}"
+}
+
+///|
+fn sk_test_symbol_master(
+  id : String,
+  symbol_id : String,
+  name : String,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  extra : String,
+  layers : Array[String],
+) -> String {
+  "{\"_class\":\"symbolMaster\",\"do_objectID\":\"" +
+  id +
+  "\",\"symbolID\":\"" +
+  symbol_id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+  x.to_string() +
+  ",\"y\":" +
+  y.to_string() +
+  ",\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "}" +
+  extra +
+  ",\"layers\":[" +
+  layers.join(",") +
+  "]}"
+}
+
+///|
+fn sk_test_symbol_instance(
+  id : String,
+  symbol_id : String,
+  name : String,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  extra : String,
+) -> String {
+  "{\"_class\":\"symbolInstance\",\"do_objectID\":\"" +
+  id +
+  "\",\"symbolID\":\"" +
+  symbol_id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+  x.to_string() +
+  ",\"y\":" +
+  y.to_string() +
+  ",\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "}" +
+  extra +
+  "}"
+}
+
+///|
+fn sk_test_symbol_override(name : String, value : String) -> String {
+  "{\"_class\":\"overrideValue\",\"overrideName\":\"" +
+  name +
+  "\",\"value\":\"" +
+  value +
+  "\"}"
+}
+
+///|
+fn sk_test_symbol_oval(
+  id : String,
+  name : String,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+) -> String {
+  "{\"_class\":\"oval\",\"do_objectID\":\"" +
+  id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+  x.to_string() +
+  ",\"y\":" +
+  y.to_string() +
+  ",\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "}}"
+}
+
+///|
+fn sk_test_symbol_artboard(
+  id : String,
+  name : String,
+  x : Double,
+  layers : Array[String],
+) -> String {
+  "{\"_class\":\"artboard\",\"do_objectID\":\"" +
+  id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+  x.to_string() +
+  ",\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
+  layers.join(",") +
+  "]}"
+}
+
+///|
+/// 在补丁后的页面 JSON 里按 do_objectID 查找图层（递归 layers）。
+fn sk_test_json_layer(j : @json.Json, oid : String) -> @json.Json? {
+  if sk_jstr(j, "do_objectID") == oid {
+    return Some(j)
+  }
+  for child in sk_jarr(j, "layers").iter() {
+    match sk_test_json_layer(child, oid) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+test "sketch: symbol 跨页索引/多实例 scale/文本 override" {
+  let label = sk_test_symbol_text(
+    "TXT1",
+    "Label Node",
+    12.0,
+    12.0,
+    80.0,
+    24.0,
+    16.0,
+    "Label",
+  )
+  let master = sk_test_symbol_master(
+    "SYM_BTN",
+    "SYM_BTN",
+    "Button",
+    20.0,
+    40.0,
+    120.0,
+    48.0,
+    "",
+    [label],
+  )
+  let inst1 = sk_test_symbol_instance(
+    "INST1",
+    "SYM_BTN",
+    "INST 1",
+    100.0,
+    200.0,
+    120.0,
+    48.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("TXT1_stringValue", "Go") +
+    "]",
+  )
+  let inst2 = sk_test_symbol_instance(
+    "INST2",
+    "SYM_BTN",
+    "INST 2",
+    100.0,
+    300.0,
+    60.0,
+    24.0,
+    ",\"scale\":0.5,\"overrideValues\":[" +
+    sk_test_symbol_override("TXT1_stringValue", "Small") +
+    "]",
+  )
+  let data = sk_test_symbol_archive([master], [inst1, inst2], false)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.boards, 2)
+  assert_eq(imported.entry_board, "sk_board_0")
+  assert_eq(imported.nodes, 6)
+  assert_eq(imported.texts, 3)
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  let go = match sk_find_text_node(screen.doc, "Go") {
+    Some(n) => n
+    None => fail("缺少 override 文本 Go")
+  }
+  assert_eq(node_x(go), 12.0)
+  assert_eq(node_y(go), 12.0)
+  let small = match sk_find_text_node(screen.doc, "Small") {
+    Some(n) => n
+    None => fail("缺少 override 文本 Small")
+  }
+  assert_eq(node_x(small), 6.0)
+  assert_eq(node_y(small), 6.0)
+  assert_eq(node_w(small), 40.0)
+  assert_eq(node_h(small), 12.0)
+  assert_eq(small.style.font_size, 8.0)
+  let defs = imported.project.artboards.get("sk_board_1").unwrap()
+  assert_true(sk_find_text(defs.doc, "Label"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_flattened"))
+  assert_false(sk_test_has_lossy(imported.lossy, "master_missing"))
+  // 只有定义点摊平一条：实例来自 master，不额外报缺失/尺寸问题
+  assert_eq(imported.lossy.length(), 1, msg=imported.lossy.join(" | "))
+}
+
+///|
+test "sketch: 重复 symbolID 保留首个 master" {
+  let first = sk_test_symbol_master(
+    "M_FIRST",
+    "DUP",
+    "First Master",
+    0.0,
+    0.0,
+    120.0,
+    48.0,
+    "",
+    [sk_test_symbol_text("T1", "First Text", 0.0, 0.0, 80.0, 24.0, 12.0, "First")],
+  )
+  let second = sk_test_symbol_master(
+    "M_SECOND",
+    "DUP",
+    "Second Master",
+    0.0,
+    0.0,
+    120.0,
+    48.0,
+    "",
+    [sk_test_symbol_text("T2", "Second Text", 0.0, 0.0, 80.0, 24.0, 12.0, "Second")],
+  )
+  let inst = sk_test_symbol_instance(
+    "INST",
+    "DUP",
+    "Dup Instance",
+    0.0,
+    0.0,
+    120.0,
+    48.0,
+    ",\"scale\":1",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([first, second], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_master_duplicate"))
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  assert_true(sk_find_text(screen.doc, "First"))
+  assert_false(sk_find_text(screen.doc, "Second"))
+  assert_eq(imported.boards, 2)
+  assert_eq(imported.nodes, 2)
+  assert_eq(imported.texts, 1)
+}
+
+///|
+test "sketch: 嵌套实例递归展开，定义点嵌套实例静态化" {
+  let btext = sk_test_symbol_text(
+    "BTXT",
+    "Base Text",
+    0.0,
+    0.0,
+    40.0,
+    20.0,
+    10.0,
+    "Base",
+  )
+  let master_b = sk_test_symbol_master(
+    "MB",
+    "B",
+    "Master B",
+    0.0,
+    0.0,
+    40.0,
+    20.0,
+    "",
+    [btext],
+  )
+  let nested = sk_test_symbol_instance(
+    "NEST",
+    "B",
+    "Nested B",
+    0.0,
+    0.0,
+    40.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("BTXT_stringValue", "Nested") +
+    "]",
+  )
+  let master_a = sk_test_symbol_master(
+    "MA",
+    "A",
+    "Master A",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [nested],
+  )
+  let outer = sk_test_symbol_instance(
+    "OUTER",
+    "A",
+    "Instance A",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master_a, master_b], [outer], false),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.boards, 2)
+  assert_eq(imported.nodes, 7)
+  assert_eq(imported.texts, 2)
+  assert_false(sk_test_has_lossy(imported.warnings, "sketch_node_insert_failed"))
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  let outer_node = match sk_find_node_by_name(screen.doc, "Instance A") {
+    Some(n) => n
+    None => fail("缺少 Instance A")
+  }
+  assert_eq(outer_node.children.length(), 1)
+  let inner = match screen.doc.nodes.get(outer_node.children[0]) {
+    Some(n) => n
+    None => fail("缺少内层实例")
+  }
+  assert_eq(inner.name, "Nested B")
+  assert_eq(inner.children.length(), 1)
+  let btxt = match screen.doc.nodes.get(inner.children[0]) {
+    Some(n) => n
+    None => fail("缺少嵌套文本")
+  }
+  assert_eq(btxt.text, "Nested")
+  // 定义点：A 里的 B 保留空 Group，不展开
+  let defs = imported.project.artboards.get("sk_board_1").unwrap()
+  let nested_def = match sk_find_node_by_name(defs.doc, "Nested B") {
+    Some(n) => n
+    None => fail("定义点缺少 Nested B")
+  }
+  assert_eq(nested_def.children.length(), 0)
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_symbol_definition_instance_static",
+    ),
+  )
+}
+
+///|
+test "sketch: 符号循环展开被截断且不 panic" {
+  let a_inst_b = sk_test_symbol_instance(
+    "A_B",
+    "B",
+    "A to B",
+    0.0,
+    0.0,
+    80.0,
+    40.0,
+    ",\"scale\":1",
+  )
+  let master_a = sk_test_symbol_master(
+    "MA",
+    "A",
+    "Cycle A",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [a_inst_b],
+  )
+  let b_inst_a = sk_test_symbol_instance(
+    "B_A",
+    "A",
+    "B to A",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let master_b = sk_test_symbol_master(
+    "MB",
+    "B",
+    "Cycle B",
+    0.0,
+    0.0,
+    80.0,
+    40.0,
+    "",
+    [b_inst_a],
+  )
+  let outer = sk_test_symbol_instance(
+    "CYCLE_A",
+    "A",
+    "Cycle Outer",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let rect = sk_test_rect_layer("CYCLE_RECT", "Cycle Rect", 10.0, 100.0, 50.0, 20.0)
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master_a, master_b], [outer, rect], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.boards, 2)
+  assert_eq(imported.nodes, 4)
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_cycle"))
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  assert_true(sk_find_node_by_name(screen.doc, "Cycle Rect") is Some(_))
+}
+
+///|
+test "sketch: 符号展开深度上限 16" {
+  let masters : Array[String] = []
+  let mut i = 0
+  while i < 18 {
+    let layers : Array[String] = if i == 17 {
+      [
+        sk_test_symbol_text(
+          "DEEP_TXT",
+          "Deep Text",
+          0.0,
+          0.0,
+          100.0,
+          50.0,
+          10.0,
+          "Deep",
+        ),
+      ]
+    } else {
+      [
+        sk_test_symbol_instance(
+          "M_I_" + i.to_string(),
+          "M" + (i + 1).to_string(),
+          "M Instance " + i.to_string(),
+          0.0,
+          0.0,
+          100.0,
+          50.0,
+          ",\"scale\":1",
+        ),
+      ]
+    }
+    masters.push(
+      sk_test_symbol_master(
+        "M_ID_" + i.to_string(),
+        "M" + i.to_string(),
+        "M" + i.to_string(),
+        0.0,
+        0.0,
+        100.0,
+        50.0,
+        "",
+        layers,
+      ),
+    )
+    i = i + 1
+  }
+  let outer = sk_test_symbol_instance(
+    "OUTER_M0",
+    "M0",
+    "M0 Instance",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(masters, [outer], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.boards, 2)
+  // M0..M16 实例节点（M16 超深不展开），M17 的文本不导入
+  assert_eq(imported.nodes, 17)
+  assert_eq(imported.texts, 0)
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_depth_exceeded"))
+}
+
+///|
+test "sketch: 符号缺失/尺寸不符/隐藏的保守回退与补丁保留" {
+  let mm = sk_test_symbol_master(
+    "MM",
+    "MISMATCH_MASTER",
+    "Mismatch Master",
+    0.0,
+    0.0,
+    120.0,
+    48.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "MMT",
+        "Mismatch Text",
+        0.0,
+        0.0,
+        120.0,
+        48.0,
+        12.0,
+        "Mismatch",
+      ),
+    ],
+  )
+  let hm = sk_test_symbol_master(
+    "HM",
+    "HIDDEN_MASTER",
+    "Hidden Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "HMT",
+        "Hidden Text",
+        0.0,
+        0.0,
+        100.0,
+        50.0,
+        12.0,
+        "Hidden",
+      ),
+    ],
+  )
+  let missing = sk_test_symbol_instance(
+    "MISSING",
+    "NOPE",
+    "Missing Instance",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("X_stringValue", "y") +
+    "]",
+  )
+  let mismatch = sk_test_symbol_instance(
+    "MISMATCH",
+    "MISMATCH_MASTER",
+    "Mismatch Instance",
+    100.0,
+    0.0,
+    240.0,
+    48.0,
+    ",\"scale\":1",
+  )
+  let hidden = sk_test_symbol_instance(
+    "HIDDEN",
+    "HIDDEN_MASTER",
+    "Hidden Instance",
+    0.0,
+    100.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"isVisible\":false",
+  )
+  let other = sk_test_rect_layer("OTHER", "Other Rect", 200.0, 200.0, 40.0, 40.0)
+  let data = sk_test_symbol_archive(
+    [mm, hm],
+    [missing, mismatch, hidden, other],
+    true,
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.boards, 2)
+  assert_eq(imported.nodes, 4)
+  assert_eq(imported.texts, 0)
+  assert_eq(imported.entry_board, "sk_board_0")
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_master_missing"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_size_mismatch"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_hidden_flattened"))
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  let hidden_node = match sk_find_node_by_name(screen.doc, "Hidden Instance") {
+    Some(n) => n
+    None => fail("缺少 Hidden Instance")
+  }
+  assert_false(hidden_node.style.visible)
+  // 补丁：三条实例都走 symbolInstance 保留分支，不物化子层
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.added, 0)
+  assert_eq(patched.removed, 0)
+  assert_eq(patched.updated, 6)
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let missing_layer = match sk_test_json_layer(page, "MISSING") {
+    Some(j) => j
+    None => fail("补丁后缺少 MISSING")
+  }
+  assert_eq(sk_jclass(missing_layer), "symbolInstance")
+  assert_eq(sk_jstr(missing_layer, "symbolID"), "NOPE")
+  assert_eq(sk_jarr(missing_layer, "overrideValues").length(), 1)
+  let mismatch_layer = match sk_test_json_layer(page, "MISMATCH") {
+    Some(j) => j
+    None => fail("补丁后缺少 MISMATCH")
+  }
+  assert_eq(sk_jclass(mismatch_layer), "symbolInstance")
+  let hidden_layer = match sk_test_json_layer(page, "HIDDEN") {
+    Some(j) => j
+    None => fail("补丁后缺少 HIDDEN")
+  }
+  assert_false(sk_jbool(hidden_layer, "isVisible", fallback=true))
+  // 再导入仍是三条 fallback
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.boards, 2)
+  assert_eq(again.nodes, 4)
+  assert_true(sk_test_has_lossy(again.lossy, "sketch_symbol_master_missing"))
+  assert_true(sk_test_has_lossy(again.lossy, "sketch_symbol_size_mismatch"))
+  assert_true(sk_test_has_lossy(again.lossy, "sketch_symbol_hidden_flattened"))
+}
+
+///|
+test "sketch: override 只应用直接子层文本，其余分类上报" {
+  let master = sk_test_symbol_master(
+    "MO",
+    "OVR",
+    "Override Master",
+    0.0,
+    0.0,
+    200.0,
+    80.0,
+    "",
+    [
+      sk_test_symbol_text("TXT1", "Label Text", 0.0, 0.0, 100.0, 30.0, 14.0, "Base"),
+      sk_test_rect_layer("RECT1", "Backdrop", 0.0, 40.0, 100.0, 20.0),
+    ],
+  )
+  let overrides : Array[String] = [
+    sk_test_symbol_override("TXT1_stringValue", "OK"),
+    sk_test_symbol_override("TXT1_layerStyle", "STYLE1"),
+    sk_test_symbol_override("RECT1_stringValue", "bad"),
+    sk_test_symbol_override("MISSING_stringValue", "x"),
+    sk_test_symbol_override("NESTED/TXT1_stringValue", "x"),
+    sk_test_symbol_override("TXT1_stringValue", "second"),
+  ]
+  let inst = sk_test_symbol_instance(
+    "OVR_INST",
+    "OVR",
+    "Override Instance",
+    0.0,
+    0.0,
+    200.0,
+    80.0,
+    ",\"scale\":1,\"overrideValues\":[" + overrides.join(",") + "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.nodes, 3)
+  assert_eq(imported.texts, 1)
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  assert_true(sk_find_text(screen.doc, "OK"))
+  assert_false(sk_find_text(screen.doc, "second"))
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unsupported"),
+  )
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unresolved"),
+  )
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_duplicate"),
+  )
+}
+
+///|
+test "sketch: 补丁扁平化实例、再导入与导出字节稳定" {
+  let label = sk_test_symbol_text(
+    "TXT1",
+    "Label Node",
+    12.0,
+    12.0,
+    80.0,
+    24.0,
+    16.0,
+    "Label",
+  )
+  let master = sk_test_symbol_master(
+    "SYM_BTN",
+    "SYM_BTN",
+    "Button",
+    20.0,
+    40.0,
+    120.0,
+    48.0,
+    "",
+    [label],
+  )
+  let inst1 = sk_test_symbol_instance(
+    "INST1",
+    "SYM_BTN",
+    "INST 1",
+    100.0,
+    200.0,
+    120.0,
+    48.0,
+    ",\"scale\":1",
+  )
+  let inst2 = sk_test_symbol_instance(
+    "INST2",
+    "SYM_BTN",
+    "INST 2",
+    100.0,
+    300.0,
+    120.0,
+    48.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive([master], [inst1, inst2], false)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  let screen = project.artboards.get("sk_board_0").unwrap()
+  let go = match sk_find_text_node(screen.doc, "Label") {
+    Some(n) => n
+    None => fail("缺少克隆文本")
+  }
+  // 两个实例的克隆文本都来自 master：按实例依次改名
+  let _ = screen.doc.update_node(go.id, fn(n) {
+    { ..n, text: "Patched1" }
+  })
+  let second = match sk_find_text_node(screen.doc, "Label") {
+    Some(n) => n
+    None => fail("缺少第二个克隆文本")
+  }
+  let _ = screen.doc.update_node(second.id, fn(n) {
+    { ..n, text: "Patched2" }
+  })
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.added, 2)
+  assert_eq(patched.updated, 3)
+  assert_eq(patched.removed, 0)
+  assert_true(sk_test_has_lossy(patched.lossy, "sketch_symbol_detached"))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page_s = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_eq(sk_test_count(page_s, "\"symbolID\""), 0, msg=page_s)
+  assert_eq(sk_test_count(page_s, "\"overrideValues\""), 0, msg=page_s)
+  assert_true(page_s.contains("Patched1"), msg=page_s)
+  assert_true(page_s.contains("Patched2"), msg=page_s)
+  assert_eq(sk_test_count(page_s, "\"_class\":\"group\""), 2, msg=page_s)
+  let sym_s = match arch.json("pages/PAGE_SYM.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(sym_s.contains("\"_class\":\"symbolMaster\""), msg=sym_s)
+  assert_true(sym_s.contains("\"symbolID\":\"SYM_BTN\""), msg=sym_s)
+  // 同一原稿 + Project 连续补丁两次，字节逐字相等
+  let patched2 = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("二次补丁失败：" + e)
+  }
+  assert_eq(
+    @base64.encode(patched.bytes.exact_view()),
+    @base64.encode(patched2.bytes.exact_view()),
+  )
+  // 导出：实例按普通 group 发射；不写 symbolID/overrideValues
+  let exported = match sketch_export(project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let earch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let epage = sk_test_page_text(earch)
+  // 两个实例 group + 定义点摊平后的 master group（整页回退板）
+  assert_eq(sk_test_count(epage, "\"_class\":\"group\""), 3, msg=epage)
+  assert_eq(sk_test_count(epage, "\"symbolID\""), 0, msg=epage)
+  assert_eq(sk_test_count(epage, "\"overrideValues\""), 0, msg=epage)
+  let exported2 = match sketch_export(project) {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  assert_eq(
+    @base64.encode(exported.bytes.exact_view()),
+    @base64.encode(exported2.bytes.exact_view()),
+  )
+  let again = match sketch_import(exported.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.boards, 2)
+  assert_eq(again.texts, 3)
+  assert_false(sk_test_has_lossy(again.lossy, "sketch_symbol_master_missing"))
+}
+
+///|
+test "sketch: 实例 flow 的删除/改向/新增与补丁双分支" {
+  let master = sk_test_symbol_master(
+    "M_FLOW",
+    "M",
+    "Flow Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [sk_test_symbol_text("MTXT", "M Text", 0.0, 0.0, 100.0, 50.0, 12.0, "M")],
+  )
+  let flow_to_art2 = ",\"flow\":{\"_class\":\"flowConnection\",\"destinationArtboardID\":\"ART2\",\"animationType\":0}"
+  let i1 = sk_test_symbol_instance(
+    "I1",
+    "M",
+    "I1",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1" + flow_to_art2,
+  )
+  let i2 = sk_test_symbol_instance(
+    "I2",
+    "M",
+    "I2",
+    0.0,
+    100.0,
+    100.0,
+    50.0,
+    ",\"scale\":1" + flow_to_art2,
+  )
+  let i3 = sk_test_symbol_instance(
+    "I3",
+    "NOPE",
+    "I3",
+    0.0,
+    200.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let art1 = sk_test_symbol_artboard("ART1", "One", 0.0, [i1, i2, i3])
+  let art2 = sk_test_symbol_artboard("ART2", "Two", 480.0, [])
+  let art3 = sk_test_symbol_artboard("ART3", "Three", 960.0, [])
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"Flows\",\"layers\":[" +
+    art1 +
+    "," +
+    art2 +
+    "," +
+    art3 +
+    "," +
+    master +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"}]}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode("{\"version\":123,\"compatibilityVersion\":99}")),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page)),
+  ]
+  let data = match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成 flow sketch 失败：" + e)
+  }
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.project.flows.length(), 2)
+  let project = imported.project
+  let next : Array[FlowEdge] = []
+  for e in project.flows.iter() {
+    if e.trigger == "tap:sk_i1" {
+      continue
+    } else if e.trigger == "tap:sk_i2" {
+      next.push({ ..e, to: "sk_board_2" })
+    } else {
+      next.push(e)
+    }
+  }
+  next.push({
+    from: "sk_board_0",
+    to: "sk_board_1",
+    trigger: "tap:sk_i3",
+    transition: "push",
+  })
+  project.flows = next
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.removed, 0)
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page_s = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_eq(sk_test_count(page_s, "destinationArtboardID"), 2, msg=page_s)
+  let page_j = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let i1_layer = match sk_test_json_layer(page_j, "I1") {
+    Some(j) => j
+    None => fail("补丁后缺少 I1")
+  }
+  match i1_layer.value("flow") {
+    Some(_) => fail("I1 的旧 flow 应被删除")
+    None => ()
+  }
+  let i2_layer = match sk_test_json_layer(page_j, "I2") {
+    Some(j) => j
+    None => fail("补丁后缺少 I2")
+  }
+  let i2_flow = match sk_jobj(i2_layer, "flow") {
+    Some(f) => f
+    None => fail("I2 应保留 flow")
+  }
+  assert_eq(sk_jstr(i2_flow, "destinationArtboardID"), "ART3")
+  let i3_layer = match sk_test_json_layer(page_j, "I3") {
+    Some(j) => j
+    None => fail("补丁后缺少 I3")
+  }
+  assert_eq(sk_jclass(i3_layer), "symbolInstance")
+  let i3_flow = match sk_jobj(i3_layer, "flow") {
+    Some(f) => f
+    None => fail("I3 应新增 flow")
+  }
+  assert_eq(sk_jstr(i3_flow, "destinationArtboardID"), "ART2")
+  // 再导入：删除/改向/新增都从 flow 事实源恢复
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.project.flows.length(), 2)
+  let mut i2_ok = false
+  let mut i3_ok = false
+  for e in again.project.flows.iter() {
+    if e.from == "sk_board_0" &&
+      e.trigger == "tap:sk_i2" &&
+      e.to == "sk_board_2" {
+      i2_ok = true
+    }
+    if e.from == "sk_board_0" &&
+      e.trigger == "tap:sk_i3" &&
+      e.to == "sk_board_1" {
+      i3_ok = true
+    }
+  }
+  assert_true(i2_ok, msg="I2 改向未恢复")
+  assert_true(i3_ok, msg="I3 新增 flow 未恢复")
+}
+
+///|
+test "sketch: 嵌套缩放只乘一次（文本/oval 单次缩放）" {
+  let ntext = sk_test_symbol_text(
+    "T",
+    "T Text",
+    10.0,
+    5.0,
+    20.0,
+    10.0,
+    16.0,
+    "Scaled",
+  )
+  let master_n = sk_test_symbol_master(
+    "MN",
+    "N",
+    "Master N",
+    0.0,
+    0.0,
+    40.0,
+    20.0,
+    "",
+    [ntext],
+  )
+  let nest = sk_test_symbol_instance(
+    "NEST_N",
+    "N",
+    "Nested N",
+    0.0,
+    0.0,
+    40.0,
+    20.0,
+    ",\"scale\":1",
+  )
+  let oval = sk_test_symbol_oval("OVAL", "Oval", 40.0, 20.0, 40.0, 20.0)
+  let master_m = sk_test_symbol_master(
+    "MM",
+    "M",
+    "Master M",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [nest, oval],
+  )
+  let outer = sk_test_symbol_instance(
+    "OUTER_M",
+    "M",
+    "Instance M",
+    0.0,
+    0.0,
+    200.0,
+    100.0,
+    ",\"scale\":2",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master_m, master_n], [outer], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_size_mismatch"),
+  )
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  let nest_node = match sk_find_node_by_name(screen.doc, "Nested N") {
+    Some(n) => n
+    None => fail("缺少 Nested N")
+  }
+  assert_eq(node_w(nest_node), 80.0)
+  assert_eq(node_h(nest_node), 40.0)
+  let t = match sk_find_text_node(screen.doc, "Scaled") {
+    Some(n) => n
+    None => fail("缺少缩放文本")
+  }
+  assert_eq(node_x(t), 20.0)
+  assert_eq(node_y(t), 10.0)
+  assert_eq(node_w(t), 40.0)
+  assert_eq(node_h(t), 20.0)
+  assert_eq(t.style.font_size, 32.0)
+  let oval_node = match sk_find_node_by_name(screen.doc, "Oval") {
+    Some(n) => n
+    None => fail("缺少 Oval")
+  }
+  assert_eq(node_w(oval_node), 80.0)
+  assert_eq(node_h(oval_node), 40.0)
+  assert_eq(oval_node.style.corner_radius, 20.0)
+}
+
+///|
+test "sketch: 定义点嵌套实例不被补丁自动 detach" {
+  let atext = sk_test_symbol_text(
+    "ATXT",
+    "A Text",
+    0.0,
+    0.0,
+    50.0,
+    20.0,
+    12.0,
+    "A",
+  )
+  let nested_b = sk_test_symbol_instance(
+    "NEST_B",
+    "B",
+    "Nested B",
+    0.0,
+    20.0,
+    40.0,
+    20.0,
+    ",\"scale\":1",
+  )
+  let master_a = sk_test_symbol_master(
+    "MA",
+    "A",
+    "Master A",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [atext, nested_b],
+  )
+  let outer = sk_test_symbol_instance(
+    "OUTER_A",
+    "A",
+    "Instance A",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let master_b = sk_test_symbol_master(
+    "MB",
+    "B",
+    "Master B",
+    0.0,
+    0.0,
+    40.0,
+    20.0,
+    "",
+    [sk_test_symbol_text("BTXT2", "B Text", 0.0, 0.0, 40.0, 20.0, 10.0, "B")],
+  )
+  let data = sk_test_symbol_archive([master_b], [master_a, outer], true)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  let ma_node = match sk_find_node_by_name(screen.doc, "Master A") {
+    Some(n) => n
+    None => fail("缺少 Master A")
+  }
+  let mut nb_def : Node? = None
+  for cid in ma_node.children.iter() {
+    match screen.doc.nodes.get(cid) {
+      Some(c) =>
+        if c.name == "Nested B" {
+          nb_def = Some(c)
+        }
+      None => ()
+    }
+  }
+  let nb = match nb_def {
+    Some(n) => n
+    None => fail("定义点缺少 Nested B")
+  }
+  assert_eq(nb.children.length(), 0)
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_symbol_definition_instance_static",
+    ),
+  )
+  let ia_node = match sk_find_node_by_name(screen.doc, "Instance A") {
+    Some(n) => n
+    None => fail("缺少 Instance A")
+  }
+  let mut nb_inst : Node? = None
+  for cid in ia_node.children.iter() {
+    match screen.doc.nodes.get(cid) {
+      Some(c) =>
+        if c.name == "Nested B" {
+          nb_inst = Some(c)
+        }
+      None => ()
+    }
+  }
+  let nbi = match nb_inst {
+    Some(n) => n
+    None => fail("实例里缺少 Nested B")
+  }
+  assert_eq(nbi.children.length(), 1)
+  let nbi_text = match screen.doc.nodes.get(nbi.children[0]) {
+    Some(n) => n
+    None => fail("实例里的 B 缺少文本")
+  }
+  assert_eq(nbi_text.text, "B")
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  // added 按子树递归计：A Text 1 + Nested B（B + 其文本）2 = 3
+  assert_eq(patched.added, 3)
+  // SCREEN 板 1 + Master A 1 + A Text 1 + 定义点 Nested B 1 + Instance A 1
+  // + SYM 空板 1 = 6
+  assert_eq(patched.updated, 6)
+  assert_eq(patched.removed, 0)
+  assert_true(
+    sk_test_has_lossy(patched.lossy, "sketch_symbol_detached: Instance A"),
+  )
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_symbol_detached: Nested B"),
+  )
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let ma_layer = match sk_test_json_layer(page, "MA") {
+    Some(j) => j
+    None => fail("补丁后缺少 MA")
+  }
+  assert_eq(sk_jclass(ma_layer), "symbolMaster")
+  let nb_layer = match sk_test_json_layer(page, "NEST_B") {
+    Some(j) => j
+    None => fail("补丁后缺少 NEST_B")
+  }
+  assert_eq(sk_jclass(nb_layer), "symbolInstance")
+  match nb_layer.value("layers") {
+    Some(_) => fail("定义点实例不应被物化 layers")
+    None => ()
+  }
+  let outer_layer = match sk_test_json_layer(page, "OUTER_A") {
+    Some(j) => j
+    None => fail("补丁后缺少 OUTER_A")
+  }
+  assert_eq(sk_jclass(outer_layer), "group")
+}
+
+///|
+test "sketch: override 作用域不污染兄弟层（group + text）" {
+  // master 直接子层顺序 [group, text]：group 递归不得清空共享 override map，
+  // 否则后续 text 兄弟的 override 丢失。
+  let inner = sk_test_symbol_text(
+    "INNER",
+    "Inner Text",
+    0.0,
+    0.0,
+    50.0,
+    20.0,
+    12.0,
+    "Inner",
+  )
+  let group = sk_test_group_layer(
+    "GRP",
+    "Inner Group",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [inner],
+  )
+  let label = sk_test_symbol_text(
+    "TXT1",
+    "Sibling Text",
+    0.0,
+    25.0,
+    100.0,
+    20.0,
+    12.0,
+    "Base",
+  )
+  let master = sk_test_symbol_master(
+    "MO",
+    "OVR",
+    "Scope Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [group, label],
+  )
+  let inst = sk_test_symbol_instance(
+    "SCOPE_INST",
+    "OVR",
+    "Scope Instance",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("TXT1_stringValue", "After") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.nodes, 4)
+  assert_eq(imported.texts, 2)
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  assert_true(sk_find_text(screen.doc, "Inner"))
+  assert_true(sk_find_text(screen.doc, "After"))
+  assert_false(sk_find_text(screen.doc, "Base"))
+}
+
+///|
+test "sketch: 展开实例删除全部子层后补丁 detach 为空 group" {
+  let master = sk_test_symbol_master(
+    "MDEL",
+    "M_DEL",
+    "Delete Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [
+      sk_test_symbol_text("DA", "A", 0.0, 0.0, 100.0, 25.0, 12.0, "A"),
+      sk_test_symbol_text("DB", "B", 0.0, 25.0, 100.0, 25.0, 12.0, "B"),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "IDEL",
+    "M_DEL",
+    "Delete Instance",
+    10.0,
+    10.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"userInfo\":{\"plugin\":\"keep\"}",
+  )
+  let data = sk_test_symbol_archive([master], [inst], false)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "Delete Instance") {
+    Some(n) => n
+    None => fail("缺少实例")
+  }
+  assert_eq(node.component, "symbol_instance")
+  assert_eq(node.children.length(), 2)
+  for cid in node.children.iter() {
+    match imported.project.delete_node(artboard="sk_board_0", node_id=cid) {
+      Ok(_) => ()
+      Err(e) => fail("删除子层失败：" + e)
+    }
+  }
+  let doc2 = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node2 = match sk_find_node_by_name(doc2, "Delete Instance") {
+    Some(n) => n
+    None => fail("删除后实例丢失")
+  }
+  assert_eq(node2.children.length(), 0)
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer = match sk_test_json_layer(page, "IDEL") {
+    Some(j) => j
+    None => fail("补丁后缺少实例")
+  }
+  let s = layer.stringify()
+  assert_eq(sk_jclass(layer), "group")
+  assert_eq(sk_jstr(layer, "symbolID"), "")
+  assert_eq(sk_jarr(layer, "layers").length(), 0)
+  // 顶层未知字段不能因 detach 丢失
+  assert_true(s.contains("\"plugin\":\"keep\""), msg=s)
+  // 再导入不能复活 master 内容
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let adoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let ainst = match sk_find_node_by_name(adoc, "Delete Instance") {
+    Some(n) => n
+    None => fail("再导入缺少实例")
+  }
+  assert_eq(ainst.children.length(), 0)
+}
+
+///|
+test "sketch: 符号 lossy 分支（scale/master/背景/layout/自带 layers）" {
+  let ok_master = sk_test_symbol_master(
+    "MOK",
+    "M_OK",
+    "Ok Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [sk_test_symbol_text("OKT", "Ok Text", 0.0, 0.0, 100.0, 50.0, 12.0, "Ok")],
+  )
+  let bad_frame = sk_test_symbol_master(
+    "MBAD",
+    "M_BAD",
+    "Bad Master",
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    "",
+    [sk_test_symbol_text("BADT", "Bad Text", 0.0, 0.0, 10.0, 10.0, 12.0, "Bad")],
+  )
+  let bg_master = sk_test_symbol_master(
+    "MBG",
+    "M_BG",
+    "Bg Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"hasBackgroundColor\":true,\"includeBackgroundColorInInstance\":true",
+    [sk_test_symbol_text("BGT", "Bg Text", 0.0, 0.0, 100.0, 50.0, 12.0, "Bg")],
+  )
+  let layout_master = sk_test_symbol_master(
+    "MLAY",
+    "M_LAY",
+    "Layout Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [
+      sk_test_group_layer(
+        "MLG",
+        "Inner Group",
+        0.0,
+        0.0,
+        100.0,
+        50.0,
+        ",\"groupLayout\":{\"_class\":\"MSImmutableFreeformGroupLayout\"}",
+        [],
+      ),
+    ],
+  )
+  let def_bg_master = sk_test_symbol_master(
+    "MDBG",
+    "M_DBG",
+    "Def Bg Master",
+    0.0,
+    0.0,
+    50.0,
+    50.0,
+    ",\"hasBackgroundColor\":true",
+    [],
+  )
+  let scale0 = sk_test_symbol_instance(
+    "SCALE0",
+    "M_OK",
+    "Scale Zero",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":0",
+  )
+  let no_id = sk_test_symbol_instance(
+    "NOID",
+    "",
+    "No Id",
+    100.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let own_layers = sk_test_symbol_instance(
+    "OWN",
+    "M_OK",
+    "Own Layers",
+    200.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"layers\":[" +
+    sk_test_rect_layer("OWNC", "Own Child", 0.0, 0.0, 10.0, 10.0) +
+    "]",
+  )
+  let bad_inst = sk_test_symbol_instance(
+    "BADINST",
+    "M_BAD",
+    "Bad Instance",
+    0.0,
+    100.0,
+    10.0,
+    10.0,
+    ",\"scale\":1",
+  )
+  let bg_inst = sk_test_symbol_instance(
+    "BGINST",
+    "M_BG",
+    "Bg Instance",
+    100.0,
+    100.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let lay_inst = sk_test_symbol_instance(
+    "LAYINST",
+    "M_LAY",
+    "Layout Instance",
+    200.0,
+    100.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive(
+    [ok_master, bad_frame, bg_master, layout_master, def_bg_master],
+    [scale0, no_id, own_layers, bad_inst, bg_inst, lay_inst],
+    false,
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  for key in [
+    "sketch_symbol_scale_invalid: Scale Zero",
+    "sketch_symbol_master_id_missing: No Id",
+    "sketch_symbol_instance_layers_ignored: Own Layers",
+    "sketch_symbol_master_invalid: Bad Instance",
+    "sketch_symbol_background_unsupported: Bg Instance",
+    "sketch_symbol_layout_static: Inner Group",
+    "sketch_symbol_master_background_ignored: Def Bg Master",
+  ].iter() {
+    assert_true(sk_test_has_lossy(imported.lossy, key), msg=key)
+  }
+}
+
+///|
+test "sketch: 实例背景合成，克隆子层 flow 不复制" {
+  let bg = sk_test_color(1.0, 0.0, 0.0)
+  let child = "{\"_class\":\"rectangle\",\"do_objectID\":\"BGC\",\"name\":\"Child\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":50},\"flow\":{\"_class\":\"flowConnection\",\"destinationArtboardID\":\"ART1\",\"animationType\":0}}"
+  let master = sk_test_symbol_master(
+    "MBG2",
+    "M_BG2",
+    "Bg Master 2",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"hasBackgroundColor\":true,\"includeBackgroundColorInInstance\":true,\"backgroundColor\":" +
+    bg,
+    [child],
+  )
+  let inst = sk_test_symbol_instance(
+    "IBG2",
+    "M_BG2",
+    "Bg Instance 2",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive([master], [inst], false)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_flow_skipped: Child"),
+  )
+  // 定义点自身的 flow 照旧导入（在 Symbols 板）；克隆子树不复制 flow
+  assert_eq(imported.project.flows.length(), 1)
+  for edge in imported.project.flows.iter() {
+    assert_false(edge.trigger.contains("ibg2"), msg=edge.trigger)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "Bg Instance 2") {
+    Some(n) => n
+    None => fail("缺少实例")
+  }
+  assert_eq(node.children.length(), 2)
+  let bg_node = match doc.nodes.get(node.children[0]) {
+    Some(n) => n
+    None => fail("缺少背景")
+  }
+  assert_eq(bg_node.name, "Bg Instance 2 Background")
+  assert_eq(bg_node.style.fill, "#ff0000")
 }

@@ -94,6 +94,64 @@ fn sk_page_files(archive : SketchArchive, warnings : Array[String]) -> Array[Str
 }
 
 ///|
+/// 符号主控索引（docs/14 §7.2.5）：按 `document.pages` 顺序（即
+/// `sk_page_files` 的页序）DFS 全部后代，只索引 `symbolMaster`；
+/// `symbolInstance` 自带 `layers` 是展开结果而非定义，不下钻。
+/// 键统一大写：优先 `symbolID`，缺失回退 `do_objectID`。重复键保留首个
+///（页序 + DFS 顺序确定）并上报。索引不建板、不写 `object_map`。
+fn sk_index_symbol_masters(
+  archive : SketchArchive,
+  page_files : Array[String],
+  warnings : Array[String],
+  lossy : Array[String],
+) -> Map[String, @json.Json] {
+  let out : Map[String, @json.Json] = Map([])
+  for file in page_files.iter() {
+    let page = match archive.json(file) {
+      Ok(j) => j
+      Err(e) => {
+        sk_push_unique(warnings, e)
+        continue
+      }
+    }
+    for layer in sk_jarr(page, "layers").iter() {
+      sk_index_masters_in_layer(layer, out, warnings, lossy, 0)
+    }
+  }
+  out
+}
+
+///|
+fn sk_index_masters_in_layer(
+  layer : @json.Json,
+  out : Map[String, @json.Json],
+  warnings : Array[String],
+  lossy : Array[String],
+  depth : Int,
+) -> Unit {
+  let cls = sk_jclass(layer)
+  if cls == "symbolInstance" {
+    return
+  }
+  if cls == "symbolMaster" {
+    let name = sk_layer_name(layer, "Symbol")
+    let sid = sk_jstr(layer, "symbolID").to_upper()
+    let oid = sk_jstr(layer, "do_objectID").to_upper()
+    let key = if sid != "" { sid } else { oid }
+    if key == "" {
+      lossy.push("sketch_symbol_master_id_missing: " + name)
+    } else if out.contains(key) {
+      lossy.push("sketch_symbol_master_duplicate: " + key)
+    } else {
+      out.set(key, layer)
+    }
+  }
+  for child in sk_jarr(layer, "layers").iter() {
+    sk_index_masters_in_layer(child, out, warnings, lossy, depth + 1)
+  }
+}
+
+///|
 fn sk_layer_is_artboard(layer : @json.Json) -> Bool {
   sk_jclass(layer) == "artboard"
 }
@@ -362,6 +420,147 @@ fn sk_stack_projection(
 }
 
 ///|
+/// 符号展开上下文（docs/14 §7.2.5）。`masters` 是整次导入共享的只读索引；
+/// `stack`/`depth` 做循环与深度守卫；`scale` 是当前渲染树的累计缩放
+///（只作用于几何，不参与实例尺寸校验）；`ns` 非空表示处于克隆子树，
+/// 节点 id 走实例命名空间且禁用栈投影；`overrides` 只作用于 master 直接
+/// 子层文本；`budget` 用 `Array[Int]` 共享（struct 按值拷贝 Int，Array 是引用）。
+/// `in_master_def` 表示当前处于 symbolMaster 定义子树：定义里的嵌套实例
+/// 不展开（定义是源，不是渲染内容）。
+priv struct SkSymCtx {
+  masters : Map[String, @json.Json]
+  stack : Array[String]
+  depth : Int
+  scale : Double
+  ns : String
+  overrides : Map[String, String]
+  apply_overrides : Bool
+  in_master_def : Bool
+  budget : Array[Int]
+}
+
+///|
+/// 通过校验的实例克隆描述；在实例节点插入成功后发射。
+priv struct SkSymbolClone {
+  master : @json.Json
+  symbol_id : String
+  scale : Double
+}
+
+///|
+const SK_SYMBOL_MAX_DEPTH : Int = 16
+
+///|
+const SK_SYMBOL_NODE_BUDGET : Int = 20000
+
+///|
+fn sk_sym_stack_has(stack : Array[String], sid : String) -> Bool {
+  for s in stack.iter() {
+    if s == sid {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// 克隆节点预算：整次导入共享，耗尽只上报一次。
+fn sk_symbol_take_budget(
+  sym : SkSymCtx,
+  name : String,
+  lossy : Array[String],
+) -> Bool {
+  if sym.budget[0] < 0 {
+    return false
+  }
+  if sym.budget[0] == 0 {
+    lossy.push("sketch_symbol_budget_exceeded: " + name)
+    sym.budget[0] = -1
+    return false
+  }
+  sym.budget[0] = sym.budget[0] - 1
+  true
+}
+
+///|
+/// 实例 `scale`：缺失按 1；非数字/NaN/Inf/<=0/>1e6 视为非法并重置 1。
+fn sk_symbol_scale(
+  layer : @json.Json,
+  name : String,
+  lossy : Array[String],
+) -> Double {
+  let invalid = fn() -> Double {
+    lossy.push("sketch_symbol_scale_invalid: " + name)
+    1.0
+  }
+  match layer.value("scale") {
+    None => 1.0
+    Some(v) =>
+      match v.as_number() {
+        None => invalid()
+        Some(n) =>
+          if n.is_nan() || n.is_inf() || n <= 0.0 || n > 1000000.0 {
+            invalid()
+          } else {
+            n
+          }
+      }
+  }
+}
+
+///|
+/// `overrideValues` v1 只支持 master 直接子层的文本：
+/// `<directChildOID>_stringValue`（空串合法 = 清空文本）。嵌套路径、
+/// swap/image/layerStyle/textStyle/isVisible/color、非文本目标与非字符串值
+/// 一律分类上报，不猜测。
+fn sk_symbol_parse_overrides(
+  layer : @json.Json,
+  master : @json.Json,
+  name : String,
+  lossy : Array[String],
+) -> Map[String, String] {
+  let out : Map[String, String] = Map([])
+  let direct : Map[String, String] = Map([])
+  for child in sk_jarr(master, "layers").iter() {
+    let oid = sk_jstr(child, "do_objectID").to_upper()
+    if oid != "" {
+      direct.set(oid, sk_jclass(child))
+    }
+  }
+  for ov in sk_jarr(layer, "overrideValues").iter() {
+    let key = sk_jstr(ov, "overrideName")
+    if key == "" {
+      continue
+    }
+    if key.contains("/") || !key.has_suffix("_stringValue") {
+      lossy.push("sketch_symbol_override_unsupported: " + name + " " + key)
+      continue
+    }
+    let oid = key[0:key.length() - 12].to_owned().to_upper()
+    let value = match ov.value("value") {
+      Some(v) =>
+        match v.as_string() {
+          Some(s) => Some(s)
+          None => None
+        }
+      None => None
+    }
+    match (direct.get(oid), value) {
+      (Some(cls), Some(s)) =>
+        if cls != "text" {
+          lossy.push("sketch_symbol_override_unresolved: " + name + " " + key)
+        } else if out.contains(oid) {
+          lossy.push("sketch_symbol_override_duplicate: " + name + " " + key)
+        } else {
+          out.set(oid, s)
+        }
+      _ => lossy.push("sketch_symbol_override_unresolved: " + name + " " + key)
+    }
+  }
+  out
+}
+
+///|
 fn sk_import_layer(
   archive : SketchArchive,
   doc : Document,
@@ -374,16 +573,36 @@ fn sk_import_layer(
   warnings : Array[String],
   lossy : Array[String],
   counters : Array[Int],
+  sym : SkSymCtx,
   x_override~ : PosSpec? = None,
   y_override~ : PosSpec? = None,
 ) -> String? {
   let cls = sk_jclass(layer)
-  let (x, y, w, h) = sk_frame(layer)
+  // 原稿 frame 永远是 raw（父相对）；sym.scale 是当前渲染树的累计缩放。
+  // 尺寸校验与样式派生只用 raw，几何最后统一乘一次 gs——禁止用 scaled
+  // w/h 再推导半径/字号（否则嵌套缩放会被反复放大，见 docs/14 §7.2.5）。
+  let (rx, ry, rw, rh) = sk_frame(layer)
+  let gs = sym.scale
+  let x = rx * gs
+  let y = ry * gs
+  let w = (if rw > 0.0 { rw } else { 100.0 }) * gs
+  let h = (if rh > 0.0 { rh } else { 100.0 }) * gs
   let name = sk_layer_name(layer, cls)
+  // 克隆子树共享节点预算：整次导入 20000 个，耗尽只报一次并停止插入。
+  if sym.ns != "" && !sk_symbol_take_budget(sym, name, lossy) {
+    return None
+  }
   // 节点 id 锚定 do_objectID：补丁回写按 `sanitize_id("sk_" + objectID)` 反查；
   // 无 objectID 的生成节点退回序号（补丁按缺失处理）。
+  // 克隆子层用实例命名空间隔离，绝不与定义点/其它实例撞 id。
   let object_id = sk_jstr(layer, "do_objectID")
-  let seed = if object_id == "" {
+  let seed = if sym.ns != "" {
+    if object_id == "" {
+      sym.ns + "path_" + path
+    } else {
+      sym.ns + object_id
+    }
+  } else if object_id == "" {
     // 无 objectID：用结构路径锚定（board/层序），补丁可按同一路径原地回写
     "sk_path_" + path
   } else {
@@ -411,12 +630,14 @@ fn sk_import_layer(
     _ => Group
   }
   // 只有本应成为 Group 的容器才尝试栈投影；shapeGroup 等已是 Rect 降级。
+  // symbolInstance 自身与克隆子树禁止投影：实例的布局语义在 master，
+  // 克隆节点必须保持静态坐标。
   let mut projection : SkStackProjection? = None
   let is_group = match kind {
     Group => true
     _ => false
   }
-  if is_group {
+  if is_group && cls != "symbolInstance" && sym.ns == "" {
     match sk_jobj(layer, "groupLayout") {
       Some(g) => {
         let gl_class = sk_jclass(g)
@@ -434,7 +655,7 @@ fn sk_import_layer(
           } else {
             "sketch_smart_layout_flattened: "
           }
-          match sk_stack_projection(layer, sk_jarr(layer, "layers"), w, h) {
+          match sk_stack_projection(layer, sk_jarr(layer, "layers"), rw, rh) {
             Ok(p) => {
               projection = Some(p)
               kind = Frame
@@ -450,8 +671,16 @@ fn sk_import_layer(
       None => ()
     }
   }
+  // 克隆节点带 groupLayout：静态坐标展开，动态重排语义不迁移。
+  if sym.ns != "" && is_group {
+    match sk_jobj(layer, "groupLayout") {
+      Some(_) => lossy.push("sketch_symbol_layout_static: " + name)
+      None => ()
+    }
+  }
   let mut style = sk_layer_style(layer)
   let mut text = ""
+  let mut sym_clone : SkSymbolClone? = None
   if cls == "text" {
     match sk_jobj(layer, "attributedString") {
       Some(a) =>
@@ -478,7 +707,7 @@ fn sk_import_layer(
     }
     counters[1] = counters[1] + 1
   } else if cls == "oval" {
-    let r = if w < h { w / 2.0 } else { h / 2.0 }
+    let r = if rw < rh { rw / 2.0 } else { rh / 2.0 }
     style = { ..style, corner_radius: r, }
   } else if cls == "rectangle" || cls == "shapeGroup" {
     let radius = sk_jnum(layer, "fixedRadius", fallback=0.0)
@@ -518,22 +747,114 @@ fn sk_import_layer(
     } else {
       warnings.push("sketch_image_ref_missing: " + name)
     }
-  } else if cls == "symbolInstance" || cls == "symbolMaster" {
+  } else if cls == "symbolMaster" {
+    // 定义点保留 v1 行为：摊平为 Group/Frame 并递归子层。定义点自身的
+    // 背景色不物化（实例背景另按 includeBackgroundColorInInstance 处理），
+    // 但必须上报，避免静默丢色。
     lossy.push("sketch_symbol_flattened: " + name)
+    if sk_jbool(layer, "hasBackgroundColor", fallback=false) {
+      lossy.push("sketch_symbol_master_background_ignored: " + name)
+    }
+  } else if cls == "symbolInstance" {
+    if sym.in_master_def {
+      // 定义是源而不是渲染内容：定义里的嵌套实例不展开，避免补丁把
+      // 共享定义自动 detach 成普通 Group。
+      lossy.push("sketch_symbol_definition_instance_static: " + name)
+    } else {
+      let sid = sk_jstr(layer, "symbolID").to_upper()
+      if sid == "" {
+        lossy.push("sketch_symbol_master_id_missing: " + name)
+      } else {
+        match sym.masters.get(sid) {
+          None =>
+            lossy.push("sketch_symbol_master_missing: " + name + " (" + sid + ")")
+          Some(master) => {
+            if !sk_jbool(layer, "isVisible", fallback=true) {
+              lossy.push("sketch_symbol_hidden_flattened: " + name)
+            } else if sk_sym_stack_has(sym.stack, sid) {
+              lossy.push("sketch_symbol_cycle: " + name)
+            } else if sym.depth >= SK_SYMBOL_MAX_DEPTH {
+              lossy.push("sketch_symbol_depth_exceeded: " + name)
+            } else {
+              let s = sk_symbol_scale(layer, name, lossy)
+              let (_, _, mw, mh) = sk_frame(master)
+              if mw <= 0.0 || mh <= 0.0 {
+                lossy.push("sketch_symbol_master_invalid: " + name)
+              } else if !sk_near(rw, mw * s, eps=0.5) ||
+                !sk_near(rh, mh * s, eps=0.5) {
+                // 尺寸校验只用 raw instance frame vs raw master × 实例 scale；
+                // 外层累计 gs 只影响几何，不参与比较。
+                lossy.push(
+                  "sketch_symbol_size_mismatch: " +
+                  name +
+                  " (" +
+                  mw.to_string() +
+                  "x" +
+                  mh.to_string() +
+                  " -> " +
+                  rw.to_string() +
+                  "x" +
+                  rh.to_string() +
+                  ")",
+                )
+              } else {
+                if sk_jarr(layer, "layers").length() > 0 {
+                  lossy.push("sketch_symbol_instance_layers_ignored: " + name)
+                }
+                sym_clone = Some({
+                  master,
+                  symbol_id: sid,
+                  scale: s,
+                })
+              }
+            }
+          }
+        }
+      }
+    }
   } else if cls != "group" && cls != "artboard" && cls != "page" {
     lossy.push("sketch_unknown_layer: " + cls + " " + name)
   }
+  // 文本 override：只在当前 override 作用域内（master 直接子层）替换文本；
+  // 字体/颜色/对齐仍取 master。
+  if cls == "text" && sym.apply_overrides {
+    let oid = object_id.to_upper()
+    if oid != "" {
+      match sym.overrides.get(oid) {
+        Some(v) => text = v
+        None => ()
+      }
+    }
+  }
+  // 克隆子树样式缩放：raw 派生完成后统一乘一次。
+  if sym.ns != "" && gs != 1.0 {
+    style = {
+      ..style,
+      stroke_width: style.stroke_width * gs,
+      font_size: style.font_size * gs,
+      corner_radius: style.corner_radius * gs,
+    }
+  }
+  let base = Node::make(nid, kind)
+  // component 是补丁区分“已展开实例”的持久标记：展开成功的 symbolInstance
+  // 节点记 `symbol_instance`，未展开/定义点嵌套实例保持常规 group/frame。
+  // 没有它时，“实例子层被全部删除”与“从未展开”在 Project 里不可区分。
+  let component = match sym_clone {
+    Some(_) => "symbol_instance"
+    None => base.component
+  }
   let node = {
-    ..Node::make(nid, kind),
+    ..base,
     name,
-    width: Fixed(if w > 0.0 { w } else { 100.0 }),
-    height: Fixed(if h > 0.0 { h } else { 100.0 }),
+    width: Fixed(w),
+    height: Fixed(h),
     x: x_override.unwrap_or(Fixed(x)),
     y: y_override.unwrap_or(Fixed(y)),
     layout: match projection {
       Some(p) => Some(p.layout)
       None => None
     },
+    component,
     style,
     text,
   }
@@ -542,26 +863,106 @@ fn sk_import_layer(
     return None
   }
   counters[0] = counters[0] + 1
-  // flow：源节点的 tap 去向
+  // flow：源节点的 tap 去向。实例自身照旧导入；克隆子层不复制热区。
   match sk_jobj(layer, "flow") {
     Some(flow) => {
-      let dest = sk_jstr(flow, "destinationArtboardID")
-      if dest != "" {
-        match object_map.get(dest) {
-          Some(to) => flows.push((board_id, to, nid))
-          None => warnings.push("sketch_flow_dest_unknown: " + dest)
+      if sym.ns != "" {
+        lossy.push("sketch_symbol_flow_skipped: " + name)
+      } else {
+        let dest = sk_jstr(flow, "destinationArtboardID")
+        if dest != "" {
+          match object_map.get(dest) {
+            Some(to) => flows.push((board_id, to, nid))
+            None => warnings.push("sketch_flow_dest_unknown: " + dest)
+          }
         }
       }
     }
     None => ()
   }
+  // 实例发射：节点插入成功后再物化 master 子树，保证克隆 ID 以实例 nid
+  // 为命名空间前缀（同 master 多实例、重复 objectID 均稳定区分）。
+  if sym_clone is Some(c) {
+    if sk_jbool(c.master, "hasBackgroundColor", fallback=false) &&
+      sk_jbool(c.master, "includeBackgroundColorInInstance", fallback=false) {
+      match sk_jobj(c.master, "backgroundColor") {
+        Some(bg) => {
+          if sk_symbol_take_budget(sym, name + " Background", lossy) {
+            let bg_node = {
+              ..Node::make(
+                sk_import_node_id(doc, "sk_sym_" + nid + "_bg"),
+                Rect,
+              ),
+              name: name + " Background",
+              width: Fixed(rw * gs),
+              height: Fixed(rh * gs),
+              x: Fixed(0.0),
+              y: Fixed(0.0),
+              style: { ..NodeStyle::default(), fill: sk_color_hex(bg), },
+            }
+            if doc.insert_node(bg_node, nid) {
+              counters[0] = counters[0] + 1
+            } else {
+              warnings.push("sketch_node_insert_failed: " + name + " Background")
+            }
+          }
+        }
+        None => lossy.push("sketch_symbol_background_unsupported: " + name)
+      }
+    }
+    let overrides = sk_symbol_parse_overrides(
+      layer,
+      c.master,
+      name,
+      lossy,
+    )
+    let stack = sym.stack.copy()
+    stack.push(c.symbol_id)
+    let child_sym = {
+      ..sym,
+      stack,
+      depth: sym.depth + 1,
+      scale: gs * c.scale,
+      ns: "sk_sym_" + nid + "_",
+      overrides,
+      apply_overrides: true,
+      in_master_def: false,
+    }
+    let mut sidx = 0
+    for child in sk_jarr(c.master, "layers").iter() {
+      let _ = sk_import_layer(
+        archive,
+        doc,
+        child,
+        nid,
+        path + "/sym/" + sidx.to_string(),
+        board_id,
+        object_map,
+        flows,
+        warnings,
+        lossy,
+        counters,
+        child_sym,
+      )
+      sidx = sidx + 1
+    }
+  }
   // 递归子层：Group/未知容器保留层级；Rect/Bitmap/Text 不吸收子层
   // （shapeGroup 的自由路径按外接框降级，已在上面记 lossy）。
+  // symbolInstance 的子层是展开产物，统一走上面的克隆发射，不递归原稿 layers。
   let recurse = match kind {
-    Group | Frame => true
+    Group | Frame => cls != "symbolInstance"
     _ => false
   }
   if recurse {
+    // override 作用域只在直接子层：新建空 Map，绝不清空父作用域
+    //（否则第一个 group 子层会把后续 text 兄弟的 override 抹掉）。
+    let child_sym = {
+      ..sym,
+      overrides: Map([]),
+      apply_overrides: false,
+      in_master_def: sym.in_master_def || cls == "symbolMaster",
+    }
     let mut idx = 0
     for child in sk_jarr(layer, "layers").iter() {
       let xo : PosSpec? = match projection {
@@ -584,6 +985,7 @@ fn sk_import_layer(
         warnings,
         lossy,
         counters,
+        child_sym,
         x_override=xo,
         y_override=yo,
       )
@@ -622,6 +1024,9 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   if page_files.length() == 0 {
     return Err("sketch_no_pages")
   }
+  // 符号索引先于建板：实例可引用任意页（含实例之后的 Symbols 页）的 master。
+  // 索引只读，不建板、不写 object_map。
+  let masters = sk_index_symbol_masters(archive, page_files, warnings, lossy)
   let project = Project::new()
   let boards : Array[SkBoardInput] = []
   let object_map : Map[String, String] = Map([])
@@ -718,6 +1123,18 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   // 第二遍：导入图层 + flow
   let flows : Array[(String, String, String)] = []
   let counters : Array[Int] = [0, 0, 0] // nodes, texts, images
+  // 根符号环境：每块板共用同一 masters/预算；派生环境在递归里按值拷贝。
+  let sym_root : SkSymCtx = {
+    masters,
+    stack: [],
+    depth: 0,
+    scale: 1.0,
+    ns: "",
+    overrides: Map([]),
+    apply_overrides: false,
+    in_master_def: false,
+    budget: [SK_SYMBOL_NODE_BUDGET],
+  }
   for b in boards.iter() {
     let meta = match project.artboards.get(b.bid) {
       Some(m) => m
@@ -755,6 +1172,7 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
         warnings,
         lossy,
         counters,
+        sym_root,
       )
       idx = idx + 1
     }

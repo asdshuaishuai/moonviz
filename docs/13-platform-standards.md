@@ -531,8 +531,9 @@ generate-doc <意图> doc=<b64> platform_class=mobile[,wide,pc] [standard=auto|2
 
 - 跨族重设计（手机→PC/穿戴）仍由 Agent 按 §2/§3 完成，变体只做同族适配；
 - 2in1 的自动窗口化/分栏内容重排仍为脚手架，需 Agent 填入语义；
-- Sketch 的 symbol/Smart Layout/自由路径/渐变仍按 lossy 降级，补丁回写只覆盖
-  已映射字段。
+- Sketch 的 symbol 实例已按跨页 master 展开（scale/直接子层文本 override/
+  背景，循环/深度/预算守卫），Smart Layout/自由路径/渐变仍按 lossy 降级，
+  补丁回写只覆盖已映射字段。
 
 ---
 
@@ -608,10 +609,12 @@ Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop
   入口板按 `artboard.isFlowHome` 识别并在导出/CLI/MCP 可回写）；
 - 平台候选识别已改为**设备类候选**（wear/mobile/wide/pc/web），导入板按
   画布尺寸归组；
-- v1 已支持 artboard/group/text/rect/oval/bitmap/tap flow；symbol/Smart Layout/
-  自由路径/渐变按 `docs/14` 的 lossy 列表降级；
-- 补丁回写已支持 flow 重写、既有 bitmap 换图、symbol/未知容器子层递归、
-  新增/删除节点与画板、未知 JSON 字段保留；
+- v1 已支持 artboard/group/text/rect/oval/bitmap/tap flow；symbol 实例按跨页
+  master 展开（scale/直接子层文本 override/背景），定义子树保持静态；
+  Smart Layout/自由路径/渐变按 `docs/14` 的 lossy 列表降级；
+- 补丁回写已支持 flow 重写、既有 bitmap 换图、symbol 定义/未知容器子层递归、
+  实例展开内容扁平化（`sketch_symbol_detached`）、新增/删除节点与画板、
+  未知 JSON 字段保留；
 - v1 同时识别 `design_spec` 草案（`source:"sketch"`：background/surface/primary/
   文字色/字号/圆角）与 `spec_gaps` 缺口数组——spec 是配色第一权威，缺失键由
   Agent 补全，引擎不臆造品牌色；

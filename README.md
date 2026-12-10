@@ -26,8 +26,11 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   `spec_gaps` array (missing keys are never invented) and report-only component
   candidates. Smart Layout / Flex `groupLayout` is statically mapped to
   `Frame` + `StackLayout` (and written back as Smart Layout when the stack is
-  fully representable); symbols / free paths / gradients / constraints remain
-  `lossy` and deferred. Also available as MCP `import_sketch` /
+  fully representable); symbol instances expand against a cross-page master
+  index (instance `scale`, direct-child text overrides, background, cycle /
+  depth / node-budget guards) and definition subtrees keep nested instances
+  static; free paths / gradients / constraints remain `lossy` and deferred.
+  Also available as MCP `import_sketch` /
   `export_sketch` / `patch_sketch` and SDK `@sdk.import_sketch` /
   `export_sketch` / `patch_sketch`.
 - **0.2.0 review fixes** —
@@ -43,7 +46,7 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   - `generate_from_doc` now lands the declared `platform_class` canvas size and
     device tag on the generated artboard; `generate` / `generate_multi` accept
     optional `width` / `height` / `device_tag` and resize via `resize_canvas`.
-- Test matrix: default target 480 / `--target native` 504, all green.
+- Test matrix: default target 495 / `--target native` 519, all green.
 
 ## What's New in 0.2.0
 

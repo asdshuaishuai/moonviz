@@ -381,6 +381,8 @@ fn sk_export_node(
       tail +
       "}"
     Group | Frame => {
+      // 导入后的 symbolInstance/symbolMaster 都是普通 Group（实例已按 master
+      // 展开为子层）；导出不重建符号，也不写 symbolID/overrideValues。
       let children : Array[String] = []
       for cid in node.children.iter() {
         children.push(

@@ -295,7 +295,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "import_sketch",
-    "Import a .sketch archive (v123 baseline) into the session: artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap flows become a Project. Also derives a design_spec draft (source:sketch — background/primary/surface/text colors, body/h1/caption sizes, sm/md/lg radii), a spec_gaps array for missing keys (never invented), and report-only component candidates (app_bar/tab_bar/button/text_input/card/list_item in recognized.components), state candidates from layer names (pressed/disabled/hover/active in recognized.states), plus interaction_gaps. ZIP limits and path traversal are enforced; symbols/Smart Layout/free paths/gradients are reported in lossy. Returns board/node/text/image counts + device_classes + entry_board/entry_source (Sketch isFlowHome, else first board) + design_spec + spec_gaps + recognized + warnings/lossy (empty arrays are []).",
+    "Import a .sketch archive (v123 baseline) into the session: artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap flows become a Project. Symbol instances expand against a cross-page symbolMaster index (instance scale, direct-child text overrides, background, cycle/depth/node-budget guards; definition subtrees keep nested instances static). Also derives a design_spec draft (source:sketch — background/primary/surface/text colors, body/h1/caption sizes, sm/md/lg radii), a spec_gaps array for missing keys (never invented), and report-only component candidates (app_bar/tab_bar/button/text_input/card/list_item in recognized.components), state candidates from layer names (pressed/disabled/hover/active in recognized.states), plus interaction_gaps. ZIP limits and path traversal are enforced; symbol swap/nested-path overrides, library symbols, Smart Layout dynamic semantics, free paths and gradients are reported in lossy. Returns board/node/text/image counts + device_classes + entry_board/entry_source (Sketch isFlowHome, else first board) + design_spec + spec_gaps + recognized + warnings/lossy (empty arrays are []).",
     [
       s(
         "data_b64", "base64 of the .sketch ZIP bytes (line protocol safe; no file path needed)",
@@ -314,7 +314,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "patch_sketch",
-    "Patch the ORIGINAL .sketch archive with the current Project: mapped layers are rewritten (frame/style/text/visibility/rotation), mapped-but-missing layers are removed, new Project nodes are appended, and unknown JSON fields (userInfo/plugin data/future fields) are preserved. Boards pair in import order. Returns base64 in b64 plus boards/updated/added/removed counts, entry_board and warnings/lossy. Use the original bytes returned by import_sketch.",
+    "Patch the ORIGINAL .sketch archive with the current Project: mapped layers are rewritten (frame/style/text/visibility/rotation), mapped-but-missing layers are removed, new Project nodes are appended, and unknown JSON fields (userInfo/plugin data/future fields) are preserved. Expanded symbolInstance layers are detached to a plain group (symbolID/overrideValues dropped, sketch_symbol_detached reported) because Project stores rendered children; unresolved instances keep their original symbolInstance. Boards pair in import order. Returns base64 in b64 plus boards/updated/added/removed counts, entry_board and warnings/lossy. Use the original bytes returned by import_sketch.",
     [
       s(
         "data_b64", "base64 of the ORIGINAL .sketch ZIP that was imported (patch base)",
