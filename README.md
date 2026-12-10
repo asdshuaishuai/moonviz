@@ -24,8 +24,10 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   flows; `artboard.isFlowHome` becomes `entry_board` (and can be written back on
   export); import also derives a `design_spec` draft (`source:"sketch"`), a
   `spec_gaps` array (missing keys are never invented) and report-only component
-  candidates. symbols / Smart Layout / free paths / gradients / constraints are
-  reported as `lossy` and deferred. Also available as MCP `import_sketch` /
+  candidates. Smart Layout / Flex `groupLayout` is statically mapped to
+  `Frame` + `StackLayout` (and written back as Smart Layout when the stack is
+  fully representable); symbols / free paths / gradients / constraints remain
+  `lossy` and deferred. Also available as MCP `import_sketch` /
   `export_sketch` / `patch_sketch` and SDK `@sdk.import_sketch` /
   `export_sketch` / `patch_sketch`.
 - **0.2.0 review fixes** —

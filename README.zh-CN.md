@@ -17,9 +17,11 @@
   artboard/group/text/rect/oval/bitmap（data URL）/tap flow；
   `artboard.isFlowHome` 识别为 `entry_board`（导出可回写原型起点）；同时识别
   `design_spec` 草案（`source:"sketch"`）、`spec_gaps` 缺口数组（缺失键
-  不臆造）与只读组件候选。symbol/Smart Layout/自由路径/渐变/约束按 `lossy`
-  上报并后置。同时提供 MCP `import_sketch`/`export_sketch`/`patch_sketch`
-  与 SDK `@sdk.import_sketch`/`export_sketch`/`patch_sketch`。
+  不臆造）与只读组件候选。Smart Layout/Flex 的 `groupLayout` 静态映射为
+  `Frame`+`StackLayout`（可完整表达时回写 Smart Layout）；symbol/自由路径/
+  渐变/约束仍按 `lossy` 上报并后置。同时提供 MCP `import_sketch`/
+  `export_sketch`/`patch_sketch` 与 SDK `@sdk.import_sketch`/`export_sketch`/
+  `patch_sketch`。
 - **0.2.0 评审修复**——
   - Sketch 补丁回写：真正空白的页不再消耗导入画板序号（后续页保持
     `sk_board_<n>` 配对，不再被误判为删除）；新增组内/新增画板上的

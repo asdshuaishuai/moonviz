@@ -31,8 +31,9 @@
 `.sketch` ↔ Project（artboard/group/text/rect/oval/bitmap/tap flow），CLI
 `sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64` /
 `sketch-patch-b64`；确定性 ZIP 导出 + 原稿补丁回写（未知字段保留）；识别
-`design_spec`/`spec_gaps` 与组件候选。symbol/Smart Layout/自由路径/渐变仍按
-lossy 降级。
+`design_spec`/`spec_gaps` 与组件候选。Smart Layout/Flex 静态映射为
+`Frame`+`StackLayout`，可表达时回写 Inferred `groupLayout`；
+symbol/自由路径/渐变仍按 lossy 降级。
 
 - **补丁回写修复（P1）**：真正空白的页不再消耗导入画板序号（后续页
   `sk_board_<n>` 配对不错位、画板不被误删）；新增组内/新增画板上的 bitmap
