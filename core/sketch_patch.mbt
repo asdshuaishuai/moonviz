@@ -548,13 +548,15 @@ fn sk_patch_layer(
         }
         if is_frame {
           match sk_export_group_layout(n, rects) {
-            Some(axis) => {
-              // 原稿是同一轴的 Inferred 布局时保留生长方向；否则默认 Min
-              let mut anchor = 0
+            Some((axis, anchor_hint)) => {
+              // Project 的 justify 是权威；但导入统一映射为 Start(0)，此时
+              // 同轴原稿的既有生长方向更可信，保留它。
+              let mut anchor = anchor_hint
               let g : Map[String, @json.Json] = match m.get("groupLayout") {
                 Some(old) =>
                   if sk_jclass(old) == "MSImmutableInferredGroupLayout" {
-                    if sk_jnum(old, "axis", fallback=-1.0) == axis.to_double() {
+                    if anchor_hint == 0 &&
+                      sk_jnum(old, "axis", fallback=-1.0) == axis.to_double() {
                       let a = sk_jnum(old, "layoutAnchor", fallback=0.0)
                       if a >= 0.0 && a <= 2.0 {
                         anchor = a.to_int()

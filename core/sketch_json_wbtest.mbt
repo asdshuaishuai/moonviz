@@ -2308,3 +2308,65 @@ test "sketch: 文本导出按 SizeSpec 写 textBehaviour" {
   assert_true(page.contains("\"textBehaviour\":1"), msg=page)
   assert_true(page.contains("\"textBehaviour\":2"), msg=page)
 }
+
+///|
+test "sketch: Frame 的 justify 映射 layoutAnchor（Center=1/End=2）" {
+  let p = Project::new()
+  let bid = p.create_artboard(name="b", width=390.0, height=300.0)
+  let doc = p.artboards.get(bid).unwrap().doc
+  let frame = fn(id : String, y : Double, justify : Justify) -> Node {
+    {
+      ..Node::make(id, Frame),
+      name: id,
+      x: Fixed(0.0),
+      y: Fixed(y),
+      width: Fixed(110.0),
+      height: Fixed(50.0),
+      layout: Some({
+        dir: Horizontal,
+        gap: 10.0,
+        justify,
+        padding: Padding::uniform(0.0),
+      }),
+    }
+  }
+  let center = frame("f_center", 0.0, Center)
+  let end = frame("f_end", 100.0, End)
+  let _ = doc.insert_node(center, doc.root_id)
+  let _ = doc.insert_node(end, doc.root_id)
+  let child = fn(id : String) -> Node {
+    {
+      ..Node::make(id, Rect),
+      name: id,
+      x: AlignStart(0.0),
+      y: Fixed(0.0),
+      width: Fixed(50.0),
+      height: Fixed(50.0),
+    }
+  }
+  let _ = doc.insert_node(child("c1"), center.id)
+  let _ = doc.insert_node(child("c2"), center.id)
+  let _ = doc.insert_node(child("e1"), end.id)
+  let _ = doc.insert_node(child("e2"), end.id)
+  let exported = match sketch_export(p) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let arch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(
+    page.contains(
+      "\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":0,\"layoutAnchor\":1}",
+    ),
+    msg=page,
+  )
+  assert_true(
+    page.contains(
+      "\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":0,\"layoutAnchor\":2}",
+    ),
+    msg=page,
+  )
+}

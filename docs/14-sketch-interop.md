@@ -151,10 +151,11 @@ Sketch `style` → `NodeStyle`：
     因此静态几何逐像素保持；
   - `justify` 固定 `Start`（左右/上下剩余空间已吸收进 padding）；
   - Flex 的 `justifyContent` / `alignItems` 不单独建模，静态结果由 frame 决定；
-  - 导出/补丁时仅当 `justify=Start`、padding≈0、组框紧包内容才写回
-    `MSImmutableInferredGroupLayout`；新建导出 `layoutAnchor=0`（Min），
-    补丁在同一轴的 Inferred 原稿上保留既有生长方向；否则按自由布局发射
-    子层 frame（视觉不变）。
+  - 导出/补丁时仅当 padding≈0、组框紧包内容才写回
+    `MSImmutableInferredGroupLayout`；`layoutAnchor` 由 `justify` 映射
+    （Start=0/Min、Center=1/Middle、End=2/Max）；补丁在 Project 为 Start
+    时保留原稿同轴既有生长方向，Center/End 以 Project 为准；否则按自由布局
+    发射子层 frame（视觉不变）。
   不满足条件（非等距 / 溢出 / 换行 / 零尺寸）时回退 `Group` 绝对定位，
   并上报 `sketch_smart_layout_flattened` / `sketch_flex_layout_flattened`
   及原因；成功映射上报 `sketch_smart_layout_static` / `sketch_flex_layout_static`
@@ -527,9 +528,9 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | `FlowEdge` | 源节点 `flow` | destinationArtboardID、animationType=0 |
 
 - 栈布局：所有节点先按 `solve()` 的绝对 rect 减去父 rect，发射父相对 frame；
-  `Frame` 的栈若满足「justify=Start、padding≈0、组框紧包内容」则额外写
-  `MSImmutableInferredGroupLayout`（`axis`；`layoutAnchor` 新建取 Min，
-  补丁保留原稿同轴值），Sketch 侧仍按 Smart Layout 处理；否则按自由布局
+  `Frame` 的栈若满足「padding≈0、组框紧包内容」则额外写
+  `MSImmutableInferredGroupLayout`（`axis`；`layoutAnchor` 由 justify 映射，
+  补丁在 Start 时保留原稿同轴值），Sketch 侧仍按 Smart Layout 处理；否则按自由布局
   发射。v123 不写 `MSImmutableFlexGroupLayout`（新格式类）；`AlignEnd`/`CenterInParent`/`Hug`/`Fill`
   均由求解值落 frame，不按原始 spec 猜 0/100；不把 MoonViz 内部 id 写进 Sketch。
 - 文本：`attributedString.attributes` 至少 1 个 run；`style.textStyle.

@@ -210,22 +210,23 @@ fn sk_export_image_ref(
 
 ///|
 /// Frame 的栈布局能否回写为 Sketch Smart Layout（Inferred）。
-/// 仅在布局完全由子层 frame 表达时返回 axis：
-/// justify=Start、padding 为零、子层沿轴等距、组框恰好包住内容。
+/// 仅在布局完全由子层 frame 表达时返回 (axis, anchor)：
+/// padding 为零、子层沿轴等距、组框恰好包住内容。
 /// `layoutAnchor` 是 Smart Layout 的生长方向（Min=左→右/上→下、
-/// Middle=居中、Max=右→左/下→上）；组框紧包内容时它对静态几何无影响，
-/// 新建导出统一写 Min，补丁保留原稿值。否则返回 None，按自由布局导出。
+/// Middle=居中、Max=右→左/下→上），由 `justify` 映射；组框紧包内容时
+/// 它对静态几何无影响。否则返回 None，按自由布局导出。
 fn sk_export_group_layout(
   node : Node,
   rects : Map[String, Rect],
-) -> Int32? {
+) -> (Int32, Int32)? {
   let l = match node.layout {
     Some(l) => l
     None => return None
   }
-  match l.justify {
-    Start => ()
-    _ => return None
+  let anchor = match l.justify {
+    Start => 0
+    Center => 1
+    End => 2
   }
   if !sk_near(l.padding.top, 0.0, eps=0.5) ||
     !sk_near(l.padding.right, 0.0, eps=0.5) ||
@@ -274,7 +275,7 @@ fn sk_export_group_layout(
   if !sk_near(prev_end, group_main, eps=0.5) {
     return None
   }
-  Some(if horizontal { 0 } else { 1 })
+  Some((if horizontal { 0 } else { 1 }, anchor))
 }
 
 ///|
@@ -399,10 +400,12 @@ fn sk_export_node(
         )
       }
       let group_layout = match sk_export_group_layout(node, rects) {
-        Some(axis) =>
+        Some((axis, anchor)) =>
           ",\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":" +
           axis.to_string() +
-          ",\"layoutAnchor\":0}"
+          ",\"layoutAnchor\":" +
+          anchor.to_string() +
+          "}"
         None => ""
       }
       "{\"_class\":\"group\",\"do_objectID\":\"" +
