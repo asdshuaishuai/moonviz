@@ -3748,13 +3748,13 @@ test "sketch: 定义点嵌套实例不被补丁自动 detach" {
     Ok(r) => r
     Err(e) => fail("补丁失败：" + e)
   }
-  // added 按子树递归计：A Text 1 + Nested B（B + 其文本）2 = 3
-  assert_eq(patched.added, 3)
+  // 未编辑的展开实例保留 symbolInstance，不物化克隆子层
+  assert_eq(patched.added, 0)
   // SCREEN 板 1 + Master A 1 + A Text 1 + 定义点 Nested B 1 + Instance A 1
   // + SYM 空板 1 = 6
   assert_eq(patched.updated, 6)
   assert_eq(patched.removed, 0)
-  assert_true(
+  assert_false(
     sk_test_has_lossy(patched.lossy, "sketch_symbol_detached: Instance A"),
   )
   assert_false(
@@ -3786,7 +3786,8 @@ test "sketch: 定义点嵌套实例不被补丁自动 detach" {
     Some(j) => j
     None => fail("补丁后缺少 OUTER_A")
   }
-  assert_eq(sk_jclass(outer_layer), "group")
+  assert_eq(sk_jclass(outer_layer), "symbolInstance")
+  assert_eq(sk_jstr(outer_layer, "symbolID"), "A")
 }
 
 ///|
@@ -3896,7 +3897,7 @@ test "sketch: 展开实例删除全部子层后补丁 detach 为空 group" {
     Some(n) => n
     None => fail("缺少实例")
   }
-  assert_eq(node.component, "symbol_instance")
+  assert_true(node.component.has_prefix("symbol_instance"), msg=node.component)
   assert_eq(node.children.length(), 2)
   for cid in node.children.iter() {
     match imported.project.delete_node(artboard="sk_board_0", node_id=cid) {
@@ -4148,4 +4149,90 @@ test "sketch: 实例背景合成，克隆子层 flow 不复制" {
   }
   assert_eq(bg_node.name, "Bg Instance 2 Background")
   assert_eq(bg_node.style.fill, "#ff0000")
+}
+
+///|
+test "sketch: 未编辑的展开实例补丁保留 symbolInstance" {
+  let master = sk_test_symbol_master(
+    "MKEEP",
+    "M_KEEP",
+    "Keep Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [sk_test_symbol_text("KT", "Keep Text", 0.0, 0.0, 100.0, 50.0, 12.0, "Keep")],
+  )
+  let inst = sk_test_symbol_instance(
+    "IKEEP",
+    "M_KEEP",
+    "Keep Instance",
+    20.0,
+    20.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive([master], [inst], false)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "Keep Instance") {
+    Some(n) => n
+    None => fail("缺少实例")
+  }
+  assert_true(node.component.has_prefix("symbol_instance"), msg=node.component)
+  assert_eq(node.children.length(), 1)
+  // 不编辑展开内容：补丁保留原 symbolInstance，不 detach
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.added, 0)
+  assert_eq(patched.removed, 0)
+  assert_false(sk_test_has_lossy(patched.lossy, "sketch_symbol_detached"))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer = match sk_test_json_layer(page, "IKEEP") {
+    Some(j) => j
+    None => fail("补丁后缺少实例")
+  }
+  assert_eq(sk_jclass(layer), "symbolInstance")
+  assert_eq(sk_jstr(layer, "symbolID"), "M_KEEP")
+  // 编辑克隆文本后同一实例才 detach
+  let text = match sk_find_text_node(doc, "Keep") {
+    Some(n) => n
+    None => fail("缺少克隆文本")
+  }
+  let _ = doc.update_node(text.id, fn(n) {
+    { ..n, text: "Edited" }
+  })
+  let patched2 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("二次补丁失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(patched2.lossy, "sketch_symbol_detached"))
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page2 = match arch2.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer2 = match sk_test_json_layer(page2, "IKEEP") {
+    Some(j) => j
+    None => fail("二次补丁后缺少实例")
+  }
+  assert_eq(sk_jclass(layer2), "group")
+  assert_true(page2.stringify().contains("Edited"))
 }

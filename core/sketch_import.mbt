@@ -448,6 +448,22 @@ priv struct SkSymbolClone {
 }
 
 ///|
+/// 实例子层签名：补丁据此判断 Project 里的展开内容是否仍与导入时一致。
+/// 未编辑则保留原 symbolInstance（保持 master 联动），编辑后才 detach。
+/// 用现有节点 JSON 投影做稳定签名；子层增删/改名/几何/样式/文本都会变。
+fn sk_symbol_children_signature(doc : Document, nid : String) -> String {
+  let sb = StringBuilder()
+  match doc.nodes.get(nid) {
+    Some(n) =>
+      for cid in n.children.iter() {
+        write_node_json(sb, doc, cid)
+      }
+    None => ()
+  }
+  sk_pad_hex8(sk_fnv32(sb.to_string()))
+}
+
+///|
 const SK_SYMBOL_MAX_DEPTH : Int = 16
 
 ///|
@@ -946,6 +962,11 @@ fn sk_import_layer(
       )
       sidx = sidx + 1
     }
+    // 子层全部落定后记录签名：补丁用 component 前缀 + 签名判断是否编辑过。
+    let sig = sk_symbol_children_signature(doc, nid)
+    let _ = doc.update_node(nid, fn(n) {
+      { ..n, component: "symbol_instance_" + sig }
+    })
   }
   // 递归子层：Group/未知容器保留层级；Rect/Bitmap/Text 不吸收子层
   // （shapeGroup 的自由路径按外接框降级，已在上面记 lossy）。

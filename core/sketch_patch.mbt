@@ -455,10 +455,21 @@ fn sk_patch_symbol_instance(
   m.set("frame", sk_patch_frame(sk_patch_value(layer, "frame"), rx, ry, rw, rh))
   m.set("isVisible", @json.Json::boolean(n.style.visible))
   m.set("rotation", @json.Json::number(n.style.rotate))
-  // `symbol_instance` 标记表示导入时已展开：即使子层被全部删掉也要
-  // detach 成空 group，不能走保留分支让 master 内容在再导入时复活。
-  // 无标记且无子层 = 未展开（缺失/尺寸不符/隐藏/循环等），保留原实例。
-  let expanded = n.component == "symbol_instance" || n.children.length() > 0
+  // `symbol_instance_<sig>` 是导入时的展开标记：子层签名未变 = 用户没改
+  // 展开内容，保留原 symbolInstance（保持 master 联动）；签名变了 = 编辑过
+  //（含删光子层），整体 detach，不能保留原实例让 master 内容复活。
+  // 无标记且无子层 = 未展开（缺失/尺寸不符/隐藏/循环等），同样保留。
+  let marker = n.component
+  let expanded = if marker.has_prefix("symbol_instance") {
+    let sig = if marker.length() > 16 {
+      marker[16:].to_owned()
+    } else {
+      ""
+    }
+    sig == "" || sig != sk_symbol_children_signature(doc, nid)
+  } else {
+    n.children.length() > 0
+  }
   if !expanded {
     sk_patch_apply_flow(flow_map, m, nid)
     return @json.Json::object(m)

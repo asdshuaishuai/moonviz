@@ -17,10 +17,11 @@
 > symbol 实例（本轮）：跨页 master 索引、实例 `scale`、master 直接子层文本
 > `overrideValues`、实例背景色（`hasBackgroundColor` +
 > `includeBackgroundColorInInstance`）、循环/深度/预算守卫；展开成功的实例节点
-> 带 `component="symbol_instance"` 溯源标记，克隆子层按原类型保留
+> 带 `component="symbol_instance_<sig>"` 溯源标记（sig 为子层签名），克隆子层按原类型保留
 > Text/Rect/Image/Group（克隆 id 带实例命名空间；实例自身若命中 Smart Layout
 > 可成为 Frame）。导出按普通 Group 发射；补丁对未展开实例保留原
-> `symbolInstance`，对已展开实例（含子层被全部删除）扁平化为 `group`
+> `symbolInstance`；对已展开但子层签名未变的实例也保留原 `symbolInstance`
+> （保持 master 联动）；只有展开内容被编辑（含删光子层）才扁平化为 `group`
 > （`sketch_symbol_detached`）。
 > v1 未支持：symbol swap（`_symbolID`）、嵌套路径/图片/样式类 override
 >（`unsupported` 上报）、master 定义点嵌套实例展开（静态保留）、
@@ -530,11 +531,13 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
   仍是 Group 或 Frame，继续递归（含定义里的嵌套实例节点）；
 - **symbolInstance 独占分支**（命中节点后、通用字段覆盖前分流，只计一次
   `updated`）：
-  - 未展开（`component != "symbol_instance"` 且 children=0：占位/缺失 master/
-    尺寸不符/隐藏/循环/定义点嵌套实例）：保留原 `symbolInstance`，
+  - 未展开（`component` 无 `symbol_instance` 前缀且 children=0：占位/缺失
+    master/尺寸不符/隐藏/循环/定义点嵌套实例）：保留原 `symbolInstance`，
     `symbolID`/`overrideValues`/`scale`/`style` 原样，只写 name/frame/
     isVisible/rotation 与 flow；
-  - 已展开（`component == "symbol_instance"`，或 children>0）：转普通 `group`，
+  - 已展开且子层签名未变（`component="symbol_instance_<sig>"` 且当前签名
+    相同）：保留原 `symbolInstance`，不写 `layers`，保持与 master 联动；
+  - 已展开且子层签名已变（编辑/增删克隆子层）：转普通 `group`，
     保留 `do_objectID`/name/frame/isVisible/rotation/原 style，删除
     `symbolID`/`overrideValues`/`scale`/`horizontalSpacing`/`verticalSpacing`/
     `preservesSpaceWhenHidden`（以及存在时的 `allowsOverrides`/
@@ -777,10 +780,10 @@ sketch-patch-b64 <base64(.sketch)> [board]  # 原稿 + 会话 Project 补丁回�
    space-* 分布语义未映射；
 6. symbol 实例已展开（跨页索引/scale/直接子层文本 override/背景），但
    swap（`_symbolID`）、嵌套路径 override、图片/样式类 override、库符号
-   （`foreignSymbols`）与 master 定义点嵌套实例展开未实现；已展开实例
-   （`component="symbol_instance"`，含子层被全部删除）首次补丁即扁平化为
-   普通 Group（`sketch_symbol_detached`），不保持与 master 联动；未展开实例
-   （缺失/尺寸不符/隐藏/循环/定义点嵌套实例）则保留原 `symbolInstance`；
+   （`foreignSymbols`）与 master 定义点嵌套实例展开未实现；已展开但子层
+   签名未变的实例补丁时保留 `symbolInstance`，只有编辑/增删克隆子层后才会
+   扁平化为普通 Group（`sketch_symbol_detached`）；未展开实例（缺失/尺寸
+   不符/隐藏/循环/定义点嵌套实例）同样保留原 `symbolInstance`；
 7. 图片资产依赖项目文件存在，纯 MBT 迁移会丢图（需资产清单）；
 8. `meta.version > 123` 的新字段只保留不解释；
 9. `sketch-map` sidecar 未实现；`content_hash` 增量判定后置；
