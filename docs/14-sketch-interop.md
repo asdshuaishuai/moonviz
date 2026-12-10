@@ -69,8 +69,8 @@
 - `version`：格式代际，只在格式变化时递增（123 = Sketch 62 代际；fixtures 由 63.1 保存）；
 - `compatibilityVersion`：当前 Sketch 可打开的最低代际（fixtures 为 99）；
 - `appVersion` / `build`：保存它的应用版本，**不是**格式判据。
-- 读到 `version > 123`：默认只读尽力解析 + `sketch_version_newer` 警告，不静默降级；
-  `strict_version=true` 时直接拒读。回写时保留 `meta.json` 的未知字段。
+- 读到 `version > 123`：默认只读尽力解析 + `sketch_format_newer` 警告，不静默降级；
+  v1 没有 `strict_version` 参数；回写时保留 `meta.json` 的未知字段。
 
 ### 7.2 图层模型与双向映射
 
@@ -124,18 +124,18 @@ Sketch `style` → `NodeStyle`：
 | `MSAttributedStringFontAttribute.attributes.size` | `font_size` | 直传 |
 | 同上的 `name`（如 `Arial-BoldMT`） | `font_weight` | 后缀 Bold/Semibold/Medium/Light → bold/600/500/300；字族丢弃 |
 | `MSAttributedStringColorAttribute` | `text_color` | RGBA→hex；alpha 合入节点 opacity |
-| `paragraphStyle.alignment` | `text_align` | 枚举 0–3；具体序号以实测样例校准，未识别值降级 left + 上报 |
-| `paragraphStyle.maximumLineHeight` / `minimumLineHeight` | `line_height` | 行高 ÷ 字号 → 倍数 |
-| `kerning` | `tracking` | em 直传 |
-| `textBehaviour` | `width/height` | 0 Flexible→宽 Hug/高 Fixed；1 Fixed→宽 Fixed/高 Hug；2 FixedWidthAndHeight→双 Fixed **[官方镜像枚举]** |
-| `lineSpacingBehaviour` | — | 0 None / 1 Legacy / 2 Consistent baseline；仅影响行高取整，上报原文 |
+| `paragraphStyle.alignment` | `text_align` | 1→right、2→center，其余→left；v1 不单独上报未知值 |
+| `paragraphStyle.maximumLineHeight` / `minimumLineHeight` | — | v1 未映射（NodeStyle 默认行高 1.5） |
+| `kerning` | — | v1 未映射 |
+| `textBehaviour` | — | v1 以 frame 宽高落 `Fixed`，不转 Hug **[官方镜像枚举留作 v2]** |
+| `lineSpacingBehaviour` | — | v1 忽略 |
 | `style.textStyle.encodedAttributes` | 同上 | 无 `attributedString` 时的兜底 |
 
 #### 7.2.4 坐标、尺寸与约束
 
 - `frame.x/y` 是**父级相对**：artboard 子层相对板、板相对画布 **[官方原文]**。
   MoonViz 节点同样父相对，直接迁移，不写绝对坐标。
-- `frame.width/height` → `Fixed`；文本按 `textBehaviour` 转 `Hug/Fixed`。
+- `frame.width/height` → `Fixed`（文本也不解析 `textBehaviour`，保留原稿尺寸）。
 - `resizingConstraint` 位掩码 → `constraint` 字符串（`lt/ct/rt/stretch/hscale` 组合）。
   v1 **只读不写**：导出统一 `lt`，需要弹性约束的节点上报 `sketch_constraint_lost`
   **[派生]**。
@@ -187,21 +187,22 @@ Sketch `style` → `NodeStyle`：
 detect(ZIP magic PK\x03\x04)
  → open archive（限额）
  → parse meta.json（版本闸）
- → parse document.json（页面/共享样式/符号）
+ → parse document.json（页面引用）
  → 逐页 parse JSON → 递归图层
- → 解包 images/ 到 assets/sketch/<hash>.<ext>
- → 建 Project：ArtboardMeta / FlowEdge / DesignTokens / components
- → 识别（§7.4）：平台 / 组件 / 令牌 / 结构
- → apply_design_spec（spec_source:"sketch"）
+ → images/ 字节读入内存 → Image.text = data URL（不落 assets 文件）
+ → 建 Project：ArtboardMeta / FlowEdge / nodes
+ → 识别（§7.4）：设备类 / 组件 / spec 令牌 / 结构
+ → project.design_spec + apply_spec_tokens（spec_source:"sketch"）
  → project_to_mbt（canonical .mbt.md）
  → 双门校验（视觉债按现有 HumanGate/AgentGate）
 ```
 
 - **页面→板**：每页每 artboard 一块；板名 `<Page>/<Artboard>`；页序与层序决定板序
-  （写进 sketch-map，§7.5.3）。
-- **多板导入**：一次导入产出**一个 Project**，不是多个文档；共享样式进
-  `tokens`/`design_spec`。
-- **无 artboard 的页**：整页作为一块「页面画布」导入，`sketch_page_without_artboard` 上报。
+  （node id 由 `do_objectID` 锚定，不依赖 sidecar）。
+- **多板导入**：一次导入产出**一个 Project**，不是多个文档；共享样式不单独映射，
+  spec 由实际填充/文本频次统计。
+- **无 artboard 的页**：整页作为一块「页面画布」导入；补丁侧对这类板报
+  `sketch_patch_page_without_artboard`（不原地改写）。
 - **幂等**：同文件重复导入 → 同 node id 集合、同板序、同 spec（哈希稳定，测试可断言）。
 
 #### 7.3.2 安全限额（v1 实现值）
@@ -213,7 +214,7 @@ detect(ZIP magic PK\x03\x04)
 | 单条目解压后 | 64 MiB（`SKETCH_MAX_ENTRY_BYTES`） | 实现常量 |
 | 总解压后 | 256 MiB（`SKETCH_MAX_TOTAL_BYTES`） | 实现常量 |
 | JSON 嵌套深度 | 64（`SKETCH_JSON_DEPTH`） | `json.parse(max_nesting_depth)` |
-| 路径 | 拒绝绝对路径、`..`、反斜杠、空段 | ZIP slip |
+| 路径 | 拒绝首字符 `/`、反斜杠、`..` 段（空段不额外拒绝） | ZIP slip |
 | 压缩比 | v1 未单独检查（由总解压上限兜底） | 待补 |
 
 - 只读：**绝不执行** Sketch 插件、脚本、`sketchtool`；不解析字体二进制；不跟随外部引用。
@@ -234,7 +235,8 @@ detect(ZIP magic PK\x03\x04)
  "unmatched":[],"interaction_gaps":[]}}
 ```
 
-- `boards/nodes/texts/images` 为计数；`device_classes` 为 `wear|mobile|wide|pc|web` 候选；
+- `boards/nodes/texts/images` 为计数；`device_classes` 为 `wear|mobile|wide|pc` 候选
+  （Sketch 导入不猜 `web`）；
 - `entry_board` 为入口板（`artboard.isFlowHome`；无标记回退板序第一块），
   `entry_source` 为 `isFlowHome|default`；多标记取首个并告警
   `sketch_multiple_flow_home`；
@@ -248,8 +250,7 @@ detect(ZIP magic PK\x03\x04)
 | error | 触发 |
 |---|---|
 | `sketch_zip_too_large` | 归档字节超限 |
-| `sketch_zip_total_too_large` | 总解压字节超限 |
-| `sketch_zip_error: …` | ZIP 损坏/条目超限 |
+| `sketch_zip_error: …` | ZIP 损坏、条目数/单条目/总解压超限（`@zip.ReadLimits`） |
 | `sketch_path_traversal: …` | 非法条目路径 |
 | `sketch_missing_manifest` | 缺 `document.json`/`meta.json` |
 | `sketch_meta_invalid_utf8` / `sketch_meta_invalid_json` | meta 解析失败 |
@@ -258,7 +259,8 @@ detect(ZIP magic PK\x03\x04)
 | `sketch_no_artboards` | 无画板可导入/导出 |
 
 `meta.version > 123` 是 warning `sketch_format_newer`，不是错误；v1 没有
-`strict_version` 参数。
+`strict_version` 参数。`sketch_zip_total_too_large` 是读取后累计字节的防御分支；
+ZIP 层已按同一上限拦截，正常输入不可达，因此不列入实际错误码表。
 
 #### 7.3.4 确定性 ID（v1）
 
@@ -284,9 +286,10 @@ v1 按画板宽高等距归组：
 | 宽 < 600 | `mobile` | 手机竖屏 |
 | 600 ≤ 宽 < 1200 | `wide` | pad / 折叠展开 / 横屏宽画布 |
 | 宽 ≥ 1200 | `pc` | 桌面窗口与全屏 |
-| 无法从尺寸判定 | `web` | 只能由 `platform_class=` 显式声明，不按尺寸猜 |
 
-- 一文件多尺寸 → 分别聚合为多个设备类，按 `platform_class_ask` 询问树补齐；
+- 导入只产生 `wear/mobile/wide/pc` 四类候选；`web` 不在 Sketch 尺寸推断中猜测，
+  只能由设计文档/generate 的 `platform_class=` 显式声明；
+- 一文件多尺寸 → 分别聚合为多个设备类；生成前仍按 §3 询问树补齐；
 - 同一设备类的板仍须通过 §1.11 画板尺寸一致性（导入阶段只报告
   `sketch_layout_hard`，不阻断）；
 - 具体平台（apple/material/fluent/harmony 美学）由设备类 + spec 决定，
@@ -302,7 +305,7 @@ v1 按画板宽高等距归组：
 | 输入框底 + 占位文本 | 高 ≥ 40、有边框/底、文本灰 | `text_input` |
 | 卡片容器 | 圆角 ≥ 8、有阴影/描边、含标题+正文 | `card` |
 | 底部 2–5 等分 | 宽度均分、贴底、图标+文字 | `tab_bar` |
-| 顶部整宽条 | 高 44–56、含返回/标题 | `app_bar` |
+| 顶部整宽条 | 高 44–72、含返回/标题 | `app_bar` |
 | ≥3 行同构 + 分隔线 | 行高一致、左图标右文字 | `list_item` |
 | 未命中 | — | 保留原结构 + `sketch_component_unmatched`（数组，空集 `[]`） |
 
@@ -324,8 +327,9 @@ v1 按画板宽高等距归组：
 
 - `unmatched` v1 保持 `[]`（未识别符号仍进 `lossy`）；图层名状态候选见
   §7.4.5；组件替换未实现；
-- 交互缺口：非入口板没有出边 flow → `interaction_gaps[]` 报
-  `{"board":…,"missing":["outgoing_flow"]}`（只报告，norms 仍独立判卡死页）。
+- 交互缺口：非入口板没有出边 flow **且没有返回类节点** → `interaction_gaps[]` 报
+  `{"board":…,"missing":["outgoing_flow"]}`（只报告；返回类判定与 norms
+  `is_back_like_node` 同口径，norms 仍独立判卡死页）。
 
 #### 7.4.3 设计令牌 / spec 识别（v1 已实现）
 
@@ -356,6 +360,7 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
   `entry_board`（无标记回退第一块），非入口板才判 `interaction_gaps`；
 - 导航范式：底部 tab / 侧栏 / 顶栏 → `nav` 提示，供 §5 文档生成；
 - 非入口板无出边 flow 且无返回类节点 → 按 norms `norm_back_issues` 判卡死页；
+  识别侧 `interaction_gaps` 采用同一返回类判定，有返回兜底不再报缺口；
 - 列表行 ≥3 连排无分隔 → 按 norms 第 3 条提示，不自动插节点（识别阶段只报）。
 
 #### 7.4.5 状态与交互识别
@@ -365,7 +370,7 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 - 图层名含 `pressed/disabled/hover/active` → 直接映射状态；
 - Sketch 不编码手势/长按/滚动终点：识别不到就报 `interaction_gaps`，
   由 Agent 按 §3/§5 补，不臆造；
-- v1 实现两类：非入口板无出边 flow → `interaction_gaps`；图层名含
+- v1 实现两类：非入口板无出边 flow 且无返回类节点 → `interaction_gaps`；图层名含
   `pressed/disabled/hover/active` → `states[]`（`{board,node,state,base,
   confidence:"low"}`，只报告）。同名多实例文本/可见性差异推断状态仍后置。
 
@@ -375,8 +380,10 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 
 - 导入后 **Sketch 文件不再是事实源**；所有修改走 MoonViz 的 ops / patch / MBT /
   画布，经双门。
-- 引擎**不原地修改** `.sketch`；导出是新文件（可覆盖同名，但写前校验 sha256）。
-- sketch-map 是**派生的回写提示**，缺失/过期不阻塞导入导出，也不进 canonical MBT。
+- 引擎**不原地修改** `.sketch`；导出返回新字节（CLI/MCP 以 base64 传输），
+  v1 不做原文件 sha256 校验。
+- sketch-map 若实现是**派生的回写提示**，缺失/过期不阻塞导入导出，也不进
+  canonical MBT；v1 未实现，node id 锚定已覆盖匹配需求。
 
 #### 7.5.2 两种导出语义
 
@@ -526,8 +533,8 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
   （固定 commit）。
 - **往返测试**：import → export → import，断言板数/节点数/文本/几何/flow 不变；
   有损项集合与首次导入一致。
-- **字节稳定**：同 Project 两次导出 sha256 相等（固定条目序、固定 UUID 由
-  node id 派生）。
+- **字节稳定**：同 Project 两次导出字节相等（固定条目序、固定 UUID 由
+  node id 派生；测试以 base64 逐字断言）。
 - **限额测试**：zip bomb/路径穿越/超大 JSON 各一条，断言错误码不 panic。
 - **Sketch.app 冒烟（可选，人工）**：macOS 上打开导出文件，检查图层树、文本、
   符号、flow；CI 不依赖。
@@ -592,27 +599,28 @@ sketch-patch-b64 <base64(.sketch)> [board]  # 原稿 + 会话 Project 补丁回�
 - 所有数组键（`lossy/warnings/unmatched/gaps`）空集必须 `[]`，不得裸 join/`null`
   （AGENTS 红线）；
 - 错误信封单 `error` 键 + 可选 `detail`/`missing`；成功信封带 `ok:true`；
-- 与 §3 的 `platform_class_ask` 组合：`sketch-import` 可带 `platform_class=` 跳过
-  追问；不带则先返回 `platform_class_ask` + `recognized` 草案（写文件前不落盘）。
+- 与 §3 的 `platform_class_ask` 的关系：Sketch 导入只返回 `device_classes`
+  候选，不接收 `platform_class=`；追问发生在 generate / generate-doc，
+  导入阶段不落最终设计。
 
 #### 7.8.4 计数器与版本基线
 
-- 本次只加文档，不动 `ENGINE_VERSION`/`MOONVIZ_VERSION`/`moon.mod`；
-- 引擎实现落地时按发布流程升版本，三处同步，文档/官网/playground 同批
-  （AGENTS 元规则）；
+- 引擎实现已随 dev 基线落地，`ENGINE_VERSION`/`MOONVIZ_VERSION`/`moon.mod`
+  三处保持相等；发布时按 AGENTS 流程升版本，文档/官网/playground 同批；
 - 若 MCP 工具数变化，按 §7.8.2 清单全量清扫计数。
 
-#### 7.8.5 已知缺口（实现阶段待办）
+#### 7.8.5 v1 剩余缺口
 
-1. 旋转方向 / `resizingConstraint` 位掩码语义需用 Sketch 实测样例校准；
+1. 旋转方向 / `resizingConstraint` 位掩码语义需用 Sketch 实测样例校准
+   （非默认约束已上报 `sketch_constraint_lost`）；
 2. `paragraphStyle.alignment` 枚举序号需双样例复核（v1 容错降级）；
 3. 渐变/多填充/图案填充只取首色，尚无多 paint 模型；
 4. 自由路径/布尔/蒙版无矢量模型，只能外接框；
 5. Smart Layout 双向映射（读 `MSImmutableStackGroupLayout` / 写回）未实现；
-6. 符号覆盖仅文本/可见性，嵌套覆盖与 swap 未支持；
+6. symbol 整体摊平为 Group；`overrideValues`/swap/嵌套覆盖不解析；
 7. 图片资产依赖项目文件存在，纯 MBT 迁移会丢图（需资产清单）；
 8. `meta.version > 123` 的新字段只保留不解释；
-9. sketch-map 的 `content_hash` 稳定性依赖节点序列化顺序，需固定；
+9. `sketch-map` sidecar 未实现；`content_hash` 增量判定后置；
 10. Sketch 原型 `animationType` 与 MoonViz `Transition` 无映射表。
 
 ### 7.9 Sketch 来源与置信度

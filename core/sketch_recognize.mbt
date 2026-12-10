@@ -401,7 +401,26 @@ pub fn sketch_recognize(
       }
     }
     if !has_out {
-      gaps.push("{\"board\":\"" + bid + "\",\"missing\":[\"outgoing_flow\"]}")
+      // 返回类节点与 norms norm_back_issues 同口径：有返回兜底就不算卡死页
+      let mut has_back = false
+      match project.artboards.get(bid) {
+        Some(ab) => {
+          for nid in ab.doc.nodes.keys() {
+            match ab.doc.nodes.get(nid) {
+              Some(n) =>
+                if is_back_like_node(n) {
+                  has_back = true
+                  break
+                }
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      if !has_back {
+        gaps.push("{\"board\":\"" + bid + "\",\"missing\":[\"outgoing_flow\"]}")
+      }
     }
   }
   "{\"v\":1,\"source\":\"sketch\",\"components\":[" +

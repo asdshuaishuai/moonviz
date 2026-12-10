@@ -1701,3 +1701,60 @@ test "sketch: 补丁 added/removed 递归统计子树" {
   }
   assert_eq(added.added, 3)
 }
+
+///|
+/// 两板归档：第二板放一个返回类文本（或普通文本），用于 interaction_gaps 口径。
+fn sk_test_back_archive(with_back : Bool) -> Bytes {
+  let label = if with_back { "返回" } else { "Home" }
+  let oid = if with_back { "TXT_BACK" } else { "TXT_NAV" }
+  let lname = if with_back { "Back" } else { "Label" }
+  let text = "{\"_class\":\"text\",\"do_objectID\":\"" +
+    oid +
+    "\",\"name\":\"" +
+    lname +
+    "\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":80,\"height\":32},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"" +
+    label +
+    "\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":2,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":16}}}}]}}"
+  let art1 = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Login\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[]}"
+  let art2 = "{\"_class\":\"artboard\",\"do_objectID\":\"ART2\",\"name\":\"Detail\",\"frame\":{\"_class\":\"rect\",\"x\":480,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
+    text +
+    "]}"
+  let page = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"Page 1\",\"layers\":[" +
+    art1 +
+    "," +
+    art2 +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"}]}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode("{\"version\":123,\"compatibilityVersion\":99}")),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page)),
+  ]
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成 sketch 失败：" + e)
+  }
+}
+
+///|
+test "sketch: interaction_gaps 识别返回类节点，与 norms 同口径" {
+  let with_back = match sketch_import(sk_test_back_archive(true)) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    with_back.recognized.contains("\"interaction_gaps\":[]"),
+    msg=with_back.recognized,
+  )
+  let without_back = match sketch_import(sk_test_back_archive(false)) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    without_back.recognized.contains(
+      "{\"board\":\"sk_board_1\",\"missing\":[\"outgoing_flow\"]}",
+    ),
+    msg=without_back.recognized,
+  )
+}

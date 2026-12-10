@@ -32,8 +32,9 @@
 3. **2in1 的本质是窗口尺寸连续体。** HarmonyOS 的 2in1、Windows 的二合一、
    iPad 分屏、Android 折叠展开，最终都落到“窗口宽度 + 输入方式 + 分栏数”。
    用 window size class 统一，比按平台判断更稳定。
-4. **平台品牌差异仍可表达，但不进硬门。** 需要 iOS 观感时选 `apple` 主题，
-   需要 Material 观感时选 `material` 主题；主题只改视觉令牌，不改设备类规则。
+4. **平台品牌差异仍可表达，但不进硬门。** 需要 iOS 观感时选 `apple` 主题；
+   Material 观感用 spec 的配色/圆角档落地（引擎主题预设暂不含 `material`
+   条目）；主题/spec 只改视觉令牌，不改设备类规则。
 
 ---
 
@@ -102,8 +103,8 @@
 | Full | 999 | 头像、圆形图标底 |
 
 - 嵌套圆角同心：子圆角 ≤ 父圆角；胶囊/正圆豁免。
-- 平台差异（iOS 连续圆角、Material 大圆角）由主题的 `corner_style` 表达，
-  不改变档位数值。
+- 平台差异（iOS 连续圆角、Material 大圆角）由 spec 的 `radius` 档位表达；
+  v1 `NodeStyle` 没有 `corner_style` 字段。
 
 ### 1.5 统一间距 / 栅格
 

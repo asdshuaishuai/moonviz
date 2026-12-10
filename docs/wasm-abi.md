@@ -67,7 +67,7 @@ let ptr = render_mbt_in();
 let json = read_moonstr(ptr);   // §2 判别式读取
 ```
 
-带 `_in` 后缀的入口当前 26 个，与 `wasm/moon.pkg` classic exports 段
+带 `_in` 后缀的入口当前 27 个，与 `wasm/moon.pkg` classic exports 段
 一一对应。一般槽位规则：主槽放文档级长文本，辅槽放 op/artboard 参数
 文本，三槽放 intent/value 自由文本。**特例 `session_generate_in`：
 主槽 = design spec（issue #24 必带）、辅槽 = intent、三槽 = name**——
@@ -100,6 +100,7 @@ name 是新画板名而非既有画板引用，故不走 constrain_in 的 arg=ar
 | session_component_compile_b64_in | — | base64 组件声明 | — | |
 | session_constrain_in | — | artboard | intent | |
 | session_tap_in | — | artboard | — | x、y: f64 |
+| session_event_in | event spec | artboard | — | 手势事件（tap/long_press/swipe/…） |
 | session_snapshot | — | — | — | 直接导出（handle）；返回 {revision, seq, canonical, render, animations:{presets,motion_css}, delta}（issue #28） |
 | session_generate_spec | — | — | — | 直接导出（handle, intent, name, spec）；issue #24 规范驱动生成 |
 | session_critique_in | — | artboard | — | |
