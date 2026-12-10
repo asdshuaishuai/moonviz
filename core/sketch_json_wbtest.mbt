@@ -2391,3 +2391,54 @@ test "sketch: Justified/Natural 对齐降级为 left 并上报" {
   }
   assert_eq(n.style.text_align, "left")
 }
+
+///|
+test "sketch: 非法 groupLayout 轴/未知类回退并上报原因" {
+  let bad_axis = sk_test_group_layer(
+    "BADAXIS",
+    "BadAxis",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":9,\"layoutAnchor\":0}",
+    [sk_test_rect_layer("BX1", "BX1", 0.0, 0.0, 100.0, 50.0)],
+  )
+  let bad_class = sk_test_group_layer(
+    "BADCLS",
+    "BadClass",
+    0.0,
+    100.0,
+    100.0,
+    50.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableBogusLayout\"}",
+    [sk_test_rect_layer("BC1", "BC1", 0.0, 0.0, 100.0, 50.0)],
+  )
+  let imported = match sketch_import(
+    sk_test_archive_custom(bad_axis + "," + bad_class, []),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_smart_layout_flattened: BadAxis (axis)",
+    ),
+  )
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_smart_layout_flattened: BadClass (class)",
+    ),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  match doc.nodes.get("sk_badaxis").unwrap().kind {
+    Group => ()
+    _ => fail("非法轴应回退 Group")
+  }
+  match doc.nodes.get("sk_badcls").unwrap().kind {
+    Group => ()
+    _ => fail("未知布局类应回退 Group")
+  }
+}
