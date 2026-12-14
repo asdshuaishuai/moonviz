@@ -2560,7 +2560,18 @@ fn sk_test_symbol_text(
   s : String,
   extra~ : String = "",
   font~ : String = "Inter",
+  color~ : String = "",
 ) -> String {
+  let color_attr = if color == "" {
+    ""
+  } else {
+    let (r, g, b) = match sk_hex_rgb(color) {
+      Some(v) => v
+      None => abort("bad hex: " + color)
+    }
+    ",\"MSAttributedStringColorAttribute\":" +
+    sk_test_color(r.to_double() / 255.0, g.to_double() / 255.0, b.to_double() / 255.0)
+  }
   "{\"_class\":\"text\",\"do_objectID\":\"" +
   id +
   "\",\"name\":\"" +
@@ -2581,7 +2592,9 @@ fn sk_test_symbol_text(
   font +
   "\",\"size\":" +
   size.to_string() +
-  "}}}}]}" +
+  "}}" +
+  color_attr +
+  "}}]}" +
   extra +
   "}"
 }
@@ -3499,38 +3512,38 @@ test "sketch: override 大小写归一化（oid/路径/shared style id）" {
     "]}"
   let i1 = sk_test_symbol_instance(
     "L1",
-    "sym_lower",
+    "SYM_LOWER",
     "Lower 1",
     0.0,
     0.0,
     100.0,
     30.0,
     ",\"scale\":1,\"overrideValues\":[" +
-    sk_test_symbol_override("txt_lower_stringValue", "One") +
+    sk_test_symbol_override("TXT_LOWER_STRINGVALUE", "One") +
     "]",
   )
   let i2 = sk_test_symbol_instance(
     "L2",
-    "sym_lower",
+    "SYM_LOWER",
     "Lower 2",
     0.0,
     40.0,
     100.0,
     30.0,
     ",\"scale\":1,\"overrideValues\":[" +
-    sk_test_symbol_override("grp_lower/txt_lower_stringValue", "Two") +
+    sk_test_symbol_override("GRP_LOWER/TXT_LOWER_STRINGVALUE", "Two") +
     "]",
   )
   let i3 = sk_test_symbol_instance(
     "L3",
-    "sym_lower",
+    "SYM_LOWER",
     "Lower 3",
     0.0,
     80.0,
     100.0,
     30.0,
     ",\"scale\":1,\"overrideValues\":[" +
-    sk_test_symbol_override("grp_lower/txt_lower_textStyle", "ts_lower") +
+    sk_test_symbol_override("GRP_LOWER/TXT_LOWER_TEXTSTYLE", "TS_LOWER") +
     "]",
   )
   let imported = match sketch_import(
@@ -5859,4 +5872,2463 @@ test "sketch: 展开实例子层 layout/flow 编辑触发 detach" {
     Err(e) => fail(e)
   }
   assert_true(page2.contains("\"destinationArtboardID\":\"ART1\""), msg=page2)
+}
+
+// ---------------------------------------------------------------------------
+// 0.2.1 修复回归：override 字段优先级 / 共享样式 / 补丁保真
+// ---------------------------------------------------------------------------
+
+///|
+fn sk_test_text_colored(
+  id : String,
+  name : String,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  size : Double,
+  s : String,
+  hex : String,
+  alpha~ : Double = 1.0,
+  extra~ : String = "",
+) -> String {
+  let (r, g, b) = match sk_hex_rgb(hex) {
+    Some(v) => v
+    None => abort("bad hex: " + hex)
+  }
+  "{\"_class\":\"text\",\"do_objectID\":\"" +
+  id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":" +
+  x.to_string() +
+  ",\"y\":" +
+  y.to_string() +
+  ",\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"" +
+  s +
+  "\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":" +
+  s.length().to_string() +
+  ",\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":" +
+  size.to_string() +
+  "}},\"MSAttributedStringColorAttribute\":" +
+  sk_test_color_alpha(
+    r.to_double() / 255.0,
+    g.to_double() / 255.0,
+    b.to_double() / 255.0,
+    alpha,
+  ) +
+  "}}]}" +
+  extra +
+  "}"
+}
+
+///|
+fn sk_test_gradient_fill_json(enabled : Bool) -> String {
+  "{\"isEnabled\":" +
+  (if enabled { "true" } else { "false" }) +
+  ",\"fillType\":1,\"gradient\":{\"_class\":\"gradient\",\"stops\":[]}}"
+}
+
+///|
+fn sk_test_border_nocolor_json(thickness : Double) -> String {
+  "{\"isEnabled\":true,\"fillType\":1,\"thickness\":" +
+  thickness.to_string() +
+  ",\"gradient\":{\"_class\":\"gradient\",\"stops\":[]}}"
+}
+
+///|
+/// 两页各含同 do_objectID 的文本：补丁必须按板独立分配 id。
+fn sk_test_two_board_dup_archive() -> Bytes {
+  let text = "{\"_class\":\"text\",\"do_objectID\":\"DUP\",\"name\":\"Dup\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":20},\"userInfo\":{\"plugin\":1},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Dup\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":3,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":12}}}}]}}"
+  let art1 = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Board One\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
+    text +
+    "]}"
+  let art2 = "{\"_class\":\"artboard\",\"do_objectID\":\"ART2\",\"name\":\"Board Two\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
+    text +
+    "]}"
+  let page1 = "{\"_class\":\"page\",\"do_objectID\":\"PAGE1\",\"name\":\"P1\",\"layers\":[" +
+    art1 +
+    "]}"
+  let page2 = "{\"_class\":\"page\",\"do_objectID\":\"PAGE2\",\"name\":\"P2\",\"layers\":[" +
+    art2 +
+    "]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE1\"},{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE2\"}]}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode("{\"version\":123,\"compatibilityVersion\":99}")),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE1.json", @utf8.encode(page1)),
+    ("pages/PAGE2.json", @utf8.encode(page2)),
+  ]
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成双板 sketch 失败：" + e)
+  }
+}
+
+///|
+/// 全 symbols-only 归档（无 artboard）。`pages_empty` 时 document.pages 为
+/// 空数组，导入走 pages/*.json 回退扫描。
+fn sk_test_symbols_only_archive(pages_empty : Bool) -> Bytes {
+  let m1 = sk_test_symbol_master(
+    "SM1",
+    "S1",
+    "Master One",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [sk_test_symbol_text("MT1", "M Text One", 0.0, 0.0, 100.0, 20.0, 12.0, "One")],
+  )
+  let m2 = sk_test_symbol_master(
+    "SM2",
+    "S2",
+    "Master Two",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [sk_test_symbol_text("MT2", "M Text Two", 0.0, 0.0, 100.0, 20.0, 12.0, "Two")],
+  )
+  let page1 = "{\"_class\":\"page\",\"do_objectID\":\"PAGE_SYM1\",\"name\":\"Symbols One\",\"layers\":[" +
+    m1 +
+    "]}"
+  let page2 = "{\"_class\":\"page\",\"do_objectID\":\"PAGE_SYM2\",\"name\":\"Symbols Two\",\"layers\":[" +
+    m2 +
+    "]}"
+  let pages = if pages_empty {
+    "[]"
+  } else {
+    "[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE_SYM1\"},{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE_SYM2\"}]"
+  }
+  let document = "{\"_class\":\"document\",\"pages\":" + pages + "}"
+  let entries : Array[(String, Bytes)] = [
+    ("document.json", @utf8.encode(document)),
+    ("meta.json", @utf8.encode("{\"version\":123,\"compatibilityVersion\":99}")),
+    ("user.json", @utf8.encode("{}")),
+    ("pages/PAGE_SYM1.json", @utf8.encode(page1)),
+    ("pages/PAGE_SYM2.json", @utf8.encode(page2)),
+  ]
+  match sketch_archive_write(entries) {
+    Ok(b) => b
+    Err(e) => abort("合成 symbols-only sketch 失败：" + e)
+  }
+}
+
+///|
+/// 多 run 文本（run0 0..2 / run1 2..5），style.textStyle 保留旧颜色。
+fn sk_test_multi_run_text() -> String {
+  let run0 = "{\"_class\":\"stringAttribute\",\"location\":0,\"length\":2,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":12}},\"MSAttributedStringColorAttribute\":" +
+    sk_test_color(0.1, 0.1, 0.1) +
+    "}}"
+  let run1 = "{\"_class\":\"stringAttribute\",\"location\":2,\"length\":3,\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":12}},\"MSAttributedStringColorAttribute\":" +
+    sk_test_color(0.1, 0.1, 0.1) +
+    "}}"
+  "{\"_class\":\"text\",\"do_objectID\":\"RUNS\",\"name\":\"Runs Text\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":40},\"style\":{\"textStyle\":{\"_class\":\"textStyle\",\"encodedAttributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":12}},\"MSAttributedStringColorAttribute\":" +
+  sk_test_color(0.1, 0.1, 0.1) +
+  "}}},\"attributedString\":{\"_class\":\"attributedString\",\"string\":\"Hello\",\"attributes\":[" +
+  run0 +
+  "," +
+  run1 +
+  "]}}"
+}
+
+///|
+test "sketch: 跨帧异名颜色 override 外层优先" {
+  let blue = sk_test_color(0.0, 0.0, 1.0)
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let btxt = sk_test_symbol_text(
+    "BTXT",
+    "Base Text",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    12.0,
+    "InnerBase",
+  )
+  let bmaster = sk_test_symbol_master(
+    "MB_CROSS",
+    "B_CROSS",
+    "Cross B",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [btxt],
+  )
+  let nested = sk_test_symbol_instance(
+    "N_CROSS",
+    "B_CROSS",
+    "Nested Cross",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("BTXT_fillColor", blue) +
+    "]",
+  )
+  let atext = sk_test_symbol_text(
+    "ATXT",
+    "A Text",
+    0.0,
+    20.0,
+    100.0,
+    20.0,
+    12.0,
+    "A",
+  )
+  let amaster = sk_test_symbol_master(
+    "MA_CROSS",
+    "A_CROSS",
+    "Cross A",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [nested, atext],
+  )
+  let outer = sk_test_symbol_instance(
+    "OUTER_CROSS",
+    "A_CROSS",
+    "Outer Cross",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("N_CROSS/BTXT_textColor", red) +
+    "]",
+  )
+  let omaster = sk_test_symbol_master(
+    "MS_ORDER",
+    "S_ORDER",
+    "Order",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "OTXT",
+        "Order Text",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "Order",
+      ),
+    ],
+  )
+  let i1 = sk_test_symbol_instance(
+    "O1",
+    "S_ORDER",
+    "Order 1",
+    0.0,
+    200.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("OTXT_fillColor", blue) +
+    "," +
+    sk_test_symbol_override_json("OTXT_color:fill-0", red) +
+    "]",
+  )
+  let i2 = sk_test_symbol_instance(
+    "O2",
+    "S_ORDER",
+    "Order 2",
+    0.0,
+    240.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("OTXT_color:fill-0", red) +
+    "," +
+    sk_test_symbol_override_json("OTXT_fillColor", blue) +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [amaster, bmaster, omaster],
+      [outer, i1, i2],
+      true,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let inner = match sk_find_text_node(doc, "InnerBase") {
+    Some(n) => n
+    None => fail("缺少嵌套文本")
+  }
+  assert_eq(inner.style.text_color, "#ff0000")
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_duplicate"),
+  )
+  let mut has_detail = false
+  for l in imported.lossy.iter() {
+    if l.contains("higher-priority override") {
+      has_detail = true
+    }
+  }
+  assert_true(has_detail, msg="duplicate 应标明 higher-priority")
+  // 同帧不同属性落到同一目标字段：后写覆盖（两个方向都成立）。
+  let mut red_orders = 0
+  let mut blue_orders = 0
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      Some(n) =>
+        if n.name == "Order Text" {
+          if n.style.text_color == "#ff0000" {
+            red_orders = red_orders + 1
+          } else if n.style.text_color == "#0000ff" {
+            blue_orders = blue_orders + 1
+          }
+        }
+      None => ()
+    }
+  }
+  assert_eq(red_orders, 1)
+  assert_eq(blue_orders, 1)
+}
+
+///|
+test "sketch: Text 空 fills 不占用 text_color 槽" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let empty_style = "{\"do_objectID\":\"LS_EMPTY\",\"name\":\"Empty\",\"value\":{\"_class\":\"style\",\"fills\":[],\"borders\":[],\"shadows\":[]}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    empty_style +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_EMPTY",
+    "EMPTY",
+    "Empty Fill Master",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "ETXT",
+        "Empty Text",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "Empty",
+        color="#123456",
+      ),
+      sk_test_symbol_text(
+        "FTXT",
+        "Fill First Text",
+        0.0,
+        20.0,
+        100.0,
+        20.0,
+        12.0,
+        "FillFirst",
+        color="#123456",
+      ),
+    ],
+  )
+  let i1 = sk_test_symbol_instance(
+    "IE1",
+    "EMPTY",
+    "Empty 1",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("ETXT_layerStyle", "LS_EMPTY") +
+    "," +
+    sk_test_symbol_override_json("ETXT_textColor", red) +
+    "]",
+  )
+  let i2 = sk_test_symbol_instance(
+    "IE2",
+    "EMPTY",
+    "Empty 2",
+    0.0,
+    60.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("FTXT_textColor", red) +
+    "," +
+    sk_test_symbol_override("FTXT_layerStyle", "LS_EMPTY") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [i1, i2],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let mut colored = 0
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      Some(n) =>
+        if (n.name == "Empty Text" || n.name == "Fill First Text") &&
+          n.style.text_color == "#ff0000" {
+          colored = colored + 1
+        }
+      None => ()
+    }
+  }
+  assert_eq(colored, 2)
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unsupported"),
+  )
+}
+
+///|
+test "sketch: oid 含斜杠不产生 canonical path 别名" {
+  let nested_text = sk_test_symbol_text(
+    "B",
+    "Nested",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    12.0,
+    "NestedBase",
+  )
+  let group = sk_test_group_layer(
+    "A",
+    "Group A",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [nested_text],
+  )
+  let direct = sk_test_symbol_text(
+    "A/B",
+    "Direct",
+    0.0,
+    20.0,
+    100.0,
+    20.0,
+    12.0,
+    "DirectBase",
+  )
+  let master = sk_test_symbol_master(
+    "M_SLASH",
+    "SLASH",
+    "Slash Master",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [group, direct],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_SLASH",
+    "SLASH",
+    "Slash Instance",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("B_stringValue", "HIT") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  assert_true(sk_find_text(doc, "HIT"))
+  assert_true(sk_find_text(doc, "DirectBase"))
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unresolved"),
+  )
+}
+
+///|
+test "sketch: shared layer style 空 fills/borders 清空主层" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let blue = sk_test_color(0.0, 0.0, 1.0)
+  let green = sk_test_color(0.0, 0.8, 0.0)
+  let rect_style = ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    red +
+    "}],\"borders\":[{\"isEnabled\":true,\"thickness\":2,\"color\":" +
+    blue +
+    "}]}"
+  let ls_green = "{\"do_objectID\":\"LS_GREEN\",\"name\":\"Green\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    green +
+    "}],\"borders\":[],\"shadows\":[]}}"
+  let ls_blue = "{\"do_objectID\":\"LS_BLUE\",\"name\":\"Blue\",\"value\":{\"_class\":\"style\",\"fills\":[],\"borders\":[{\"isEnabled\":true,\"thickness\":3,\"color\":" +
+    blue +
+    "}],\"shadows\":[]}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    ls_green +
+    "," +
+    ls_blue +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_SHELL",
+    "SHELL",
+    "Shared Clear Master",
+    0.0,
+    0.0,
+    120.0,
+    60.0,
+    "",
+    [
+      sk_test_rect_layer("R1", "R1", 0.0, 0.0, 100.0, 20.0, extra=rect_style),
+      sk_test_rect_layer("R2", "R2", 0.0, 30.0, 100.0, 20.0, extra=rect_style),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_SHELL",
+    "SHELL",
+    "Shared Clear Instance",
+    0.0,
+    0.0,
+    120.0,
+    60.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("R1_layerStyle", "LS_GREEN") +
+    "," +
+    sk_test_symbol_override("R2_layerStyle", "LS_BLUE") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let r1 = match sk_find_node_by_name(doc, "R1") {
+    Some(n) => n
+    None => fail("缺少 R1")
+  }
+  assert_eq(r1.style.fill, "#00cc00")
+  assert_eq(r1.style.stroke, "none")
+  assert_eq(r1.style.stroke_width, 0.0)
+  let r2 = match sk_find_node_by_name(doc, "R2") {
+    Some(n) => n
+    None => fail("缺少 R2")
+  }
+  assert_eq(r2.style.fill, "none")
+  assert_eq(r2.style.stroke, "#0000ff")
+  assert_eq(r2.style.stroke_width, 3.0)
+}
+
+///|
+test "sketch: shared layer style 空 fills 对 Text 不清空文字色" {
+  let empty_style = "{\"do_objectID\":\"LS_TXT_EMPTY\",\"name\":\"Empty\",\"value\":{\"_class\":\"style\",\"fills\":[],\"borders\":[],\"shadows\":[]}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    empty_style +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_LSE",
+    "LSE",
+    "Layer Empty Text",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "T_LSE",
+        "Layer Empty Text Node",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "LayerEmpty",
+      ),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_LSE",
+    "LSE",
+    "Layer Empty Instance",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("T_LSE_layerStyle", "LS_TXT_EMPTY") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Layer Empty Text Node") {
+    Some(v) => v
+    None => fail("缺少文本")
+  }
+  assert_eq(n.style.text_color, "#111111")
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unsupported"),
+  )
+  let svg = match imported.project.export_svg(artboard="sk_board_0") {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(svg.contains("fill=\"#111111\""), msg=svg)
+  let react = imported.project.export_react()
+  assert_false(react.contains("color:'none'"))
+}
+
+///|
+test "sketch: shared layer style fill alpha 无 contextSettings 仍落 opacity" {
+  let green = sk_test_color_alpha(0.0, 0.8, 0.0, 0.5)
+  let style = "{\"do_objectID\":\"LS_A50\",\"name\":\"Alpha\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    green +
+    "}],\"borders\":[],\"shadows\":[]}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    style +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_A50",
+    "A50",
+    "Alpha Master",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [sk_test_rect_layer("RA50", "RA50", 0.0, 0.0, 100.0, 20.0)],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_A50",
+    "A50",
+    "Alpha Instance",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("RA50_layerStyle", "LS_A50") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "RA50") {
+    Some(v) => v
+    None => fail("缺少 RA50")
+  }
+  assert_eq(n.style.opacity, 0.5)
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_partial"),
+  )
+}
+
+///|
+test "sketch: shared layer style fill alpha + 边框记 partial" {
+  let green = sk_test_color_alpha(0.0, 0.8, 0.0, 0.5)
+  let blue = sk_test_color(0.0, 0.0, 1.0)
+  let style = "{\"do_objectID\":\"LS_AB\",\"name\":\"AlphaBorder\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    green +
+    "}],\"borders\":[{\"isEnabled\":true,\"thickness\":2,\"color\":" +
+    blue +
+    "}],\"shadows\":[]}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    style +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_AB",
+    "AB",
+    "Alpha Border Master",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [sk_test_rect_layer("RAB", "RAB", 0.0, 0.0, 100.0, 20.0)],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_AB",
+    "AB",
+    "Alpha Border Instance",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("RAB_layerStyle", "LS_AB") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "RAB") {
+    Some(v) => v
+    None => fail("缺少 RAB")
+  }
+  assert_eq(n.style.opacity, 0.5)
+  assert_eq(n.style.stroke, "#0000ff")
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_partial"),
+  )
+}
+
+///|
+test "sketch: shared text style 行高与 per-fill blend 记 partial" {
+  let green = sk_test_color(0.0, 0.8, 0.0)
+  let ts = "{\"do_objectID\":\"TS_LH\",\"name\":\"LineHeight\",\"value\":{\"textStyle\":{\"encodedAttributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":20}},\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":0,\"maximumLineHeight\":40,\"minimumLineHeight\":40}}}}}"
+  let ls = "{\"do_objectID\":\"LS_BLEND\",\"name\":\"Blend\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    green +
+    ",\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":3,\"opacity\":1}}],\"borders\":[],\"shadows\":[]}}"
+  let document_extra = ",\"layerTextStyles\":{\"_class\":\"sharedTextStyleContainer\",\"objects\":[" +
+    ts +
+    "]},\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    ls +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_PART",
+    "PART",
+    "Partial Master",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "TPART",
+        "Partial Text",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "Partial",
+      ),
+      sk_test_rect_layer("RPART", "RPART", 0.0, 20.0, 100.0, 20.0),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_PART",
+    "PART",
+    "Partial Instance",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("TPART_textStyle", "TS_LH") +
+    "," +
+    sk_test_symbol_override("RPART_layerStyle", "LS_BLEND") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let t = match sk_find_node_by_name(doc, "Partial Text") {
+    Some(v) => v
+    None => fail("缺少 Partial Text")
+  }
+  assert_eq(t.style.font_size, 20.0)
+  let r = match sk_find_node_by_name(doc, "RPART") {
+    Some(v) => v
+    None => fail("缺少 RPART")
+  }
+  assert_eq(r.style.fill, "#00cc00")
+  assert_true(
+    sk_test_count_lossy(
+      imported.lossy,
+      "sketch_symbol_override_partial",
+    ) >= 2,
+  )
+}
+
+///|
+test "sketch: bitmap 填充/描边 override unsupported 且 opacity 生效" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let green = sk_test_color(0.0, 0.8, 0.0)
+  let blue = sk_test_color(0.0, 0.0, 1.0)
+  let bmp = "{\"_class\":\"bitmap\",\"do_objectID\":\"BMP\",\"name\":\"Bmp\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":64,\"height\":64},\"image\":{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/old.png\"}}"
+  let ls = "{\"do_objectID\":\"LS_BMP\",\"name\":\"Bmp Style\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    green +
+    "}],\"borders\":[{\"isEnabled\":true,\"thickness\":2,\"color\":" +
+    blue +
+    "}],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":0.5}}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    ls +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_BMP",
+    "BMP_SYM",
+    "Bitmap Master",
+    0.0,
+    0.0,
+    64.0,
+    64.0,
+    "",
+    [bmp],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_BMP",
+    "BMP_SYM",
+    "Bitmap Instance",
+    0.0,
+    0.0,
+    64.0,
+    64.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("BMP_fillColor", red) +
+    "," +
+    sk_test_symbol_override_json("BMP_color:fill-0", green) +
+    "," +
+    sk_test_symbol_override_json("BMP_color:border-0", blue) +
+    "," +
+    sk_test_symbol_override("BMP_layerStyle", "LS_BMP") +
+    "]",
+  )
+  let png = sk_test_data_url_bytes(sk_test_png_data_url)
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+      extra_entries=[("images/old.png", png)],
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Bmp") {
+    Some(v) => v
+    None => fail("缺少 Bmp")
+  }
+  assert_eq(n.style.fill, "none")
+  assert_eq(n.style.stroke, "none")
+  assert_eq(n.style.opacity, 0.5)
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unsupported"),
+  )
+  let svg = match imported.project.export_svg(artboard="sk_board_0") {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(svg.contains("opacity=\"0.5\""), msg=svg)
+  let react = imported.project.export_react()
+  assert_true(react.contains("opacity:0.5"), msg=react)
+}
+
+///|
+test "sketch: 半透明基色被不透明 override 清除 alpha" {
+  let opaque_red = sk_test_color(1.0, 0.0, 0.0)
+  let half_red = sk_test_color_alpha(1.0, 0.0, 0.0, 0.5)
+  let half_green = sk_test_color_alpha(0.0, 0.8, 0.0, 0.5)
+  let opaque_green = sk_test_color(0.0, 0.8, 0.0)
+  let rect_style = ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    half_green +
+    "}]}"
+  let master = sk_test_symbol_master(
+    "M_ALPHA",
+    "ALPHA",
+    "Alpha Base Master",
+    0.0,
+    0.0,
+    120.0,
+    80.0,
+    "",
+    [
+      sk_test_text_colored(
+        "TA",
+        "Alpha Text A",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "AlphaA",
+        "#808080",
+        alpha=0.5,
+      ),
+      sk_test_rect_layer("RA", "RA", 0.0, 20.0, 100.0, 20.0, extra=rect_style),
+      sk_test_text_colored(
+        "TB",
+        "Alpha Text B",
+        0.0,
+        40.0,
+        100.0,
+        20.0,
+        12.0,
+        "AlphaB",
+        "#111111",
+      ),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_ALPHA",
+    "ALPHA",
+    "Alpha Base Instance",
+    0.0,
+    0.0,
+    120.0,
+    80.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("TA_textColor", opaque_red) +
+    "," +
+    sk_test_symbol_override_json("RA_fillColor", opaque_green) +
+    "," +
+    sk_test_symbol_override_json("TB_textColor", half_red) +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let ta = match sk_find_node_by_name(doc, "Alpha Text A") {
+    Some(v) => v
+    None => fail("缺少 Alpha Text A")
+  }
+  assert_eq(ta.style.text_color, "#ff0000")
+  assert_eq(ta.style.opacity, 1.0)
+  let ra = match sk_find_node_by_name(doc, "RA") {
+    Some(v) => v
+    None => fail("缺少 RA")
+  }
+  assert_eq(ra.style.fill, "#00cc00")
+  assert_eq(ra.style.opacity, 1.0)
+  let tb = match sk_find_node_by_name(doc, "Alpha Text B") {
+    Some(v) => v
+    None => fail("缺少 Alpha Text B")
+  }
+  assert_eq(tb.style.text_color, "#ff0000")
+  assert_eq(tb.style.opacity, 0.5)
+}
+
+///|
+test "sketch: 基色 alpha=0 与 ctx>1 的 override opacity 有界" {
+  let opaque_red = sk_test_color(1.0, 0.0, 0.0)
+  let opaque_green = sk_test_color(0.0, 0.8, 0.0)
+  let half_green = sk_test_color_alpha(0.0, 0.8, 0.0, 0.5)
+  let rect_style = ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    half_green +
+    "}],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":2}}"
+  let master = sk_test_symbol_master(
+    "M_ZERO",
+    "ZERO",
+    "Zero Alpha Master",
+    0.0,
+    0.0,
+    120.0,
+    60.0,
+    "",
+    [
+      sk_test_text_colored(
+        "ZT",
+        "Zero Text",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "Zero",
+        "#111111",
+        alpha=0.0,
+      ),
+      sk_test_rect_layer("ZR", "ZR", 0.0, 20.0, 100.0, 20.0, extra=rect_style),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_ZERO",
+    "ZERO",
+    "Zero Alpha Instance",
+    0.0,
+    0.0,
+    120.0,
+    60.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("ZT_textColor", opaque_red) +
+    "," +
+    sk_test_symbol_override_json("ZR_fillColor", opaque_green) +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let zt = match sk_find_node_by_name(doc, "Zero Text") {
+    Some(v) => v
+    None => fail("缺少 Zero Text")
+  }
+  assert_eq(zt.style.text_color, "#ff0000")
+  assert_eq(zt.style.opacity, 1.0)
+  assert_false(zt.style.opacity.is_nan() || zt.style.opacity.is_inf())
+  let zr = match sk_find_node_by_name(doc, "ZR") {
+    Some(v) => v
+    None => fail("缺少 ZR")
+  }
+  assert_eq(zr.style.fill, "#00cc00")
+  assert_eq(zr.style.opacity, 1.0)
+  assert_true(zr.style.opacity >= 0.0 && zr.style.opacity <= 1.0)
+  let mut base_zero = false
+  for l in imported.lossy.iter() {
+    if l.contains("base alpha 0") {
+      base_zero = true
+    }
+  }
+  assert_true(base_zero)
+}
+
+///|
+test "sketch: color:border-0 alpha≠1 记 partial" {
+  let blue_half = sk_test_color_alpha(0.0, 0.0, 1.0, 0.5)
+  let border = sk_test_color(0.2, 0.2, 0.8)
+  let rect_style = ",\"style\":{\"borders\":[{\"isEnabled\":true,\"thickness\":2,\"color\":" +
+    border +
+    "}]}"
+  let master = sk_test_symbol_master(
+    "M_BA",
+    "BA",
+    "Border Alpha Master",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [sk_test_rect_layer("RBA", "RBA", 0.0, 0.0, 100.0, 20.0, extra=rect_style)],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_BA",
+    "BA",
+    "Border Alpha Instance",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("RBA_color:border-0", blue_half) +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "RBA") {
+    Some(v) => v
+    None => fail("缺少 RBA")
+  }
+  assert_eq(n.style.stroke, "#0000ff")
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_partial"),
+  )
+}
+
+///|
+test "sketch: 补丁字体名 Oblique/ItalicMT 保真" {
+  let layers = [
+    sk_test_symbol_text(
+      "FO1",
+      "Helvetica Oblique",
+      0.0,
+      0.0,
+      100.0,
+      20.0,
+      12.0,
+      "One",
+      font="Helvetica-Oblique",
+    ),
+    sk_test_symbol_text(
+      "FO2",
+      "Arial Bold",
+      0.0,
+      20.0,
+      100.0,
+      20.0,
+      12.0,
+      "Two",
+      font="Arial-BoldMT",
+    ),
+    sk_test_symbol_text(
+      "FO3",
+      "Arial Italic",
+      0.0,
+      40.0,
+      100.0,
+      20.0,
+      12.0,
+      "Three",
+      font="Arial-ItalicMT",
+    ),
+    sk_test_symbol_text(
+      "FO4",
+      "Inter Semi",
+      0.0,
+      60.0,
+      100.0,
+      20.0,
+      12.0,
+      "Four",
+      font="Inter-SemiBoldItalic",
+    ),
+  ]
+  let data = sk_test_archive_custom(layers.join(","), [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(page.contains("\"name\":\"Helvetica-Oblique\""), msg=page)
+  assert_true(page.contains("\"name\":\"Arial-BoldMT\""), msg=page)
+  assert_true(page.contains("\"name\":\"Arial-ItalicMT\""), msg=page)
+  assert_true(page.contains("\"name\":\"Inter-SemiBoldItalic\""), msg=page)
+  assert_false(page.contains("Helvetica-Oblique-Italic"), msg=page)
+  // 编辑斜体开关：Oblique 回常规、BoldMT 加斜体、ItalicMT 回常规、
+  // SemiBoldItalic 去斜体。
+  let h = match sk_find_node_by_name(doc, "Helvetica Oblique") {
+    Some(v) => v
+    None => fail("缺少 Helvetica Oblique")
+  }
+  let _ = doc.update_node(h.id, fn(n) {
+    { ..n, style: { ..n.style, font_style: "normal" } }
+  })
+  let ab = match sk_find_node_by_name(doc, "Arial Bold") {
+    Some(v) => v
+    None => fail("缺少 Arial Bold")
+  }
+  let _ = doc.update_node(ab.id, fn(n) {
+    { ..n, style: { ..n.style, font_style: "italic" } }
+  })
+  let ai = match sk_find_node_by_name(doc, "Arial Italic") {
+    Some(v) => v
+    None => fail("缺少 Arial Italic")
+  }
+  let _ = doc.update_node(ai.id, fn(n) {
+    { ..n, style: { ..n.style, font_style: "normal" } }
+  })
+  let isn = match sk_find_node_by_name(doc, "Inter Semi") {
+    Some(v) => v
+    None => fail("缺少 Inter Semi")
+  }
+  let _ = doc.update_node(isn.id, fn(n) {
+    { ..n, style: { ..n.style, font_style: "normal" } }
+  })
+  let patched2 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("二次补丁失败：" + e)
+  }
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page2 = sk_test_page_text(arch2)
+  assert_true(page2.contains("\"name\":\"Helvetica\""), msg=page2)
+  assert_true(page2.contains("\"name\":\"Arial-BoldItalicMT\""), msg=page2)
+  assert_true(page2.contains("\"name\":\"ArialMT\""), msg=page2)
+  assert_true(page2.contains("\"name\":\"Inter-SemiBold\""), msg=page2)
+  let again = match sketch_import(patched2.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rh = match sk_find_node_by_name(rdoc, "Helvetica Oblique") {
+    Some(v) => v
+    None => fail("再导入缺少 Helvetica")
+  }
+  assert_eq(rh.style.font_style, "normal")
+  let rab = match sk_find_node_by_name(rdoc, "Arial Bold") {
+    Some(v) => v
+    None => fail("再导入缺少 Arial Bold")
+  }
+  assert_eq(rab.style.font_style, "italic")
+  let rai = match sk_find_node_by_name(rdoc, "Arial Italic") {
+    Some(v) => v
+    None => fail("再导入缺少 Arial Italic")
+  }
+  assert_eq(rai.style.font_style, "normal")
+  let ris = match sk_find_node_by_name(rdoc, "Inter Semi") {
+    Some(v) => v
+    None => fail("再导入缺少 Inter Semi")
+  }
+  assert_eq(ris.style.font_style, "normal")
+}
+
+///|
+test "sketch: 无 attributedString 文本补丁回写 text 与 textStyle" {
+  let text = "{\"_class\":\"text\",\"do_objectID\":\"NOASTR\",\"name\":\"No Astr\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":24},\"text\":\"Before\",\"style\":{\"textStyle\":{\"_class\":\"textStyle\",\"encodedAttributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":12}},\"MSAttributedStringColorAttribute\":" +
+    sk_test_color(0.1, 0.1, 0.1) +
+    ",\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":0}}}}}"
+  let data = sk_test_archive_custom(text, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "No Astr") {
+    Some(v) => v
+    None => fail("缺少 No Astr")
+  }
+  let _ = doc.update_node(n.id, fn(v) {
+    {
+      ..v,
+      text: "After",
+      style: {
+        ..v.style,
+        font_size: 18.0,
+        text_color: "#ff0000",
+        text_align: "center",
+      },
+    }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(page.contains("\"text\":\"After\""), msg=page)
+  assert_true(page.contains("\"size\":18"), msg=page)
+  assert_true(page.contains("\"alignment\":2"), msg=page)
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = match sk_find_node_by_name(rdoc, "No Astr") {
+    Some(v) => v
+    None => fail("再导入缺少 No Astr")
+  }
+  assert_eq(rn.text, "After")
+  assert_eq(rn.style.font_size, 18.0)
+  assert_eq(rn.style.text_color, "#ff0000")
+  assert_eq(rn.style.text_align, "center")
+}
+
+///|
+test "sketch: 多 run 文本编辑塌缩并同步 textStyle" {
+  let data = sk_test_archive_custom(sk_test_multi_run_text(), [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  // 无编辑补丁不塌缩多 run。
+  let patched0 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(sk_test_has_lossy(patched0.lossy, "sketch_text_runs"))
+  let arch0 = match SketchArchive::open(patched0.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page0 = sk_test_page_text(arch0)
+  assert_eq(sk_test_count(page0, "\"stringAttribute\""), 2, msg=page0)
+  let pj0 = match arch0.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail("多 run 页面读取失败：" + e)
+  }
+  let l0 = match sk_test_json_layer(pj0, "RUNS") {
+    Some(v) => v
+    None => fail("补丁后缺少 Runs Text")
+  }
+  let astr0 = match sk_jobj(l0, "attributedString") {
+    Some(v) => v
+    None => fail("补丁后缺少 attributedString")
+  }
+  let attrs0 = sk_jarr(astr0, "attributes")
+  assert_eq(attrs0.length(), 2)
+  assert_eq(sk_jnum(attrs0[0], "location", fallback=-1.0), 0.0)
+  assert_eq(sk_jnum(attrs0[0], "length", fallback=-1.0), 2.0)
+  assert_eq(sk_jnum(attrs0[1], "location", fallback=-1.0), 2.0)
+  assert_eq(sk_jnum(attrs0[1], "length", fallback=-1.0), 3.0)
+  let n = match sk_find_node_by_name(doc, "Runs Text") {
+    Some(v) => v
+    None => fail("缺少 Runs Text")
+  }
+  let _ = doc.update_node(n.id, fn(v) {
+    {
+      ..v,
+      text: "HelloWorld",
+      style: { ..v.style, font_size: 18.0, text_color: "#ff0000" },
+    }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(patched.lossy, "sketch_text_runs"))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_eq(sk_test_count(page, "\"stringAttribute\""), 1, msg=page)
+  assert_true(page.contains("\"length\":10"), msg=page)
+  assert_true(page.contains("\"size\":18"), msg=page)
+  assert_true(page.contains("\"red\":1"), msg=page)
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = match sk_find_node_by_name(rdoc, "Runs Text") {
+    Some(v) => v
+    None => fail("再导入缺少 Runs Text")
+  }
+  assert_eq(rn.text, "HelloWorld")
+  assert_eq(rn.style.font_size, 18.0)
+  assert_eq(rn.style.text_color, "#ff0000")
+}
+
+///|
+test "sketch: 保留渐变 alpha 补丁不重复乘 opacity" {
+  let grad = "{\"isEnabled\":true,\"fillType\":1,\"gradient\":{\"_class\":\"gradient\",\"stops\":[{\"_class\":\"gradientStop\",\"position\":0,\"color\":" +
+    sk_test_color_alpha(1.0, 0.0, 0.0, 0.5) +
+    "}]}}"
+  let style = ",\"style\":{\"fills\":[" +
+    grad +
+    "],\"borders\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":1}}"
+  let data = sk_test_archive_custom(
+    sk_test_rect_layer(
+      "GRAD",
+      "Gradient Alpha",
+      0.0,
+      0.0,
+      100.0,
+      20.0,
+      extra=style,
+    ),
+    [],
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Gradient Alpha") {
+    Some(v) => v
+    None => fail("缺少 Gradient Alpha")
+  }
+  assert_eq(n.style.opacity, 0.5)
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer = match sk_test_json_layer(page, "GRAD") {
+    Some(j) => j
+    None => fail("补丁后缺少 GRAD")
+  }
+  let st = match sk_jobj(layer, "style") {
+    Some(v) => v
+    None => fail("GRAD 缺少 style")
+  }
+  let ctx = match sk_jobj(st, "contextSettings") {
+    Some(v) => v
+    None => fail("GRAD 缺少 contextSettings")
+  }
+  assert_eq(sk_jnum(ctx, "opacity", fallback=-1.0), 1.0)
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = match sk_find_node_by_name(rdoc, "Gradient Alpha") {
+    Some(v) => v
+    None => fail("再导入缺少 Gradient Alpha")
+  }
+  assert_eq(rn.style.opacity, 0.5)
+}
+
+///|
+test "sketch: Text style.fills 只跟随 NodeStyle.fill" {
+  let gray = sk_test_color(0.4667, 0.4667, 0.4667)
+  let style = ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    gray +
+    "}]}"
+  let data = sk_test_archive_custom(
+    sk_test_text_colored(
+      "TFILL",
+      "Text Fill",
+      0.0,
+      0.0,
+      100.0,
+      20.0,
+      12.0,
+      "Text",
+      "#ff0000",
+      extra=style,
+    ),
+    [],
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Text Fill") {
+    Some(v) => v
+    None => fail("缺少 Text Fill")
+  }
+  assert_eq(n.style.fill, "#777777")
+  assert_eq(n.style.text_color, "#ff0000")
+  let _ = doc.update_node(n.id, fn(v) {
+    { ..v, style: { ..v.style, fill: "none" } }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer = match sk_test_json_layer(page, "TFILL") {
+    Some(j) => j
+    None => fail("补丁后缺少 TFILL")
+  }
+  let st = match sk_jobj(layer, "style") {
+    Some(v) => v
+    None => fail("TFILL 缺少 style")
+  }
+  assert_eq(sk_jarr(st, "fills").length(), 0)
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = match sk_find_node_by_name(rdoc, "Text Fill") {
+    Some(v) => v
+    None => fail("再导入缺少 Text Fill")
+  }
+  assert_eq(rn.style.fill, "none")
+  assert_eq(rn.style.text_color, "#ff0000")
+}
+
+///|
+test "sketch: 基色 alpha=0 保留 ctx<1 的透明度" {
+  let opaque_red = sk_test_color(1.0, 0.0, 0.0)
+  let opaque_green = sk_test_color(0.0, 0.8, 0.0)
+  let zero_red = sk_test_color_alpha(1.0, 0.0, 0.0, 0.0)
+  let rect_style = ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    zero_red +
+    "}],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":0.5}}"
+  let text_style = ",\"style\":{\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":0.5}}"
+  let master = sk_test_symbol_master(
+    "M_CTX",
+    "CTX",
+    "Ctx Alpha Master",
+    0.0,
+    0.0,
+    120.0,
+    60.0,
+    "",
+    [
+      sk_test_text_colored(
+        "CT",
+        "Ctx Text",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "Ctx",
+        "#111111",
+        alpha=0.0,
+        extra=text_style,
+      ),
+      sk_test_rect_layer(
+        "CR",
+        "Ctx Rect",
+        0.0,
+        20.0,
+        100.0,
+        20.0,
+        extra=rect_style,
+      ),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_CTX",
+    "CTX",
+    "Ctx Alpha Instance",
+    0.0,
+    0.0,
+    120.0,
+    60.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("CT_textColor", opaque_red) +
+    "," +
+    sk_test_symbol_override_json("CR_fillColor", opaque_green) +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let ct = match sk_find_node_by_name(doc, "Ctx Text") {
+    Some(v) => v
+    None => fail("缺少 Ctx Text")
+  }
+  assert_eq(ct.style.opacity, 0.5)
+  let cr = match sk_find_node_by_name(doc, "Ctx Rect") {
+    Some(v) => v
+    None => fail("缺少 Ctx Rect")
+  }
+  assert_eq(cr.style.opacity, 0.5)
+}
+
+///|
+test "sketch: move 出栈父层保留 do_objectID/未知字段/symbolInstance" {
+  let text = sk_test_symbol_text(
+    "MOVE_TXT",
+    "Move Text",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    12.0,
+    "Move",
+    extra=",\"userInfo\":{\"plugin\":1}",
+  )
+  let group = sk_test_group_layer(
+    "MOVE_GRP",
+    "Move Group",
+    0.0,
+    0.0,
+    200.0,
+    100.0,
+    ",\"groupLayout\":{\"_class\":\"MSImmutableInferredGroupLayout\",\"axis\":0,\"layoutAnchor\":0}",
+    [text],
+  )
+  let data = sk_test_archive_custom(group, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  let doc = project.artboards.get("sk_board_0").unwrap().doc
+  let t = match sk_find_node_by_name(doc, "Move Text") {
+    Some(v) => v
+    None => fail("缺少 Move Text")
+  }
+  let g = match sk_find_node_by_name(doc, "Move Group") {
+    Some(v) => v
+    None => fail("缺少 Move Group")
+  }
+  assert_true(g.layout is Some(_))
+  let moved = project.move_node(
+    artboard="sk_board_0",
+    node_id=t.id,
+    x=200.0,
+    y=300.0,
+  )
+  assert_true(moved is Ok(_))
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.added, 0)
+  assert_eq(patched.removed, 0)
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let page_s = page.stringify()
+  assert_false(page_s.contains("__free__"), msg=page_s)
+  let layer = match sk_test_json_layer(page, "MOVE_TXT") {
+    Some(j) => j
+    None => fail("补丁后缺少 MOVE_TXT")
+  }
+  assert_true(layer.value("userInfo") is Some(_))
+  let frame = match sk_jobj(layer, "frame") {
+    Some(f) => f
+    None => fail("缺少 frame")
+  }
+  assert_eq(sk_jnum(frame, "x", fallback=-1.0), 200.0)
+  assert_eq(sk_jnum(frame, "y", fallback=-1.0), 300.0)
+}
+
+///|
+test "sketch: symbols-only 页不接收新增板" {
+  let master = sk_test_symbol_master(
+    "M_SAFE",
+    "SAFE",
+    "Safe Master",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "STXT",
+        "Safe Text",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "Safe",
+      ),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_SAFE",
+    "SAFE",
+    "Safe Instance",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive([master], [inst], false)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let project = imported.project
+  let _ = project.create_artboard(name="Gallery")
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let screen = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(screen.contains("\"name\":\"Gallery\""), msg=screen)
+  let sym = match arch.json("pages/PAGE_SYM.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  assert_eq(sk_jarr(sym, "layers").length(), 1)
+  assert_false(sym.stringify().contains("Gallery"))
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.boards, 3)
+  assert_true(sk_test_has_artboard_name(again.project, "Gallery"))
+  let mut master_text = false
+  for bid in again.project.artboards.keys() {
+    match again.project.artboards.get(bid) {
+      Some(ab) =>
+        for id in ab.doc.nodes.keys() {
+          match ab.doc.nodes.get(id) {
+            Some(n) =>
+              if n.text == "Safe" {
+                master_text = true
+              }
+            None => ()
+          }
+        }
+      None => ()
+    }
+  }
+  assert_true(master_text)
+}
+
+///|
+test "sketch: 全 symbols-only 时新增 Extras 页" {
+  let data = sk_test_symbols_only_archive(true)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.boards, 2)
+  let project = imported.project
+  let _ = project.create_artboard(name="Gallery")
+  let patched = match sketch_patch_export(data, project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut extras_file = ""
+  let mut extras_id = ""
+  for name in arch.names.iter() {
+    if name.starts_with("pages/") {
+      match arch.json(name) {
+        Ok(j) =>
+          if sk_jstr(j, "name") == "MoonViz Extras" {
+            extras_file = name
+            extras_id = sk_jstr(j, "do_objectID")
+          }
+        Err(_) => ()
+      }
+    }
+  }
+  assert_true(extras_file != "", msg="缺少 Extras 页")
+  let doc = match arch.json("document.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  assert_eq(sk_jarr(doc, "pages").length(), 3)
+  let meta = match arch.json("meta.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let pa = match sk_jobj(meta, "pagesAndArtboards") {
+    Some(j) => j
+    None => fail("缺少 pagesAndArtboards")
+  }
+  assert_true(pa.value(extras_id) is Some(_))
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_eq(again.boards, 3)
+  assert_true(sk_test_has_artboard_name(again.project, "Gallery"))
+  let mut master_text = false
+  for bid in again.project.artboards.keys() {
+    match again.project.artboards.get(bid) {
+      Some(ab) =>
+        for id in ab.doc.nodes.keys() {
+          match ab.doc.nodes.get(id) {
+            Some(n) =>
+              if n.text == "One" || n.text == "Two" {
+                master_text = true
+              }
+            None => ()
+          }
+        }
+      None => ()
+    }
+  }
+  assert_true(master_text)
+}
+
+///|
+test "sketch: bitmap 未改不重写，清空报 no_data" {
+  let old_bytes = sk_test_data_url_bytes(sk_test_png_data_url)
+  let bitmap = "{\"_class\":\"bitmap\",\"do_objectID\":\"KEEP\",\"name\":\"Keep\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":64,\"height\":64},\"image\":{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/old.png\"}}"
+  let data = sk_test_archive_custom(bitmap, [("images/old.png", old_bytes)])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Keep") {
+    Some(v) => v
+    None => fail("缺少 Keep")
+  }
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(page.contains("images/old.png"), msg=page)
+  let mut image_names = 0
+  for name in arch.names.iter() {
+    if name.has_prefix("images/") {
+      image_names = image_names + 1
+    }
+  }
+  assert_eq(image_names, 1)
+  // 清空 text：保留旧图并报 no_data。
+  let _ = doc.update_node(n.id, fn(v) { { ..v, text: "" } })
+  let patched2 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("二次补丁失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(patched2.lossy, "sketch_patch_image_no_data"),
+  )
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page2 = sk_test_page_text(arch2)
+  assert_true(page2.contains("images/old.png"), msg=page2)
+}
+
+///|
+test "sketch: 补丁填充/边框按首个启用 paint 回写" {
+  let blue = sk_test_color(0.0, 0.0, 1.0)
+  let fill_style = ",\"style\":{\"fills\":[" +
+    sk_test_gradient_fill_json(false) +
+    ",{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    blue +
+    "}]}"
+  let border_style = ",\"style\":{\"fills\":[],\"borders\":[" +
+    sk_test_border_nocolor_json(2.0) +
+    "]}"
+  let empty_border_style = ",\"style\":{\"fills\":[],\"borders\":[]}"
+  let layers = [
+    sk_test_rect_layer("FILL", "FILL", 0.0, 0.0, 100.0, 20.0, extra=fill_style),
+    sk_test_rect_layer(
+      "BORDER",
+      "BORDER",
+      0.0,
+      30.0,
+      100.0,
+      20.0,
+      extra=border_style,
+    ),
+    sk_test_rect_layer(
+      "EMPTYBORDER",
+      "EMPTYBORDER",
+      0.0,
+      60.0,
+      100.0,
+      20.0,
+      extra=empty_border_style,
+    ),
+    sk_test_rect_layer(
+      "NOGRAD",
+      "NOGRAD",
+      0.0,
+      90.0,
+      100.0,
+      20.0,
+      extra=border_style,
+    ),
+  ]
+  let data = sk_test_archive_custom(layers.join(","), [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let fill = match sk_find_node_by_name(doc, "FILL") {
+    Some(v) => v
+    None => fail("缺少 FILL")
+  }
+  let _ = doc.update_node(fill.id, fn(n) {
+    { ..n, style: { ..n.style, fill: "#00ff00" } }
+  })
+  let border = match sk_find_node_by_name(doc, "BORDER") {
+    Some(v) => v
+    None => fail("缺少 BORDER")
+  }
+  let _ = doc.update_node(border.id, fn(n) {
+    { ..n, style: { ..n.style, stroke: "#00ff00", stroke_width: 2.0 } }
+  })
+  let eb = match sk_find_node_by_name(doc, "EMPTYBORDER") {
+    Some(v) => v
+    None => fail("缺少 EMPTYBORDER")
+  }
+  let _ = doc.update_node(eb.id, fn(n) {
+    { ..n, style: { ..n.style, stroke: "#00ff00", stroke_width: 2.0 } }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(sk_test_has_lossy(patched.lossy, "sketch_patch_gradient_kept"))
+  assert_true(sk_test_has_lossy(patched.lossy, "sketch_patch_border_kept"))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let fl = match sk_test_json_layer(page, "FILL") {
+    Some(j) => j
+    None => fail("缺少 FILL 图层")
+  }
+  let fst = match sk_jobj(fl, "style") {
+    Some(s) => s
+    None => fail("FILL 缺少 style")
+  }
+  let fills = sk_jarr(fst, "fills")
+  assert_eq(fills.length(), 2)
+  assert_false(sk_jbool(fills[0], "isEnabled", fallback=true))
+  assert_true(sk_jbool(fills[1], "isEnabled", fallback=false))
+  let bd = match sk_test_json_layer(page, "BORDER") {
+    Some(j) => j
+    None => fail("缺少 BORDER 图层")
+  }
+  let bst = match sk_jobj(bd, "style") {
+    Some(s) => s
+    None => fail("BORDER 缺少 style")
+  }
+  let borders = sk_jarr(bst, "borders")
+  assert_eq(borders.length(), 2)
+  assert_true(borders[0].value("color") is Some(_))
+  assert_false(borders[1].value("color") is Some(_))
+  let ebd = match sk_test_json_layer(page, "EMPTYBORDER") {
+    Some(j) => j
+    None => fail("缺少 EMPTYBORDER 图层")
+  }
+  let est = match sk_jobj(ebd, "style") {
+    Some(s) => s
+    None => fail("EMPTYBORDER 缺少 style")
+  }
+  assert_eq(sk_jarr(est, "borders").length(), 1)
+  assert_true(sk_jarr(est, "borders")[0].value("color") is Some(_))
+  let ng = match sk_test_json_layer(page, "NOGRAD") {
+    Some(j) => j
+    None => fail("缺少 NOGRAD 图层")
+  }
+  let ngst = match sk_jobj(ng, "style") {
+    Some(s) => s
+    None => fail("NOGRAD 缺少 style")
+  }
+  let ngb = sk_jarr(ngst, "borders")
+  assert_eq(ngb.length(), 1)
+  assert_true(sk_jbool(ngb[0], "isEnabled", fallback=false))
+  assert_false(ngb[0].value("color") is Some(_))
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rf = match sk_find_node_by_name(rdoc, "FILL") {
+    Some(v) => v
+    None => fail("再导入缺少 FILL")
+  }
+  assert_eq(rf.style.fill, "#00ff00")
+  let rb = match sk_find_node_by_name(rdoc, "BORDER") {
+    Some(v) => v
+    None => fail("再导入缺少 BORDER")
+  }
+  assert_eq(rb.style.stroke, "#00ff00")
+  let reb = match sk_find_node_by_name(rdoc, "EMPTYBORDER") {
+    Some(v) => v
+    None => fail("再导入缺少 EMPTYBORDER")
+  }
+  assert_eq(reb.style.stroke, "#00ff00")
+  let rng = match sk_find_node_by_name(rdoc, "NOGRAD") {
+    Some(v) => v
+    None => fail("再导入缺少 NOGRAD")
+  }
+  assert_eq(rng.style.stroke, "none")
+  let patched2 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("二次补丁失败：" + e)
+  }
+  assert_eq(
+    @base64.encode(patched.bytes.exact_view()),
+    @base64.encode(patched2.bytes.exact_view()),
+  )
+}
+
+///|
+test "sketch: 展开实例 wrapper layout 编辑 detach 并回写 groupLayout" {
+  let master = sk_test_symbol_master(
+    "M_LYT",
+    "LYT",
+    "Layout Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "LYT_TXT",
+        "Layout Text",
+        0.0,
+        0.0,
+        100.0,
+        50.0,
+        12.0,
+        "Layout",
+      ),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "INST_LYT",
+    "LYT",
+    "Layout Instance",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive([master], [inst], true)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let wrapper = match sk_find_node_by_name(doc, "Layout Instance") {
+    Some(v) => v
+    None => fail("缺少 Layout Instance")
+  }
+  let patched0 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched0.lossy, "sketch_symbol_detached"),
+  )
+  let _ = doc.update_node(wrapper.id, fn(n) {
+    {
+      ..n,
+      layout: Some({
+        dir: Vertical,
+        gap: 0.0,
+        justify: Start,
+        padding: { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 },
+      }),
+    }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(patched.lossy, "sketch_symbol_detached"))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer = match sk_test_json_layer(page, "INST_LYT") {
+    Some(j) => j
+    None => fail("补丁后缺少实例")
+  }
+  assert_eq(sk_jclass(layer), "group")
+  let gl = match sk_jobj(layer, "groupLayout") {
+    Some(j) => j
+    None => fail("detach 后缺少 groupLayout")
+  }
+  assert_eq(sk_jnum(gl, "axis", fallback=-1.0), 1.0)
+}
+
+///|
+test "sketch: 补丁非法颜色保留原值并报 color_unmapped" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let rect = sk_test_rect_layer(
+    "BADFILL",
+    "BadFill",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    extra=",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+      red +
+      "}]}",
+  )
+  let text = sk_test_text_colored(
+    "BADTXT",
+    "Bad Text",
+    0.0,
+    20.0,
+    100.0,
+    20.0,
+    12.0,
+    "Bad",
+    "#ff0000",
+  )
+  let data = sk_test_archive_custom(rect + "," + text, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let r = match sk_find_node_by_name(doc, "BadFill") {
+    Some(v) => v
+    None => fail("缺少 BadFill")
+  }
+  let _ = doc.update_node(r.id, fn(n) {
+    { ..n, style: { ..n.style, fill: "notacolor" } }
+  })
+  let t = match sk_find_node_by_name(doc, "Bad Text") {
+    Some(v) => v
+    None => fail("缺少 Bad Text")
+  }
+  let _ = doc.update_node(t.id, fn(n) {
+    { ..n, style: { ..n.style, text_color: "notacolor" } }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(patched.lossy, "sketch_color_unmapped"))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let fl = match sk_test_json_layer(page, "BADFILL") {
+    Some(j) => j
+    None => fail("缺少 BADFILL")
+  }
+  let fst = match sk_jobj(fl, "style") {
+    Some(s) => s
+    None => fail("BADFILL 缺少 style")
+  }
+  let fills = sk_jarr(fst, "fills")
+  assert_true(fills[0].value("color") is Some(_))
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rf = match sk_find_node_by_name(rdoc, "BadFill") {
+    Some(v) => v
+    None => fail("再导入缺少 BadFill")
+  }
+  assert_eq(rf.style.fill, "#ff0000")
+  let rt = match sk_find_node_by_name(rdoc, "Bad Text") {
+    Some(v) => v
+    None => fail("再导入缺少 Bad Text")
+  }
+  assert_eq(rt.style.text_color, "#ff0000")
+  assert_true(rf.style.fill != "#000000")
+}
+
+///|
+test "sketch: 重复 oid 跨画板补丁不重建" {
+  let data = sk_test_two_board_dup_archive()
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.boards, 2)
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.removed, 0)
+  assert_eq(patched.added, 0)
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  for file in ["pages/PAGE1.json", "pages/PAGE2.json"].iter() {
+    let page = match arch.json(file) {
+      Ok(j) => j
+      Err(e) => fail(e)
+    }
+    let layer = match sk_test_json_layer(page, "DUP") {
+      Some(j) => j
+      None => fail("缺少 DUP in " + file)
+    }
+    assert_true(layer.value("userInfo") is Some(_))
+  }
+}
+
+///|
+test "sketch: 未编辑展开实例在 spec 重着色后补丁不 detach" {
+  let dark = "#1a1c1e"
+  let secondary = "#42474f"
+  let master = sk_test_symbol_master(
+    "M_SPEC",
+    "SPEC",
+    "Spec Master",
+    0.0,
+    0.0,
+    100.0,
+    80.0,
+    "",
+    [
+      sk_test_text_colored(
+        "SP1",
+        "Spec One",
+        0.0,
+        0.0,
+        100.0,
+        20.0,
+        12.0,
+        "One",
+        dark,
+      ),
+      sk_test_text_colored(
+        "SP2",
+        "Spec Two",
+        0.0,
+        20.0,
+        100.0,
+        20.0,
+        12.0,
+        "Two",
+        secondary,
+      ),
+      sk_test_text_colored(
+        "SP3",
+        "Spec Three",
+        0.0,
+        40.0,
+        100.0,
+        20.0,
+        12.0,
+        "Three",
+        secondary,
+      ),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_SPEC",
+    "SPEC",
+    "Spec Instance",
+    0.0,
+    0.0,
+    100.0,
+    80.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive([master], [inst], true)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(imported.design_spec.contains("\"text\":\"#42474f\""))
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let wrapper = match sk_find_node_by_name(doc, "Spec Instance") {
+    Some(v) => v
+    None => fail("缺少 Spec Instance")
+  }
+  assert_true(wrapper.component.has_prefix("symbol_instance_"))
+  assert_true(wrapper.component.length() > 16)
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_symbol_detached"),
+  )
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer = match sk_test_json_layer(page, "I_SPEC") {
+    Some(j) => j
+    None => fail("补丁后缺少实例")
+  }
+  assert_eq(sk_jclass(layer), "symbolInstance")
+}
+
+///|
+test "sketch: 嵌套展开实例无编辑补丁不 detach" {
+  let bmaster = sk_test_symbol_master(
+    "MB_NEST",
+    "B_NEST",
+    "Nest B",
+    0.0,
+    0.0,
+    50.0,
+    20.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "BT_NEST",
+        "Nest B Text",
+        0.0,
+        0.0,
+        50.0,
+        20.0,
+        12.0,
+        "B",
+      ),
+    ],
+  )
+  let nested = sk_test_symbol_instance(
+    "N_NEST",
+    "B_NEST",
+    "Nested B",
+    0.0,
+    20.0,
+    50.0,
+    20.0,
+    ",\"scale\":1",
+  )
+  let amaster = sk_test_symbol_master(
+    "MA_NEST",
+    "A_NEST",
+    "Nest A",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "AT_NEST",
+        "Nest A Text",
+        0.0,
+        0.0,
+        50.0,
+        20.0,
+        12.0,
+        "A",
+      ),
+      nested,
+    ],
+  )
+  let outer = sk_test_symbol_instance(
+    "O_NEST",
+    "A_NEST",
+    "Outer Nest",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive([bmaster, amaster], [outer], true)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let outer_node = match sk_find_node_by_name(doc, "Outer Nest") {
+    Some(v) => v
+    None => fail("缺少 Outer Nest")
+  }
+  assert_true(outer_node.component.has_prefix("symbol_instance_"))
+  let mut inner_sig = false
+  for cid in outer_node.children.iter() {
+    match doc.nodes.get(cid) {
+      Some(c) =>
+        if c.name == "Nested B" && c.component.has_prefix("symbol_instance_") {
+          inner_sig = true
+        }
+      None => ()
+    }
+  }
+  assert_true(inner_sig, msg="内层实例签名未落定")
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched.added, 0)
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_symbol_detached"),
+  )
+}
+
+///|
+fn sk_test_has_artboard_name(project : Project, needle : String) -> Bool {
+  for bid in project.artboards.keys() {
+    match project.artboards.get(bid) {
+      Some(meta) =>
+        if meta.name.contains(needle) {
+          return true
+        }
+      None => ()
+    }
+  }
+  false
 }

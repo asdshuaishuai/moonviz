@@ -80,22 +80,158 @@ fn sk_patch_value(j : @json.Json, key : String) -> @json.Json? {
 }
 
 ///|
-fn sk_patch_color(hex : String) -> @json.Json {
+fn sk_patch_color(hex : String) -> @json.Json? {
   match sk_hex_rgb(hex) {
     Some(rgb) => {
       let (r, g, b) = rgb
-      @json.Json::object(
-        Map([
-          ("_class", @json.Json::string("color")),
-          ("alpha", @json.Json::number(1.0)),
-          ("red", @json.Json::number(r.to_double() / 255.0)),
-          ("green", @json.Json::number(g.to_double() / 255.0)),
-          ("blue", @json.Json::number(b.to_double() / 255.0)),
-        ]),
+      Some(
+        @json.Json::object(
+          Map([
+            ("_class", @json.Json::string("color")),
+            ("alpha", @json.Json::number(1.0)),
+            ("red", @json.Json::number(r.to_double() / 255.0)),
+            ("green", @json.Json::number(g.to_double() / 255.0)),
+            ("blue", @json.Json::number(b.to_double() / 255.0)),
+          ]),
+        ),
       )
     }
-    None => @json.Json::null()
+    None => None
   }
+}
+
+///|
+fn sk_patch_color_or_keep(
+  map : Map[String, @json.Json],
+  key : String,
+  hex : String,
+  name : String,
+  lossy : Array[String],
+) -> Bool {
+  match sk_patch_color(hex) {
+    Some(c) => {
+      map.set(key, c)
+      true
+    }
+    None => {
+      lossy.push("sketch_color_unmapped: " + name + " " + hex)
+      false
+    }
+  }
+}
+
+///|
+/// 与 `sk_fill_hex` 同规则：该 paint 是否能读出颜色（实底 color 或
+/// 渐变首 stop 的 color）。图案/无 stop 渐变读不出。
+fn sk_patch_fill_readable(fill : @json.Json) -> Bool {
+  if fill.value("color") is Some(_) {
+    return true
+  }
+  match fill.value("gradient") {
+    Some(g) => {
+      let stops = sk_jarr(g, "stops")
+      if stops.length() > 0 && stops[0].value("color") is Some(_) {
+        true
+      } else {
+        false
+      }
+    }
+    None => false
+  }
+}
+
+///|
+/// 实底 paint：fillType=0 且没有 gradient/pattern 结构。渐变/图案在补丁
+/// 中保留原样（无法用单一 fill 色表达）。
+fn sk_patch_fill_is_solid(fill : @json.Json) -> Bool {
+  sk_jnum(fill, "fillType", fallback=0.0) == 0.0 &&
+  fill.value("gradient") is None &&
+  fill.value("patternFillType") is None
+}
+
+///|
+fn sk_patch_new_fill(color : @json.Json) -> @json.Json {
+  @json.Json::object(
+    Map([
+      ("_class", @json.Json::string("fill")),
+      ("isEnabled", @json.Json::boolean(true)),
+      ("fillType", @json.Json::number(0.0)),
+      ("color", color),
+    ]),
+  )
+}
+
+///|
+fn sk_patch_new_border(color : @json.Json, width : Double) -> @json.Json {
+  @json.Json::object(
+    Map([
+      ("_class", @json.Json::string("border")),
+      ("isEnabled", @json.Json::boolean(true)),
+      ("fillType", @json.Json::number(0.0)),
+      ("position", @json.Json::number(1.0)),
+      ("thickness", @json.Json::number(width)),
+      ("color", color),
+    ]),
+  )
+}
+
+///|
+/// 文本 encodedAttributes 回写：字号 / 字体名（斜体开关）/ 颜色 / 对齐。
+/// 返回 (新 attrs, 是否有字段变化)。颜色非法时保留原值（color_unmapped）。
+fn sk_patch_text_encoded_attrs(
+  attrs : @json.Json,
+  node : Node,
+  lossy : Array[String],
+) -> (@json.Json, Bool) {
+  let inner = sk_patch_obj_copy(Some(attrs))
+  let font = sk_patch_field_obj(inner, "MSAttributedStringFontAttribute")
+  let fattrs = sk_patch_field_obj(font, "attributes")
+  let old_size = match fattrs.get("size") {
+    Some(v) => v.as_number().unwrap_or(-1.0)
+    None => -1.0
+  }
+  if old_size != node.style.font_size {
+    fattrs.set("size", @json.Json::number(node.style.font_size))
+  }
+  let old_name = match fattrs.get("name") {
+    Some(v) => v.as_string().unwrap_or("")
+    None => ""
+  }
+  if old_name != "" {
+    let new_name = sk_patch_font_name(old_name, node.style)
+    if new_name != old_name {
+      fattrs.set("name", @json.Json::string(new_name))
+    }
+  }
+  font.set("attributes", @json.Json::object(fattrs))
+  inner.set("MSAttributedStringFontAttribute", @json.Json::object(font))
+  let color_ok = sk_patch_color_or_keep(
+    inner,
+    "MSAttributedStringColorAttribute",
+    node.style.text_color,
+    node.name,
+    lossy,
+  )
+  let para = sk_patch_field_obj(inner, "paragraphStyle")
+  let align = if node.style.text_align == "center" {
+    2.0
+  } else if node.style.text_align == "right" {
+    1.0
+  } else {
+    0.0
+  }
+  let old_align = match para.get("alignment") {
+    Some(v) => v.as_number().unwrap_or(-1.0)
+    None => -1.0
+  }
+  if old_align != align {
+    para.set("alignment", @json.Json::number(align))
+  }
+  inner.set("paragraphStyle", @json.Json::object(para))
+  let changed = old_size != node.style.font_size ||
+    old_align != align ||
+    color_ok
+  (@json.Json::object(inner), changed)
 }
 
 ///|
@@ -125,120 +261,297 @@ fn sk_patch_style(
     None => @json.Json::empty_object()
   }
   let m = sk_patch_obj_copy(Some(old))
-  // 填色：只覆盖实色；原稿是渐变/图案时保留并上报（避免丢特性）
+  let is_text = match node.kind {
+    Text => true
+    _ => false
+  }
+  // Text 的可见颜色走 attributedString run0 / style.textStyle，不写
+  // style.fills：否则再导入时共享样式会把文字色当实底 fill，spec 重着色
+  // 在语义底上直派 on_primary，文字被洗成白。style.fills 始终跟随
+  // node.style.fill（Text 通常为 none）。
+  let target_fill = node.style.fill
+  // 填色：按 sk_fill_hex 语义找首个启用且可读的 paint。实底原地更新；
+  // 渐变/图案保留并上报；没有可读 paint 时前插实底。
   let fills = sk_jarr(old, "fills")
   let new_fills : Array[@json.Json] = []
-  if node.style.fill != "none" {
-    if fills.length() > 0 {
-      let f0 = sk_patch_obj_copy(Some(fills[0]))
-      let ft = sk_jnum(fills[0], "fillType", fallback=0.0)
-      if ft == 0.0 {
-        f0.set("color", sk_patch_color(node.style.fill))
-        f0.set("isEnabled", @json.Json::boolean(true))
-      } else {
-        lossy.push("sketch_patch_gradient_kept: " + node.name)
+  if target_fill == "none" || target_fill == "" {
+    // 项目 fill=none：删除启用实底；保留全部禁用项与启用非实底。
+    let mut kept_non_solid = false
+    for f in fills.iter() {
+      let enabled = sk_jbool(f, "isEnabled", fallback=true)
+      if enabled && sk_patch_fill_is_solid(f) {
+        continue
       }
-      new_fills.push(@json.Json::object(f0))
-      for i in 1..<fills.length() {
-        new_fills.push(fills[i])
+      if enabled && !sk_patch_fill_is_solid(f) {
+        kept_non_solid = true
       }
-    } else {
-      new_fills.push(
-        @json.Json::object(
-          Map([
-            ("_class", @json.Json::string("fill")),
-            ("isEnabled", @json.Json::boolean(true)),
-            ("fillType", @json.Json::number(0.0)),
-            ("color", sk_patch_color(node.style.fill)),
-          ]),
-        ),
-      )
+      new_fills.push(f)
+    }
+    if kept_non_solid {
+      lossy.push("sketch_patch_fill_kept: " + node.name)
     }
   } else {
-    // 项目 fill=none：未映射的非实底 fill（图案/渐变等）不能静默清空，
-    // 原样保留并上报；只有实底被项目置 none 才清空。
-    let mut unmapped = false
+    let mut target = -1
+    let mut i = 0
     for f in fills.iter() {
-      if sk_jbool(f, "isEnabled", fallback=true) &&
-        sk_jnum(f, "fillType", fallback=0.0) != 0.0 {
-        unmapped = true
+      if target < 0 &&
+        sk_jbool(f, "isEnabled", fallback=true) &&
+        sk_patch_fill_readable(f) {
+        target = i
       }
+      i = i + 1
     }
-    if unmapped {
+    if target >= 0 {
+      let target_is_solid = sk_patch_fill_is_solid(fills[target])
+      if target_is_solid {
+        let mut j = 0
+        for f in fills.iter() {
+          if j == target {
+            let fm = sk_patch_obj_copy(Some(f))
+            if sk_patch_color_or_keep(
+              fm,
+              "color",
+              target_fill,
+              node.name,
+              lossy,
+            ) {
+              fm.set("isEnabled", @json.Json::boolean(true))
+              new_fills.push(@json.Json::object(fm))
+            } else {
+              new_fills.push(f)
+            }
+          } else {
+            new_fills.push(f)
+          }
+          j = j + 1
+        }
+      } else {
+        // 渐变/图案不能被单一 fill 色替换：保留并上报。
+        for f in fills.iter() {
+          new_fills.push(f)
+        }
+        lossy.push("sketch_patch_gradient_kept: " + node.name)
+      }
+    } else {
+      // 没有可读的启用 paint：前插一条实底（保留原有禁用/图案项）。
+      match sk_patch_color(target_fill) {
+        Some(c) => new_fills.push(sk_patch_new_fill(c))
+        None =>
+          lossy.push(
+            "sketch_color_unmapped: " + node.name + " " + target_fill,
+          )
+      }
       for f in fills.iter() {
         new_fills.push(f)
       }
-      lossy.push("sketch_patch_fill_kept: " + node.name)
     }
   }
   m.set("fills", @json.Json::array(new_fills))
-  // 描边
+  // 描边：sk_border 只读首个启用 border 的 color（不检查 fillType）。
   let borders = sk_jarr(old, "borders")
   let new_borders : Array[@json.Json] = []
-  if node.style.stroke != "none" && node.style.stroke_width > 0.0 {
-    if borders.length() > 0 {
-      let b0 = sk_patch_obj_copy(Some(borders[0]))
-      b0.set("color", sk_patch_color(node.style.stroke))
-      b0.set("thickness", @json.Json::number(node.style.stroke_width))
-      b0.set("isEnabled", @json.Json::boolean(true))
-      new_borders.push(@json.Json::object(b0))
-      for i in 1..<borders.length() {
-        new_borders.push(borders[i])
+  let want_stroke = node.style.stroke != "none" && node.style.stroke_width > 0.0
+  if want_stroke {
+    let mut first_enabled = -1
+    let mut i = 0
+    for b in borders.iter() {
+      if first_enabled < 0 && sk_jbool(b, "isEnabled", fallback=true) {
+        first_enabled = i
+      }
+      i = i + 1
+    }
+    if first_enabled >= 0 && borders[first_enabled].value("color") is Some(_) {
+      // 首个启用 border 可读：原地更新（与 sk_border 完全一致）。
+      let mut j = 0
+      for b in borders.iter() {
+        if j == first_enabled {
+          let bm = sk_patch_obj_copy(Some(b))
+          if sk_patch_color_or_keep(
+            bm,
+            "color",
+            node.style.stroke,
+            node.name,
+            lossy,
+          ) {
+            bm.set("thickness", @json.Json::number(node.style.stroke_width))
+            bm.set("isEnabled", @json.Json::boolean(true))
+            new_borders.push(@json.Json::object(bm))
+          } else {
+            new_borders.push(b)
+          }
+        } else {
+          new_borders.push(b)
+        }
+        j = j + 1
       }
     } else {
-      new_borders.push(
-        @json.Json::object(
-          Map([
-            ("_class", @json.Json::string("border")),
-            ("isEnabled", @json.Json::boolean(true)),
-            ("fillType", @json.Json::number(0.0)),
-            ("position", @json.Json::number(1.0)),
-            ("thickness", @json.Json::number(node.style.stroke_width)),
-            ("color", sk_patch_color(node.style.stroke)),
-          ]),
-        ),
-      )
+      // 首个启用 border 不可读（渐变/图案无 color）或没有启用项：
+      // 在首个启用位置之前插入实底，保证 sk_border 先读到 Project stroke。
+      match sk_patch_color(node.style.stroke) {
+        Some(c) => {
+          let new_border = sk_patch_new_border(c, node.style.stroke_width)
+          if first_enabled < 0 {
+            new_borders.push(new_border)
+            for b in borders.iter() {
+              new_borders.push(b)
+            }
+          } else {
+            let mut j = 0
+            for b in borders.iter() {
+              if j == first_enabled {
+                new_borders.push(new_border)
+              }
+              new_borders.push(b)
+              j = j + 1
+            }
+            lossy.push("sketch_patch_border_kept: " + node.name)
+          }
+        }
+        None => {
+          lossy.push(
+            "sketch_color_unmapped: " + node.name + " " + node.style.stroke,
+          )
+          for b in borders.iter() {
+            new_borders.push(b)
+          }
+        }
+      }
+    }
+  } else {
+    // 项目无描边：禁用 sk_border 能读出的启用 border（有 color），保留
+    // 对象与未知字段；无 color 的非实底项保持启用（sk_border 仍返回 none）。
+    let mut disabled_any = false
+    for b in borders.iter() {
+      if sk_jbool(b, "isEnabled", fallback=true) &&
+        b.value("color") is Some(_) {
+        let bm = sk_patch_obj_copy(Some(b))
+        bm.set("isEnabled", @json.Json::boolean(false))
+        new_borders.push(@json.Json::object(bm))
+        disabled_any = true
+      } else {
+        new_borders.push(b)
+      }
+    }
+    if disabled_any {
+      lossy.push("sketch_patch_border_kept: " + node.name)
     }
   }
   m.set("borders", @json.Json::array(new_borders))
-  // 透明度
+  // 透明度：import 的 opacity = contextSettings.opacity × sk_fill_alpha(style)。
+  // 若补丁保留了带 alpha 的渐变/图案 paint，直接写 node.style.opacity 会
+  // 让再导入把 paint alpha 再乘一次；除回保留 paint 的 alpha 还原 ctx。
+  let final_alpha = sk_fill_alpha(
+    @json.Json::object(Map([("fills", @json.Json::array(new_fills))])),
+  )
+  let ctx_opacity = if final_alpha > 0.0 {
+    sk_clamp01(
+      node.style.opacity / final_alpha,
+      fallback=node.style.opacity,
+    )
+  } else {
+    // paint alpha=0 时有效透明度恒为 0，ctx 无法再表达 >0 的节点透明度。
+    1.0
+  }
   let ctx = sk_patch_field_obj(m, "contextSettings")
-  ctx.set("opacity", @json.Json::number(node.style.opacity))
+  ctx.set("opacity", @json.Json::number(ctx_opacity))
   m.set("contextSettings", @json.Json::object(ctx))
+  // Text：style.textStyle.encodedAttributes 与 attributedString run0 同源，
+  // 否则 style 侧保留旧颜色/字号（Sketch 打开时可能优先读 style）。
+  if is_text {
+    match m.get("textStyle") {
+      Some(ts) => {
+        let tsm = sk_patch_obj_copy(Some(ts))
+        let enc = sk_patch_field_obj(tsm, "encodedAttributes")
+        let (enc2, _) = sk_patch_text_encoded_attrs(
+          @json.Json::object(enc),
+          node,
+          lossy,
+        )
+        tsm.set("encodedAttributes", enc2)
+        m.set("textStyle", @json.Json::object(tsm))
+      }
+      None => ()
+    }
+  }
   @json.Json::object(m)
 }
 
 ///|
 /// 补丁回写字体名时只处理斜体开关，保留原稿的字族/字重（docs/14 §7.5.4）。
-/// 原稿字体名没有 Italic 而 Project 要求斜体时，按 PostScript 习惯补
-/// `-Italic` / `Italic`；从斜体改回常规时去掉 `Italic` 后缀。
+/// 目标字形与当前名一致时原样返回（无编辑 patch 不得把 Helvetica-Oblique
+/// 改成 Helvetica-Oblique-Italic）。斜体化按 MT / 字重后缀 / 普通名三类；
+/// 去斜体识别 ItalicMT / ObliqueMT / Italic / Oblique。
 fn sk_patch_font_name(name : String, style : NodeStyle) -> String {
-  let lower = name.to_lower()
+  if style.font_style == sk_font_style_of_name(name) {
+    return name
+  }
+  if name.trim().to_owned() == "" {
+    return name
+  }
   if style.font_style == "italic" {
-    if lower.contains("italic") {
-      name
-    } else if lower.contains("bold") || lower.contains("semibold") {
-      name + "Italic"
-    } else if name.has_suffix("-") {
+    if name.has_suffix("MT") {
+      let base = name[0:name.length() - 2].to_owned()
+      if sk_font_name_weight_suffix(base) {
+        base + "ItalicMT"
+      } else {
+        base + "-ItalicMT"
+      }
+    } else if sk_font_name_weight_suffix(name) {
       name + "Italic"
     } else {
       name + "-Italic"
     }
-  } else if lower.contains("italic") && name.has_suffix("Italic") {
-    let base = name[0:name.length() - 6].to_owned()
-    if base.has_suffix("-") {
-      base[0:base.length() - 1].to_owned()
-    } else {
-      base
-    }
   } else {
-    name
+    // MT 后缀是字族的一部分：去斜体后保留 MT（Arial-ItalicMT → ArialMT，
+    // Arial-BoldItalicMT → Arial-BoldMT），不能把字族后缀一起删掉。
+    match sk_font_strip_italic(name, "ItalicMT") {
+      Some(v) => v + "MT"
+      None =>
+        match sk_font_strip_italic(name, "ObliqueMT") {
+          Some(v) => v + "MT"
+          None =>
+            match sk_font_strip_italic(name, "Italic") {
+              Some(v) => v
+              None => sk_font_strip_italic(name, "Oblique").unwrap_or(name)
+            }
+        }
+    }
+  }
+}
+
+///|
+fn sk_font_name_weight_suffix(name : String) -> Bool {
+  name.has_suffix("-Bold") ||
+  name.has_suffix("-SemiBold") ||
+  name.has_suffix("-Medium") ||
+  name.has_suffix("-Heavy") ||
+  name.has_suffix("-Black") ||
+  name.has_suffix("-Light") ||
+  name.has_suffix("-Thin")
+}
+
+///|
+fn sk_font_strip_italic(name : String, suffix : String) -> String? {
+  if !name.has_suffix(suffix) {
+    return None
+  }
+  let base = name[0:name.length() - suffix.length()].to_owned()
+  if base.has_suffix("-") {
+    Some(base[0:base.length() - 1].to_owned())
+  } else {
+    Some(base)
   }
 }
 
 ///|
 /// 文本：字符串 / 字号 / 颜色 / 对齐 / 斜体；未知属性（字距等）保留。
-fn sk_patch_text(layer : @json.Json, node : Node) -> Map[String, @json.Json] {
+/// 单 run 更新 length；文本变化且多 run 时塌缩为单 run（sketch_text_runs）；
+/// 文本未变的多 run 不塌缩。无 attributedString 时写顶层 text 字段。
+fn sk_patch_text(
+  layer : @json.Json,
+  node : Node,
+  lossy : Array[String],
+) -> Map[String, @json.Json] {
   let m = sk_patch_obj_copy(Some(layer))
   m.set("name", @json.Json::string(node.name))
   // Project 的 SizeSpec 是权威：固定尺寸文本写 2，避免原稿 Flexible 在
@@ -249,52 +562,43 @@ fn sk_patch_text(layer : @json.Json, node : Node) -> Map[String, @json.Json] {
   )
   match sk_jobj(layer, "attributedString") {
     Some(astr_j) => {
+      let old_str = sk_jstr(astr_j, "string")
       let astr = sk_patch_obj_copy(Some(astr_j))
       astr.set("string", @json.Json::string(node.text))
       let attrs = sk_jarr(astr_j, "attributes")
-      if attrs.length() > 0 {
+      if attrs.length() == 0 {
+        // 有 attributedString 但没有 run：同步顶层 text，避免内容静默丢失。
+        m.set("text", @json.Json::string(node.text))
+      } else {
         let a0 = sk_patch_obj_copy(Some(attrs[0]))
-        a0.set("length", @json.Json::number(node.text.length().to_double()))
+        let text_changed = old_str != node.text
+        if text_changed {
+          // 文本变化才改 run0 区间；未编辑时保留每个 run 的 location/length，
+          // 否则多 run 会被写成重叠区间（run0 扩到整串、后续 run 原样保留）。
+          a0.set("location", @json.Json::number(0.0))
+          a0.set("length", @json.Json::number(node.text.length().to_double()))
+        }
         let inner = sk_patch_field_obj(a0, "attributes")
-        let font = sk_patch_field_obj(inner, "MSAttributedStringFontAttribute")
-        let fattrs = sk_patch_field_obj(font, "attributes")
-        fattrs.set("size", @json.Json::number(node.style.font_size))
-        let old_name = match fattrs.get("name") {
-          Some(v) => v.as_string().unwrap_or("")
-          None => ""
-        }
-        if old_name != "" {
-          let new_name = sk_patch_font_name(old_name, node.style)
-          if new_name != old_name {
-            fattrs.set("name", @json.Json::string(new_name))
-          }
-        }
-        font.set("attributes", @json.Json::object(fattrs))
-        inner.set("MSAttributedStringFontAttribute", @json.Json::object(font))
-        inner.set(
-          "MSAttributedStringColorAttribute",
-          sk_patch_color(node.style.text_color),
+        let (inner2, _) = sk_patch_text_encoded_attrs(
+          @json.Json::object(inner),
+          node,
+          lossy,
         )
-        let para = sk_patch_field_obj(inner, "paragraphStyle")
-        let align = if node.style.text_align == "center" {
-          2.0
-        } else if node.style.text_align == "right" {
-          1.0
-        } else {
-          0.0
-        }
-        para.set("alignment", @json.Json::number(align))
-        inner.set("paragraphStyle", @json.Json::object(para))
-        a0.set("attributes", @json.Json::object(inner))
+        a0.set("attributes", inner2)
         let out : Array[@json.Json] = [@json.Json::object(a0)]
-        for i in 1..<attrs.length() {
-          out.push(attrs[i])
+        if text_changed && attrs.length() > 1 {
+          // 多 run 富文本编辑塌缩为单 run（逐 run 编辑不在 v1 范围）。
+          lossy.push("sketch_text_runs: " + node.name)
+        } else {
+          for i in 1..<attrs.length() {
+            out.push(attrs[i])
+          }
         }
         astr.set("attributes", @json.Json::array(out))
       }
       m.set("attributedString", @json.Json::object(astr))
     }
-    None => ()
+    None => m.set("text", @json.Json::string(node.text))
   }
   m
 }
@@ -338,10 +642,27 @@ fn sk_patch_flow_map(
 }
 
 ///|
-/// 既有 bitmap 的图片数据回写：按 data URL 内容寻址命名，命中原稿同名即复用；
-/// 新字节进 images/image_order，由补丁末尾统一追加 images/ 条目。
+fn sk_bytes_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a.at(i) != b.at(i) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+///|
+/// 既有 bitmap 的图片数据回写：内容与旧 `_ref` 字节相等时不重写（也不新增
+/// images/ 条目）；node.text 为空/非 data URL 时保留旧图并报 no_data；
+/// 内容变化才按内容哈希写新条目。
 fn sk_patch_image_ref(
   node : Node,
+  layer : @json.Json,
   images : Map[String, Bytes],
   image_order : Array[String],
   lossy : Array[String],
@@ -349,6 +670,24 @@ fn sk_patch_image_ref(
   match sk_data_url(node.text) {
     Some(pair) => {
       let (bytes, ext) = pair
+      let old_ref = match sk_jobj(layer, "image") {
+        Some(img) => sk_jstr(img, "_ref")
+        None => ""
+      }
+      if old_ref != "" {
+        let key = if old_ref.has_prefix("images/") {
+          old_ref[7:].to_owned()
+        } else {
+          old_ref
+        }
+        match images.get(key) {
+          Some(old) =>
+            if sk_bytes_eq(old, bytes) {
+              return None
+            }
+          None => ()
+        }
+      }
       let name = "img_" + sk_pad_hex8(sk_fnv32(node.text)) + "." + ext
       if !images.contains(name) {
         images.set(name, bytes)
@@ -365,9 +704,7 @@ fn sk_patch_image_ref(
       )
     }
     None => {
-      if node.text != "" {
-        lossy.push("sketch_patch_image_no_data: " + node.name)
-      }
+      lossy.push("sketch_patch_image_no_data: " + node.name)
       None
     }
   }
@@ -547,9 +884,61 @@ fn sk_patch_symbol_instance(
     counters[1] = counters[1] + sk_patch_project_count(doc, cid)
   }
   m.set("layers", @json.Json::array(out))
+  // wrapper 自身的 layout 编辑在 detach 后仍需回写：可表达时写 Smart
+  // Layout，不可表达时删除原稿 inferred/flex（与通用 Frame 分支同规）。
+  sk_patch_group_layout(m, n, rects)
   sk_patch_apply_flow(flow_map, m, nid)
   lossy.push("sketch_symbol_detached: " + n.name)
   @json.Json::object(m)
+}
+
+///|
+/// 把 Project 节点的栈布局写回 groupLayout（Inferred）；不可表达时删除
+/// 原稿的 inferred/flex。通用 Frame 分支与 detach 后的实例 wrapper 共用，
+/// 保证 wrapper 自身 layout 编辑在补丁后可回写。
+fn sk_patch_group_layout(
+  m : Map[String, @json.Json],
+  n : Node,
+  rects : Map[String, Rect],
+) -> Unit {
+  match sk_export_group_layout(n, rects) {
+    Some((axis, anchor_hint)) => {
+      // Project 的 justify 是权威；但导入统一映射为 Start(0)，此时
+      // 同轴原稿的既有生长方向更可信，保留它。
+      let mut anchor = anchor_hint
+      let g : Map[String, @json.Json] = match m.get("groupLayout") {
+        Some(old) =>
+          if sk_jclass(old) == "MSImmutableInferredGroupLayout" {
+            if anchor_hint == 0 &&
+              sk_jnum(old, "axis", fallback=-1.0) == axis.to_double() {
+              let a = sk_jnum(old, "layoutAnchor", fallback=0.0)
+              if a >= 0.0 && a <= 2.0 {
+                anchor = a.to_int()
+              }
+            }
+            sk_patch_obj_copy(Some(old))
+          } else {
+            Map([])
+          }
+        None => Map([])
+      }
+      g.set("_class", @json.Json::string("MSImmutableInferredGroupLayout"))
+      g.set("axis", @json.Json::number(axis.to_double()))
+      g.set("layoutAnchor", @json.Json::number(anchor.to_double()))
+      m.set("groupLayout", @json.Json::object(g))
+    }
+    None =>
+      match m.get("groupLayout") {
+        Some(old) => {
+          let cls = sk_jclass(old)
+          if cls == "MSImmutableInferredGroupLayout" ||
+            cls == "MSImmutableFlexGroupLayout" {
+            m.remove("groupLayout")
+          }
+        }
+        None => ()
+      }
+  }
 }
 
 ///|
@@ -562,6 +951,7 @@ fn sk_patch_layer(
   board_id : String,
   flow_map : Map[String, String],
   used_ids : Map[String, Bool],
+  mapped_all : Map[String, @json.Json],
   images : Map[String, Bytes],
   image_order : Array[String],
   counters : Array[Int],
@@ -613,7 +1003,7 @@ fn sk_patch_layer(
         _ => false
       }
       let m = if is_text {
-        sk_patch_text(layer, n)
+        sk_patch_text(layer, n, lossy)
       } else {
         sk_patch_obj_copy(Some(layer))
       }
@@ -633,7 +1023,7 @@ fn sk_patch_layer(
       // 既有 bitmap：Project 改图后重写 image 引用与归档字节
       match n.kind {
         Image => {
-          match sk_patch_image_ref(n, images, image_order, lossy) {
+          match sk_patch_image_ref(n, layer, images, image_order, lossy) {
             Some(img) => m.set("image", img)
             None => ()
           }
@@ -662,13 +1052,17 @@ fn sk_patch_layer(
             board_id,
             flow_map,
             used_ids,
+            mapped_all,
             images,
             image_order,
             counters,
             warnings,
             lossy,
           ) {
-            Some((child_id, j)) => mapped.set(child_id, j)
+            Some((child_id, j)) => {
+              mapped.set(child_id, j)
+              mapped_all.set(child_id, j)
+            }
             None => ()
           }
           idx = idx + 1
@@ -712,47 +1106,7 @@ fn sk_patch_layer(
           _ => false
         }
         if is_frame {
-          match sk_export_group_layout(n, rects) {
-            Some((axis, anchor_hint)) => {
-              // Project 的 justify 是权威；但导入统一映射为 Start(0)，此时
-              // 同轴原稿的既有生长方向更可信，保留它。
-              let mut anchor = anchor_hint
-              let g : Map[String, @json.Json] = match m.get("groupLayout") {
-                Some(old) =>
-                  if sk_jclass(old) == "MSImmutableInferredGroupLayout" {
-                    if anchor_hint == 0 &&
-                      sk_jnum(old, "axis", fallback=-1.0) == axis.to_double() {
-                      let a = sk_jnum(old, "layoutAnchor", fallback=0.0)
-                      if a >= 0.0 && a <= 2.0 {
-                        anchor = a.to_int()
-                      }
-                    }
-                    sk_patch_obj_copy(Some(old))
-                  } else {
-                    Map([])
-                  }
-                None => Map([])
-              }
-              g.set(
-                "_class",
-                @json.Json::string("MSImmutableInferredGroupLayout"),
-              )
-              g.set("axis", @json.Json::number(axis.to_double()))
-              g.set("layoutAnchor", @json.Json::number(anchor.to_double()))
-              m.set("groupLayout", @json.Json::object(g))
-            }
-            None =>
-              match m.get("groupLayout") {
-                Some(old) => {
-                  let cls = sk_jclass(old)
-                  if cls == "MSImmutableInferredGroupLayout" ||
-                    cls == "MSImmutableFlexGroupLayout" {
-                    m.remove("groupLayout")
-                  }
-                }
-                None => ()
-              }
-          }
+          sk_patch_group_layout(m, n, rects)
         }
       }
       Some((nid, @json.Json::object(m)))
@@ -761,12 +1115,38 @@ fn sk_patch_layer(
 }
 
 ///|
+/// __free__ 内的原稿图层被内联到画板根部时，frame 需从原父层相对坐标
+/// 重算为 root 相对坐标（do_objectID/未知字段原样保留）。
+fn sk_patch_rebase_frame(
+  j : @json.Json,
+  rects : Map[String, Rect],
+  id : String,
+  root_id : String,
+) -> @json.Json {
+  let m = sk_patch_obj_copy(Some(j))
+  match (rects.get(id), rects.get(root_id)) {
+    (Some(r), Some(pr)) =>
+      m.set(
+        "frame",
+        sk_patch_frame(
+          j.value("frame"),
+          r.x - pr.x,
+          r.y - pr.y,
+          r.width,
+          r.height,
+        ),
+      )
+    _ => ()
+  }
+  @json.Json::object(m)
+}
+
+///|
 fn sk_patch_artboard(
   project : Project,
   bid : String,
   board_object_ids : Map[String, String],
   layer : @json.Json,
-  used_ids : Map[String, Bool],
   images : Map[String, Bytes],
   image_order : Array[String],
   counters : Array[Int],
@@ -796,19 +1176,28 @@ fn sk_patch_artboard(
     Some(r) => r
     None => return @json.Json::object(m)
   }
-  match sk_hex_rgb(root.style.fill) {
-    Some(_) => {
-      m.set("hasBackgroundColor", @json.Json::boolean(true))
-      m.set("backgroundColor", sk_patch_color(root.style.fill))
-      m.set("includeBackgroundColorInExport", @json.Json::boolean(true))
-    }
-    None => {
-      m.set("hasBackgroundColor", @json.Json::boolean(false))
-      m.set("includeBackgroundColorInExport", @json.Json::boolean(false))
+  if root.style.fill == "none" || root.style.fill == "" {
+    m.set("hasBackgroundColor", @json.Json::boolean(false))
+    m.set("includeBackgroundColorInExport", @json.Json::boolean(false))
+  } else {
+    match sk_patch_color(root.style.fill) {
+      Some(c) => {
+        m.set("hasBackgroundColor", @json.Json::boolean(true))
+        m.set("backgroundColor", c)
+        m.set("includeBackgroundColorInExport", @json.Json::boolean(true))
+      }
+      None =>
+        lossy.push(
+          "sketch_color_unmapped: " + ab.name + " " + root.style.fill,
+        )
     }
   }
   let rects = solve(ab.doc).rects
+  // 每板独立分配 id：同一 do_objectID 出现在两块板时应各自命中导入时的
+  // sk_<oid>，不能被另一板的出现次序改写。
+  let used_ids : Map[String, Bool] = Map([])
   let mapped : Map[String, @json.Json] = Map([])
+  let mapped_all : Map[String, @json.Json] = Map([])
   let mut idx = 0
   for child in sk_jarr(layer, "layers").iter() {
     match sk_patch_layer(
@@ -820,13 +1209,17 @@ fn sk_patch_artboard(
       bid,
       flow_map,
       used_ids,
+      mapped_all,
       images,
       image_order,
       counters,
       warnings,
       lossy,
     ) {
-      Some((child_id, j)) => mapped.set(child_id, j)
+      Some((child_id, j)) => {
+        mapped.set(child_id, j)
+        mapped_all.set(child_id, j)
+      }
       None => ()
     }
     idx = idx + 1
@@ -834,30 +1227,67 @@ fn sk_patch_artboard(
   counters[0] = counters[0] + 1
   // 按 Project root.children 顺序发射，回写 reorder；原稿有但 Project 无的
   // 图层已在 sk_patch_layer 中计入 removed，不再输出；新增节点即时导出。
+  // __free__ 是运行时伪容器：不发射该组，把其子层内联到当前位置。
   let out : Array[@json.Json] = []
   for cid in root.children.iter() {
-    match mapped.get(cid) {
-      Some(j) => out.push(j)
-      None => {
-        let dummy : Array[Int] = [0]
-        let fresh = sk_export_node(
-          ab.doc,
-          cid,
-          bid,
-          rects,
-          ab.doc.root_id,
-          flow_map,
-          images,
-          image_order,
-          warnings,
-          lossy,
-          dummy,
-        )
-        let parsed = @json.parse(fresh) catch {
-          _ => @json.Json::null()
+    if cid == FREE_LAYER_ID {
+      match ab.doc.nodes.get(FREE_LAYER_ID) {
+        Some(free) =>
+          for fid in free.children.iter() {
+            match mapped_all.get(fid) {
+              Some(j) =>
+                out.push(
+                  sk_patch_rebase_frame(j, rects, fid, ab.doc.root_id),
+                )
+              None => {
+                let dummy : Array[Int] = [0]
+                let fresh = sk_export_node(
+                  ab.doc,
+                  fid,
+                  bid,
+                  rects,
+                  ab.doc.root_id,
+                  flow_map,
+                  images,
+                  image_order,
+                  warnings,
+                  lossy,
+                  dummy,
+                )
+                let parsed = @json.parse(fresh) catch {
+                  _ => @json.Json::null()
+                }
+                out.push(parsed)
+                counters[1] = counters[1] + sk_patch_project_count(ab.doc, fid)
+              }
+            }
+          }
+        None => ()
+      }
+    } else {
+      match mapped.get(cid) {
+        Some(j) => out.push(j)
+        None => {
+          let dummy : Array[Int] = [0]
+          let fresh = sk_export_node(
+            ab.doc,
+            cid,
+            bid,
+            rects,
+            ab.doc.root_id,
+            flow_map,
+            images,
+            image_order,
+            warnings,
+            lossy,
+            dummy,
+          )
+          let parsed = @json.parse(fresh) catch {
+            _ => @json.Json::null()
+          }
+          out.push(parsed)
+          counters[1] = counters[1] + sk_patch_project_count(ab.doc, cid)
         }
-        out.push(parsed)
-        counters[1] = counters[1] + sk_patch_project_count(ab.doc, cid)
       }
     }
   }
@@ -948,8 +1378,29 @@ fn sk_patch_board_object_ids(
 }
 
 ///|
+fn sk_patch_page_ref_stem(file : String) -> String {
+  if file.has_suffix(".json") {
+    file[0:file.length() - 5].to_owned()
+  } else {
+    file
+  }
+}
+
+///|
+fn sk_patch_page_ref(stem : String) -> @json.Json {
+  @json.Json::object(
+    Map([
+      ("_class", @json.Json::string("MSJSONFileReference")),
+      ("_ref_class", @json.Json::string("MSImmutablePage")),
+      ("_ref", @json.Json::string(stem)),
+    ]),
+  )
+}
+
+///|
 /// 原稿 → 补丁回写字节。导入板按 `sk_board_<n>` 与原稿画板序号配对；
-/// 非导入板（Agent 新建）追加到最后一页，不会打乱原稿配对。
+/// 非导入板（Agent 新建）追加到 safe 页（或新建 Extras 页），不会打乱
+/// 原稿配对。
 pub fn sketch_patch_export(
   original : Bytes,
   project : Project,
@@ -981,8 +1432,6 @@ pub fn sketch_patch_export(
   let counters : Array[Int] = [0, 0, 0]
   let imported = sk_patch_imported_boards(project)
   let used : Map[String, Bool] = Map([])
-  // 导入侧 ID 分配顺序（重复 do_objectID 的 _1/_2 后缀）在补丁侧重放
-  let imported_ids : Map[String, Bool] = Map([])
   let page_files = sk_page_files(archive, warnings)
   if page_files.length() == 0 {
     return Err("sketch_no_pages")
@@ -1002,10 +1451,12 @@ pub fn sketch_patch_export(
   }
   let image_order : Array[String] = []
   let mut artboard_index = 0
-  let mut last_page_file = ""
-  let mut last_page_id = ""
-  let mut last_page_name = ""
-  let mut last_page_added : Array[(String, String)] = []
+  // 非导入板追加目标：页内已有 artboard，或页为空（无图层）。整页导入
+  // 页面（非空且无 artboard）不安全，symbols-only 页也不接收新增板。
+  let mut target_page_file = ""
+  let mut target_page_id = ""
+  let mut target_page_name = ""
+  let mut new_page_file = ""
   for file in page_files.iter() {
     let page = match archive.json(file) {
       Ok(j) => j
@@ -1040,7 +1491,6 @@ pub fn sketch_patch_export(
               bid,
               board_object_ids,
               layer,
-              imported_ids,
               images,
               image_order,
               counters,
@@ -1068,15 +1518,55 @@ pub fn sketch_patch_export(
     }
     m.set("layers", @json.Json::array(out))
     patched.set(file, @json.Json::object(m).stringify())
-    last_page_file = file
-    last_page_id = page_id
-    last_page_name = page_name
-    last_page_added = []
+    if found_artboard || sk_jarr(page, "layers").length() == 0 {
+      target_page_file = file
+      target_page_id = page_id
+      target_page_name = page_name
+    }
   }
-  // 非导入板（Agent 新建）追加到最后一页
+  // 非导入板（Agent 新建）追加到最后一个 safe 页；没有 safe 页时新建
+  // MoonViz Extras 页，不会把画板塞进 symbols-only 页。
   let extras = sk_patch_extra_boards(project, used)
-  if extras.length() > 0 && last_page_file != "" {
-    let pj = @json.parse(patched.get(last_page_file).unwrap()) catch {
+  let page_added : Array[(String, String)] = []
+  if extras.length() > 0 {
+    if target_page_file == "" {
+      // 重建 document.pages 为「当前 page_files 全量 + 新页」：pages 缺失/
+      // 为空时 sk_page_files 靠扫描回退，只写一个新 ref 会让再导入丢原页。
+      let page_id = sketch_uuid("patch:extras-page")
+      new_page_file = "pages/" + page_id + ".json"
+      target_page_file = new_page_file
+      target_page_id = page_id
+      target_page_name = "MoonViz Extras"
+      let frame_j = @json.parse(sk_frame_json(0.0, 0.0, 0.0, 0.0)) catch {
+        _ => @json.Json::empty_object()
+      }
+      let page_j = @json.Json::object(
+        Map([
+          ("_class", @json.Json::string("page")),
+          ("do_objectID", @json.Json::string(page_id)),
+          ("name", @json.Json::string(target_page_name)),
+          ("frame", frame_j),
+          ("hasClickThrough", @json.Json::boolean(true)),
+          ("isVisible", @json.Json::boolean(true)),
+          ("layers", @json.Json::array([])),
+        ]),
+      )
+      patched.set(target_page_file, page_j.stringify())
+      match archive.json("document.json") {
+        Ok(docj) => {
+          let dm = sk_patch_obj_copy(Some(docj))
+          let refs : Array[@json.Json] = []
+          for pf in page_files.iter() {
+            refs.push(sk_patch_page_ref(sk_patch_page_ref_stem(pf)))
+          }
+          refs.push(sk_patch_page_ref(sk_patch_page_ref_stem(new_page_file)))
+          dm.set("pages", @json.Json::array(refs))
+          patched.set("document.json", @json.Json::object(dm).stringify())
+        }
+        Err(e) => warnings.push("sketch_patch_document_pages: " + e)
+      }
+    }
+    let pj = @json.parse(patched.get(target_page_file).unwrap()) catch {
       _ => @json.Json::null()
     }
     let m = sk_patch_obj_copy(Some(pj))
@@ -1117,27 +1607,27 @@ pub fn sketch_patch_export(
         _ => @json.Json::null()
       }
       out.push(parsed)
-      last_page_added.push((uuid, ab.name))
+      page_added.push((uuid, ab.name))
       max_right = max_right + ab.width + 100.0
       let board_count = sk_patch_project_count(ab.doc, ab.doc.root_id)
       counters[1] = counters[1] + (if board_count > 0 { board_count } else { 1 })
     }
     m.set("layers", @json.Json::array(out))
-    patched.set(last_page_file, @json.Json::object(m).stringify())
+    patched.set(target_page_file, @json.Json::object(m).stringify())
   }
-  // meta：把新增画板登记进 pagesAndArtboards
+  // meta：把新增画板登记进 pagesAndArtboards（新页同样登记）
   let mut meta_out : String? = None
-  if last_page_added.length() > 0 && last_page_id != "" {
+  if page_added.length() > 0 && target_page_id != "" {
     match archive.json("meta.json") {
       Ok(meta) => {
         let m = sk_patch_obj_copy(Some(meta))
         let pa = sk_patch_field_obj(m, "pagesAndArtboards")
-        let entry = sk_patch_field_obj(pa, last_page_id)
+        let entry = sk_patch_field_obj(pa, target_page_id)
         if entry.is_empty() {
-          entry.set("name", @json.Json::string(last_page_name))
+          entry.set("name", @json.Json::string(target_page_name))
         }
         let arts = sk_patch_field_obj(entry, "artboards")
-        for pair in last_page_added.iter() {
+        for pair in page_added.iter() {
           let (uuid, name) = pair
           arts.set(
             uuid,
@@ -1145,7 +1635,7 @@ pub fn sketch_patch_export(
           )
         }
         entry.set("artboards", @json.Json::object(arts))
-        pa.set(last_page_id, @json.Json::object(entry))
+        pa.set(target_page_id, @json.Json::object(entry))
         m.set("pagesAndArtboards", @json.Json::object(pa))
         meta_out = Some(@json.Json::object(m).stringify())
       }
@@ -1173,6 +1663,13 @@ pub fn sketch_patch_export(
             None => ()
           }
       }
+    }
+  }
+  // 新增 page 文件不在原归档条目序中：补在 meta/images 之前。
+  if new_page_file != "" {
+    match patched.get(new_page_file) {
+      Some(s) => entries.push((new_page_file, @utf8.encode(s)))
+      None => ()
     }
   }
   // 新增节点的图片字节：名字生成时已避开原稿 images/ 重名，按生成序追加

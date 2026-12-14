@@ -39,6 +39,9 @@ priv struct SkOvAttrs {
   mut fill : String?
   mut stroke : String?
   mut text_color : String?
+  /// 显式颜色 override 的 alpha（textColor/fillColor/color:fill-0）；
+  /// color:border-0 无 alpha 字段，仍按 partial 丢弃。
+  mut color_alpha : Double
   mut style_fill : String?
   mut style_stroke : String?
   mut style_stroke_width : Double?
@@ -61,6 +64,7 @@ fn SkOvAttrs::default() -> SkOvAttrs {
     fill: None,
     stroke: None,
     text_color: None,
+    color_alpha: 1.0,
     style_fill: None,
     style_stroke: None,
     style_stroke_width: None,
@@ -76,6 +80,17 @@ fn SkOvAttrs::default() -> SkOvAttrs {
 }
 
 ///|
+/// 字段占用者：同一目标字段可能被不同属性（textColor/fillColor/color:fill-0）
+/// 或不同层级（layerStyle/textStyle/显式字段）写入。explicit 表示该写入来自
+/// 外层实例委托（delegated），整体高于本帧 own；同来源按 tier 再按 seq
+/// （后写覆盖）。
+priv struct SkOvOwner {
+  explicit : Bool
+  tier : Int
+  seq : Int
+}
+
+///|
 /// 单帧 override 作用域（引用容器：SkSymCtx 按值拷贝不会切断共享）：
 /// - `local`：canonical path → 已接受属性（applied plan）
 /// - `seen`：已接受的 (path|attr|part)，keep-first duplicate 判定
@@ -83,6 +98,8 @@ fn SkOvAttrs::default() -> SkOvAttrs {
 /// - `swaps`：本帧内嵌套实例换主
 /// - `blocked`：换主失败的实例路径（其下 override 不得硬套旧 master）
 /// - `delegated`：跨 symbolInstance 边界的余段，交给子帧解析
+/// - `field_owner`：目标字段 → 当前占用者（跨属性/跨层级优先级）
+/// - `seq`：字段占用序号（Array 引用共享，后写覆盖同 tier）
 priv struct SkOvScope {
   local : Map[String, SkOvAttrs]
   seen : Map[String, Bool]
@@ -90,6 +107,8 @@ priv struct SkOvScope {
   swaps : Map[String, String]
   blocked : Map[String, Bool]
   delegated : Map[String, Array[SkOv]]
+  field_owner : Map[String, SkOvOwner]
+  seq : Array[Int]
 }
 
 ///|
@@ -101,7 +120,67 @@ fn SkOvScope::default() -> SkOvScope {
     swaps: Map([]),
     blocked: Map([]),
     delegated: Map([]),
+    field_owner: Map([]),
+    seq: [0],
   }
+}
+
+///|
+/// 字段写入优先级：explicit（外层 delegated）压倒本帧 own；同来源按
+/// tier（0=layerStyle、1=textStyle、2=显式字段）再按 seq。
+fn sk_ov_prio(explicit : Bool, tier : Int, seq : Int) -> Int {
+  (if explicit { 100000000 } else { 0 }) + tier * 1000000 + seq
+}
+
+///|
+/// 字段占用判定：
+/// - 0 = 允许写入（更高优先级或空闲）
+/// - 1 = 被外层 explicit 挡住（应上报 higher-priority override）
+/// - 2 = 被同帧更高 tier 挡住（节点内声明优先级，静默）
+fn sk_ov_claim(
+  scope : SkOvScope,
+  path : String,
+  field : String,
+  explicit : Bool,
+  tier : Int,
+) -> Int {
+  let key = path + "|" + field
+  let seq = scope.seq[0]
+  scope.seq[0] = seq + 1
+  let cand = { explicit, tier, seq }
+  match scope.field_owner.get(key) {
+    None => {
+      scope.field_owner.set(key, cand)
+      0
+    }
+    Some(old) => {
+      if sk_ov_prio(cand.explicit, cand.tier, cand.seq) >
+        sk_ov_prio(old.explicit, old.tier, old.seq) {
+        scope.field_owner.set(key, cand)
+        0
+      } else if old.explicit && !explicit {
+        1
+      } else {
+        2
+      }
+    }
+  }
+}
+
+///|
+fn sk_ov_duplicate_note(
+  lossy : Array[String],
+  name : String,
+  raw : String,
+  detail : String,
+) -> Unit {
+  sk_ov_note(
+    lossy,
+    "sketch_symbol_override_duplicate",
+    name,
+    raw,
+    detail,
+  )
 }
 
 ///|
@@ -395,8 +474,9 @@ fn sk_ov_index_child(
     return
   }
   let oid = sk_oid_norm(sk_jstr(layer, "do_objectID"))
-  if oid == "" {
-    // 空 oid 不可寻址：跳过该节点与子树，避免匿名层误配。
+  if oid == "" || !sk_ov_seg_ok(oid) {
+    // 空/含路径分隔符等非法 oid 不可寻址：跳过该节点与子树，避免
+    // `A/B` 这类直系 oid 与 group A 下的 B 共用同一 canonical path。
     return
   }
   counter[0] = counter[0] + 1
@@ -831,7 +911,9 @@ fn sk_shared_lookup(
 
 ///|
 /// shared layer style → `style_*` 字段。返回 (applied, partial)。
-/// 只提取确定可映射的字段；多填充/渐变/图案/阴影/模糊等记 partial。
+/// Sketch 共享样式语义：`fills`/`borders` 数组存在即整体替换（空数组 =
+/// 无填充/无描边），键缺席才保留原值。填充 alpha 并入节点 opacity；
+/// 逐 fill 的 blendMode / 边框受 fill alpha 影响等无法表达项记 partial。
 fn sk_shared_layer_fields(
   entry : @json.Json,
   out : SkOvAttrs,
@@ -846,8 +928,18 @@ fn sk_shared_layer_fields(
   }
   let mut applied = false
   let mut partial = false
+  let fills_present = value.value("fills") is Some(_)
+  let fill_list = sk_jarr(value, "fills")
   let mut enabled_fills = 0
-  for fill in sk_jarr(value, "fills").iter() {
+  let mut fill_blend = false
+  for fill in fill_list.iter() {
+    match sk_jobj(fill, "contextSettings") {
+      Some(fctx) =>
+        if sk_jnum(fctx, "blendMode", fallback=0.0) != 0.0 {
+          fill_blend = true
+        }
+      None => ()
+    }
     if !sk_jbool(fill, "isEnabled", fallback=true) {
       continue
     }
@@ -857,18 +949,27 @@ fn sk_shared_layer_fields(
       partial = true
     }
   }
+  if fill_blend {
+    partial = true
+  }
   if enabled_fills > 1 {
     partial = true
   }
-  if enabled_fills > 0 {
-    let fill_hex = sk_fill_hex(value)
-    if fill_hex != "none" {
-      out.style_fill = Some(fill_hex)
+  if fills_present {
+    if enabled_fills == 0 {
+      out.style_fill = Some("none")
       applied = true
     } else {
-      partial = true
+      let fill_hex = sk_fill_hex(value)
+      // 图案/渐变没有可读颜色时同样落到 none，并记 partial。
+      out.style_fill = Some(fill_hex)
+      applied = true
+      if fill_hex == "none" {
+        partial = true
+      }
     }
   }
+  let borders_present = value.value("borders") is Some(_)
   let mut enabled_borders = 0
   for b in sk_jarr(value, "borders").iter() {
     if sk_jbool(b, "isEnabled", fallback=true) {
@@ -889,43 +990,52 @@ fn sk_shared_layer_fields(
   if enabled_borders > 1 {
     partial = true
   }
-  if enabled_borders > 0 {
-    let (stroke, w) = sk_border(value)
-    if stroke != "none" {
+  if borders_present {
+    if enabled_borders == 0 {
+      out.style_stroke = Some("none")
+      out.style_stroke_width = Some(0.0)
+      applied = true
+    } else {
+      let (stroke, w) = sk_border(value)
       out.style_stroke = Some(stroke)
       out.style_stroke_width = Some(w)
       applied = true
-    } else {
-      partial = true
+      if stroke == "none" {
+        partial = true
+      }
     }
+  }
+  let fill_alpha = sk_fill_alpha(value)
+  // fill alpha 无法逐 paint 表达：并入节点 opacity 会同时影响边框。
+  if fill_alpha != 1.0 && enabled_borders > 0 {
+    partial = true
   }
   match sk_jobj(value, "contextSettings") {
     Some(ctx) => {
-      match ctx.value("opacity") {
+      let op = match ctx.value("opacity") {
         Some(v) =>
           match v.as_number() {
-            Some(n) => {
-              let op = n * sk_fill_alpha(value)
-              out.style_opacity = Some(
-                if op < 0.0 {
-                  0.0
-                } else if op > 1.0 {
-                  1.0
-                } else {
-                  op
-                },
-              )
-              applied = true
+            Some(n) => n
+            None => {
+              partial = true
+              1.0
             }
-            None => partial = true
           }
-        None => ()
+        None => 1.0
       }
+      out.style_opacity = Some(sk_clamp01(op * fill_alpha, fallback=1.0))
+      applied = true
       if sk_jnum(ctx, "blendMode", fallback=0.0) != 0.0 {
         partial = true
       }
     }
-    None => ()
+    None =>
+      // 无 contextSettings 但 fill 自带 alpha：仍要落 opacity，否则半透明
+      // 填充会被静默导入为不透明。
+      if fill_alpha != 1.0 {
+        out.style_opacity = Some(sk_clamp01(fill_alpha, fallback=1.0))
+        applied = true
+      }
   }
   for shadow in sk_jarr(value, "shadows").iter() {
     if sk_jbool(shadow, "isEnabled", fallback=true) {
@@ -1015,84 +1125,129 @@ fn sk_shared_text_fields(
       }
     None => ()
   }
+  // paragraphStyle 只映射 alignment；行高/段距/缩进等统一记 partial，
+  // 不再整体跳过。
+  match sk_jobj(attrs, "paragraphStyle") {
+    Some(p) =>
+      if p is Object(pm) {
+        for k in pm.keys() {
+          if k != "alignment" && k != "_class" {
+            partial = true
+          }
+        }
+      }
+    None => ()
+  }
   Ok((applied, partial))
 }
 
 ///|
-/// 把临时提取结果并入 local；只在确认 applied 后调用，避免失败项留下
-/// 空 attrs 被误报 target-not-reached。
-fn sk_ov_merge(dst : SkOvAttrs, src : SkOvAttrs) -> Unit {
+/// 把临时提取结果并入 local：逐字段先 claim 再写。返回被外层 explicit
+/// 挡住的字段数（调用方合并成一条 duplicate 上报）。同帧低 tier 的写入
+/// 静默跳过（节点内声明优先级：layerStyle → textStyle → 显式字段）。
+fn sk_ov_merge(
+  scope : SkOvScope,
+  path : String,
+  dst : SkOvAttrs,
+  src : SkOvAttrs,
+  cls : String,
+  explicit : Bool,
+  tier : Int,
+) -> Int {
+  let mut blocked = 0
+  let claim = fn(field : String) -> Bool {
+    let r = sk_ov_claim(scope, path, field, explicit, tier)
+    if r == 1 {
+      blocked = blocked + 1
+    }
+    r == 0
+  }
   match src.text {
-    Some(v) => dst.text = Some(v)
+    Some(v) => if claim("text") { dst.text = Some(v) }
     None => ()
   }
   match src.visible {
-    Some(v) => dst.visible = Some(v)
+    Some(v) => if claim("visible") { dst.visible = Some(v) }
     None => ()
   }
   match src.image_data {
-    Some(v) => dst.image_data = Some(v)
+    Some(v) => if claim("image") { dst.image_data = Some(v) }
     None => ()
   }
   match src.fill {
-    Some(v) => dst.fill = Some(v)
+    Some(v) => if claim("fill") { dst.fill = Some(v) }
     None => ()
   }
   match src.stroke {
-    Some(v) => dst.stroke = Some(v)
+    // color:border-0 只改颜色，不占用边框存在性（stroke 字段由
+    // style_stroke/显式字段建立），否则同帧 layerStyle 的边框会被挡住。
+    Some(v) => if claim("stroke_color") { dst.stroke = Some(v) }
     None => ()
   }
   match src.text_color {
-    Some(v) => dst.text_color = Some(v)
+    Some(v) => if claim("text_color") { dst.text_color = Some(v) }
     None => ()
   }
   match src.style_fill {
-    Some(v) => dst.style_fill = Some(v)
+    Some(v) => {
+      let field = if cls == "text" { "text_color" } else { "fill" }
+      if claim(field) {
+        dst.style_fill = Some(v)
+      }
+    }
     None => ()
   }
   match src.style_stroke {
-    Some(v) => dst.style_stroke = Some(v)
+    Some(v) => {
+      // stroke 存在性与颜色分开占用：border-0 只改色时不能反过来挡住
+      // layerStyle 建立边框；最终颜色由 apply 顺序（显式字段后写）决定。
+      let ok = claim("stroke")
+      let _ = claim("stroke_color")
+      if ok {
+        dst.style_stroke = Some(v)
+      }
+    }
     None => ()
   }
   match src.style_stroke_width {
-    Some(v) => dst.style_stroke_width = Some(v)
+    Some(v) => if claim("stroke_width") { dst.style_stroke_width = Some(v) }
     None => ()
   }
   match src.style_opacity {
-    Some(v) => dst.style_opacity = Some(v)
+    Some(v) => if claim("opacity") { dst.style_opacity = Some(v) }
     None => ()
   }
   match src.ts_font_size {
-    Some(v) => dst.ts_font_size = Some(v)
+    Some(v) => if claim("font_size") { dst.ts_font_size = Some(v) }
     None => ()
   }
   match src.ts_font_weight {
-    Some(v) => dst.ts_font_weight = Some(v)
+    Some(v) => if claim("font_weight") { dst.ts_font_weight = Some(v) }
     None => ()
   }
   match src.ts_font_style {
-    Some(v) => dst.ts_font_style = Some(v)
+    Some(v) => if claim("font_style") { dst.ts_font_style = Some(v) }
     None => ()
   }
   match src.ts_text_align {
-    Some(v) => dst.ts_text_align = Some(v)
+    Some(v) => if claim("text_align") { dst.ts_text_align = Some(v) }
     None => ()
   }
   match src.ts_text_color {
-    Some(v) => dst.ts_text_color = Some(v)
+    Some(v) => if claim("text_color") { dst.ts_text_color = Some(v) }
     None => ()
   }
-  for r in src.raws.iter() {
-    dst.raws.push(r)
-  }
+  blocked
 }
 
 ///|
 fn sk_ov_apply_shared_text(
   scope : SkOvScope,
   path : String,
+  cls : String,
   entry : @json.Json,
   it : SkOv,
+  explicit : Bool,
   name : String,
   lossy : Array[String],
 ) -> Unit {
@@ -1109,8 +1264,11 @@ fn sk_ov_apply_shared_text(
         )
       } else {
         let a = sk_ov_local(scope, path)
-        sk_ov_merge(a, tmp)
+        let blocked = sk_ov_merge(scope, path, a, tmp, cls, explicit, 1)
         a.raws.push(it.raw)
+        if blocked > 0 {
+          sk_ov_duplicate_note(lossy, name, it.raw, "higher-priority override")
+        }
         if partial {
           sk_ov_note(
             lossy,
@@ -1137,8 +1295,10 @@ fn sk_ov_apply_shared_text(
 fn sk_ov_apply_shared_layer(
   scope : SkOvScope,
   path : String,
+  cls : String,
   entry : @json.Json,
   it : SkOv,
+  explicit : Bool,
   name : String,
   lossy : Array[String],
 ) -> Unit {
@@ -1154,9 +1314,28 @@ fn sk_ov_apply_shared_layer(
           "layer style fields",
         )
       } else {
+        // Text 的空 fills 翻译成 text_color=none 会让文字不可见：
+        // 明确 no-op 并上报，不占用 text_color 槽。
+        match tmp.style_fill {
+          Some(v) =>
+            if cls == "text" && v == "none" {
+              tmp.style_fill = None
+              sk_ov_note(
+                lossy,
+                "sketch_symbol_override_unsupported",
+                name,
+                it.raw,
+                "text fill none",
+              )
+            }
+          None => ()
+        }
         let a = sk_ov_local(scope, path)
-        sk_ov_merge(a, tmp)
+        let blocked = sk_ov_merge(scope, path, a, tmp, cls, explicit, 0)
         a.raws.push(it.raw)
+        if blocked > 0 {
+          sk_ov_duplicate_note(lossy, name, it.raw, "higher-priority override")
+        }
         if partial {
           sk_ov_note(
             lossy,
@@ -1185,20 +1364,33 @@ fn sk_ov_apply_shared_layer(
 
 ///|
 /// 把已解析属性落到 NodeStyle：`style_*` → `ts_*` → 显式字段。
-/// `text_alpha` 保留基础文本颜色的 alpha（style_opacity 覆盖时不被丢掉）。
+/// `text_alpha` 保留基础文本颜色的 alpha（style_opacity 覆盖时不被丢掉）；
+/// `base_fill_alpha` 是基础填充 alpha（非 Text 清除旧基色 alpha 用）；
+/// `base_ctx_opacity` 是原稿 contextSettings.opacity（基色 alpha=0 时
+/// 无法从 style.opacity 反推，显式颜色需用它恢复上下文透明度）。
+/// Bitmap 没有 fill/border：相关字段合并为一条 unsupported，opacity 照常。
 fn sk_override_apply_style(
   attrs : SkOvAttrs,
   style : NodeStyle,
   text_alpha : Double,
+  base_fill_alpha : Double,
+  base_ctx_opacity : Double,
   cls : String,
   name : String,
   lossy : Array[String],
 ) -> NodeStyle {
   let mut s = style
+  let bitmap = cls == "bitmap"
+  let mut bitmap_gated = false
   match attrs.style_fill {
     // Text 只读 text_color；layerStyle 的 fill 对 Text 按文本颜色落位。
     Some(v) => if cls == "text" {
-      s = { ..s, text_color: v }
+      // 空 fills 已在 merge 前 no-op；这里再兜底一次，绝不写 text_color=none。
+      if v != "none" {
+        s = { ..s, text_color: v }
+      }
+    } else if bitmap {
+      bitmap_gated = true
     } else {
       s = { ..s, fill: v }
     }
@@ -1206,13 +1398,17 @@ fn sk_override_apply_style(
   }
   match attrs.style_stroke {
     Some(v) => if cls == "text" {
-      sk_ov_note(
-        lossy,
-        "sketch_symbol_override_unsupported",
-        name,
-        attrs.raws.join(","),
-        "text has no stroke",
-      )
+      if v != "none" {
+        sk_ov_note(
+          lossy,
+          "sketch_symbol_override_unsupported",
+          name,
+          attrs.raws.join(","),
+          "text has no stroke",
+        )
+      }
+    } else if bitmap {
+      bitmap_gated = true
     } else {
       s = { ..s, stroke: v }
     }
@@ -1220,23 +1416,17 @@ fn sk_override_apply_style(
   }
   match attrs.style_stroke_width {
     Some(v) => if cls != "text" {
-      s = { ..s, stroke_width: v }
+      if bitmap {
+        bitmap_gated = true
+      } else {
+        s = { ..s, stroke_width: v }
+      }
     }
     None => ()
   }
   match attrs.style_opacity {
     Some(v) => {
-      let op = v * text_alpha
-      s = {
-        ..s,
-        opacity: if op < 0.0 {
-          0.0
-        } else if op > 1.0 {
-          1.0
-        } else {
-          op
-        },
-      }
+      s = { ..s, opacity: sk_clamp01(v * text_alpha, fallback=1.0) }
     }
     None => ()
   }
@@ -1263,6 +1453,8 @@ fn sk_override_apply_style(
   match attrs.fill {
     Some(v) => if cls == "text" {
       s = { ..s, text_color: v }
+    } else if bitmap {
+      bitmap_gated = true
     } else {
       s = { ..s, fill: v }
     }
@@ -1279,6 +1471,8 @@ fn sk_override_apply_style(
           attrs.raws.join(","),
           "text has no border",
         )
+      } else if bitmap {
+        bitmap_gated = true
       } else if attrs.stroke_requires_border && s.stroke == "none" {
         // border-0 只改色：有效样式（含 layerStyle）没有边框时不做无源改色。
         sk_ov_note(
@@ -1301,6 +1495,100 @@ fn sk_override_apply_style(
     Some(v) => s = { ..s, visible: v }
     None => ()
   }
+  // 显式颜色 alpha：Text 无边框，alpha 可完整落到节点 opacity；非 Text
+  // 仅在 alpha=1 时清除旧基色 alpha，alpha≠1 无对应字段（partial）。
+  let has_color = match (attrs.fill, attrs.style_fill, attrs.text_color) {
+    (Some(_), _, _) => true
+    (_, Some(_), _) => true
+    (_, _, Some(_)) => true
+    _ => false
+  }
+  if has_color && !bitmap {
+    if cls == "text" {
+      if text_alpha > 0.0 {
+        s = {
+          ..s,
+          opacity: sk_clamp01(
+            s.opacity / text_alpha * attrs.color_alpha,
+            fallback=1.0,
+          ),
+        }
+      } else {
+        // 基色 alpha=0 时 style.opacity 已归零，无法反推 ctx；用原稿
+        // contextSettings.opacity × 基础 fill alpha 恢复上下文透明度。
+        let base_op = match attrs.style_opacity {
+          Some(v) => sk_clamp01(v, fallback=1.0)
+          None =>
+            sk_clamp01(
+              base_ctx_opacity * base_fill_alpha,
+              fallback=1.0,
+            )
+        }
+        s = {
+          ..s,
+          opacity: sk_clamp01(base_op * attrs.color_alpha, fallback=1.0),
+        }
+        sk_ov_note(
+          lossy,
+          "sketch_symbol_override_partial",
+          name,
+          attrs.raws.join(","),
+          "base alpha 0, context opacity unknown",
+        )
+      }
+    } else if attrs.style_opacity is Some(_) {
+      if attrs.color_alpha != 1.0 {
+        sk_ov_note(
+          lossy,
+          "sketch_symbol_override_partial",
+          name,
+          attrs.raws.join(","),
+          "alpha dropped",
+        )
+      }
+    } else if base_fill_alpha > 0.0 {
+      if attrs.color_alpha == 1.0 {
+        s = {
+          ..s,
+          opacity: sk_clamp01(s.opacity / base_fill_alpha, fallback=1.0),
+        }
+      } else {
+        sk_ov_note(
+          lossy,
+          "sketch_symbol_override_partial",
+          name,
+          attrs.raws.join(","),
+          "alpha dropped",
+        )
+      }
+    } else {
+      // 基色 fill alpha=0 时 style.opacity 无法反推 ctx；显式填充替换旧
+      // 填充后，有效透明度 = 原稿 ctx × override alpha。
+      s = {
+        ..s,
+        opacity: sk_clamp01(
+          base_ctx_opacity * attrs.color_alpha,
+          fallback=1.0,
+        ),
+      }
+      sk_ov_note(
+        lossy,
+        "sketch_symbol_override_partial",
+        name,
+        attrs.raws.join(","),
+        "base alpha 0, context opacity unknown",
+      )
+    }
+  }
+  if bitmap_gated {
+    sk_ov_note(
+      lossy,
+      "sketch_symbol_override_unsupported",
+      name,
+      attrs.raws.join(","),
+      "bitmap has no fill/border",
+    )
+  }
   s
 }
 
@@ -1316,6 +1604,7 @@ fn sk_ov_apply_item(
   archive : SketchArchive,
   path : String,
   it : SkOv,
+  explicit : Bool,
   name : String,
   lossy : Array[String],
 ) -> Unit {
@@ -1330,6 +1619,15 @@ fn sk_ov_apply_item(
     )
     return
   }
+  // 字段写入统一入口：先 claim 再写。同属性重复已被 seen 拦成 keep-first；
+  // 不同属性落到同一目标字段时按 (explicit,tier,seq) 决定后写是否覆盖。
+  let claim = fn(field : String) -> Bool {
+    let r = sk_ov_claim(scope, path, field, explicit, 2)
+    if r == 1 {
+      sk_ov_duplicate_note(lossy, name, it.raw, "higher-priority override")
+    }
+    r == 0
+  }
   match it.attr {
     "stringvalue" =>
       if cls != "text" {
@@ -1343,9 +1641,11 @@ fn sk_ov_apply_item(
       } else {
         match it.value.as_string() {
           Some(s) => {
-            let a = sk_ov_local(scope, path)
-            a.text = Some(s)
-            a.raws.push(it.raw)
+            if claim("text") {
+              let a = sk_ov_local(scope, path)
+              a.text = Some(s)
+              a.raws.push(it.raw)
+            }
             sk_ov_seen_mark(scope, path, it.attr, it.part)
           }
           None =>
@@ -1361,9 +1661,11 @@ fn sk_ov_apply_item(
     "isvisible" =>
       match sk_ov_visible_of(it.value) {
         Some(b) => {
-          let a = sk_ov_local(scope, path)
-          a.visible = Some(b)
-          a.raws.push(it.raw)
+          if claim("visible") {
+            let a = sk_ov_local(scope, path)
+            a.visible = Some(b)
+            a.raws.push(it.raw)
+          }
           sk_ov_seen_mark(scope, path, it.attr, it.part)
         }
         None =>
@@ -1387,9 +1689,11 @@ fn sk_ov_apply_item(
       } else {
         match sk_ov_image_of(it.value, archive) {
           Ok(data) => {
-            let a = sk_ov_local(scope, path)
-            a.image_data = Some(data)
-            a.raws.push(it.raw)
+            if claim("image") {
+              let a = sk_ov_local(scope, path)
+              a.image_data = Some(data)
+              a.raws.push(it.raw)
+            }
             sk_ov_seen_mark(scope, path, it.attr, it.part)
           }
           Err(reason) =>
@@ -1424,17 +1728,11 @@ fn sk_ov_apply_item(
       } else {
         match sk_ov_color_of(it.value) {
           Ok(hex) => {
-            let a = sk_ov_local(scope, path)
-            a.text_color = Some(hex)
-            a.raws.push(it.raw)
-            if sk_ov_color_alpha(it.value) != 1.0 {
-              sk_ov_note(
-                lossy,
-                "sketch_symbol_override_partial",
-                name,
-                it.raw,
-                "alpha dropped",
-              )
+            if claim("text_color") {
+              let a = sk_ov_local(scope, path)
+              a.text_color = Some(hex)
+              a.color_alpha = sk_ov_color_alpha(it.value)
+              a.raws.push(it.raw)
             }
             sk_ov_seen_mark(scope, path, it.attr, it.part)
           }
@@ -1459,46 +1757,52 @@ fn sk_ov_apply_item(
         }
       }
     "fillcolor" =>
-      match sk_ov_color_of(it.value) {
-        Ok(hex) => {
-          let a = sk_ov_local(scope, path)
-          // 非官方 fillColor 别名在 Text 上写 style.fill 不会进入渲染/导出
-          // （Text 只读 text_color），按文本颜色落位，避免静默无效。
-          if cls == "text" {
-            a.text_color = Some(hex)
-          } else {
-            a.fill = Some(hex)
+      if cls == "bitmap" {
+        sk_ov_note(
+          lossy,
+          "sketch_symbol_override_unsupported",
+          name,
+          it.raw,
+          "bitmap has no fill",
+        )
+        sk_ov_seen_mark(scope, path, it.attr, it.part)
+      } else {
+        match sk_ov_color_of(it.value) {
+          Ok(hex) => {
+            let field = if cls == "text" { "text_color" } else { "fill" }
+            if claim(field) {
+              let a = sk_ov_local(scope, path)
+              // 非官方 fillColor 别名在 Text 上写 style.fill 不会进入渲染/导出
+              // （Text 只读 text_color），按文本颜色落位，避免静默无效。
+              if cls == "text" {
+                a.text_color = Some(hex)
+              } else {
+                a.fill = Some(hex)
+              }
+              a.color_alpha = sk_ov_color_alpha(it.value)
+              a.raws.push(it.raw)
+            }
+            sk_ov_seen_mark(scope, path, it.attr, it.part)
           }
-          a.raws.push(it.raw)
-          if sk_ov_color_alpha(it.value) != 1.0 {
-            sk_ov_note(
-              lossy,
-              "sketch_symbol_override_partial",
-              name,
-              it.raw,
-              "alpha dropped",
-            )
-          }
-          sk_ov_seen_mark(scope, path, it.attr, it.part)
+          Err(reason) =>
+            if reason == "gradient" {
+              sk_ov_note(
+                lossy,
+                "sketch_symbol_override_unsupported",
+                name,
+                it.raw,
+                "gradient color",
+              )
+            } else {
+              sk_ov_note(
+                lossy,
+                "sketch_symbol_override_unresolved",
+                name,
+                it.raw,
+                "color value",
+              )
+            }
         }
-        Err(reason) =>
-          if reason == "gradient" {
-            sk_ov_note(
-              lossy,
-              "sketch_symbol_override_unsupported",
-              name,
-              it.raw,
-              "gradient color",
-            )
-          } else {
-            sk_ov_note(
-              lossy,
-              "sketch_symbol_override_unresolved",
-              name,
-              it.raw,
-              "color value",
-            )
-          }
       }
     "color" =>
       if it.part != "fill-0" && it.part != "border-0" {
@@ -1509,31 +1813,54 @@ fn sk_ov_apply_item(
           it.raw,
           "color part",
         )
+      } else if cls == "bitmap" {
+        sk_ov_note(
+          lossy,
+          "sketch_symbol_override_unsupported",
+          name,
+          it.raw,
+          if it.part == "fill-0" {
+            "bitmap has no fill"
+          } else {
+            "bitmap has no border"
+          },
+        )
+        sk_ov_seen_mark(scope, path, it.attr, it.part)
       } else {
         match sk_ov_color_of(it.value) {
           Ok(hex) => {
-            let a = sk_ov_local(scope, path)
             if it.part == "fill-0" {
-              // 官方 Sketch 转换器对 text 图层用 `_color:fill-0` 表达
-              // 文本颜色；Text 渲染/导出只认 text_color，不能写 fill。
-              if cls == "text" {
-                a.text_color = Some(hex)
-              } else {
-                a.fill = Some(hex)
+              let field = if cls == "text" { "text_color" } else { "fill" }
+              if claim(field) {
+                let a = sk_ov_local(scope, path)
+                // 官方 Sketch 转换器对 text 图层用 `_color:fill-0` 表达
+                // 文本颜色；Text 渲染/导出只认 text_color，不能写 fill。
+                if cls == "text" {
+                  a.text_color = Some(hex)
+                } else {
+                  a.fill = Some(hex)
+                }
+                a.color_alpha = sk_ov_color_alpha(it.value)
+                a.raws.push(it.raw)
               }
             } else {
-              a.stroke = Some(hex)
-              a.stroke_requires_border = true
-            }
-            a.raws.push(it.raw)
-            if sk_ov_color_alpha(it.value) != 1.0 {
-              sk_ov_note(
-                lossy,
-                "sketch_symbol_override_partial",
-                name,
-                it.raw,
-                "alpha dropped",
-              )
+              // border-0 只改颜色；stroke 存在性由 layerStyle/显式字段
+              // 单独占用，避免挡住同帧的边框建立。
+              if claim("stroke_color") {
+                let a = sk_ov_local(scope, path)
+                a.stroke = Some(hex)
+                a.stroke_requires_border = true
+                a.raws.push(it.raw)
+              }
+              if sk_ov_color_alpha(it.value) != 1.0 {
+                sk_ov_note(
+                  lossy,
+                  "sketch_symbol_override_partial",
+                  name,
+                  it.raw,
+                  "alpha dropped",
+                )
+              }
             }
             sk_ov_seen_mark(scope, path, it.attr, it.part)
           }
@@ -1581,7 +1908,16 @@ fn sk_ov_apply_item(
             } else {
               match sk_shared_lookup(shared.text, shared.text_dup, sid) {
                 Ok(entry) =>
-                  sk_ov_apply_shared_text(scope, path, entry, it, name, lossy)
+                  sk_ov_apply_shared_text(
+                    scope,
+                    path,
+                    cls,
+                    entry,
+                    it,
+                    explicit,
+                    name,
+                    lossy,
+                  )
                 Err(reason) =>
                   if reason == "ambiguous" {
                     sk_ov_note(
@@ -1628,7 +1964,16 @@ fn sk_ov_apply_item(
           } else if shared.layer.contains(sid) {
             match sk_shared_lookup(shared.layer, shared.layer_dup, sid) {
               Ok(entry) =>
-                sk_ov_apply_shared_layer(scope, path, entry, it, name, lossy)
+                sk_ov_apply_shared_layer(
+                  scope,
+                  path,
+                  cls,
+                  entry,
+                  it,
+                  explicit,
+                  name,
+                  lossy,
+                )
               Err(reason) =>
                 if reason == "ambiguous" {
                   sk_ov_note(
@@ -1661,7 +2006,16 @@ fn sk_ov_apply_item(
             } else {
               match sk_shared_lookup(shared.text, shared.text_dup, sid) {
                 Ok(entry) =>
-                  sk_ov_apply_shared_text(scope, path, entry, it, name, lossy)
+                  sk_ov_apply_shared_text(
+                    scope,
+                    path,
+                    cls,
+                    entry,
+                    it,
+                    explicit,
+                    name,
+                    lossy,
+                  )
                 Err(reason) =>
                   if reason == "ambiguous" {
                     sk_ov_note(
@@ -1723,6 +2077,8 @@ fn sk_ov_apply_item(
 ///|
 /// 解析一帧的 pending（本实例 own + 父帧 delegated）。顺序有语义：
 /// 先跑 symbolID 项生成本帧 swaps/blocked，再跑其余项；同 key keep-first。
+/// `explicit_count` 是 pending 前缀中来自外层实例（delegated）的条数：
+/// 这些项在字段冲突时整体高于本帧 own。
 fn sk_override_resolve(
   items : Array[SkOv],
   master : @json.Json,
@@ -1732,6 +2088,7 @@ fn sk_override_resolve(
   archive : SketchArchive,
   name : String,
   lossy : Array[String],
+  explicit_count~ : Int = 0,
 ) -> SkOvScope {
   let scope = SkOvScope::default()
   if items.length() == 0 {
@@ -1857,14 +2214,27 @@ fn sk_override_resolve(
       sk_ov_delegate(scope, inst, d)
     }
   }
-  // 第二趟：其余属性。
+  // 第二趟：其余属性。前 explicit_count 条是父帧 delegated。
+  let mut item_index = 0
   for it in items.iter() {
+    let explicit = item_index < explicit_count
+    item_index = item_index + 1
     if it.attr == "symbolid" {
       continue
     }
     match sk_override_walk(idx, it.segs, root_oid, root_sid) {
       OvHit(path) =>
-        sk_ov_apply_item(scope, idx, shared, archive, path, it, name, lossy)
+        sk_ov_apply_item(
+          scope,
+          idx,
+          shared,
+          archive,
+          path,
+          it,
+          explicit,
+          name,
+          lossy,
+        )
       OvDelegate(inst, rest) => {
         if scope.blocked.get(inst).unwrap_or(false) {
           sk_ov_note(

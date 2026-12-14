@@ -75,7 +75,12 @@ fn ensure_free_layer(doc : Document) -> Bool {
       }
     None => (Fill, Fill)
   }
-  let free = { ..Node::make(FREE_LAYER_ID, Group), width: w, height: h, }
+  let free = {
+    ..Node::make(FREE_LAYER_ID, Group),
+    name: "Free Layer",
+    width: w,
+    height: h,
+  }
   doc.insert_node(free, doc.root_id)
 }
 

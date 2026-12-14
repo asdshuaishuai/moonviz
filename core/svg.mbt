@@ -84,8 +84,18 @@ fn render_node(
             None => id
           }
           sb.write_string(
-            "<g id=\"n_\{dom_id}\" data-kind=\"\{svg_kind_of(n)}\">",
+            "<g id=\"n_\{dom_id}\" data-kind=\"\{svg_kind_of(n)}\"",
           )
+          // 容器透明度写在 <g> 上：作用于整棵子树（含子层）；Rect/Text
+          // 保持元素级 opacity，避免改变既有单元素渲染语义。
+          let container = match n.kind {
+            Group | Frame => true
+            _ => false
+          }
+          if container && n.style.opacity != 1.0 {
+            sb.write_string(" opacity=\"\{n.style.opacity}\"")
+          }
+          sb.write_string(">")
           // issue #22：radius=999 只在方形节点上是圆；非方形必须钳制为
           // min(r, min(w,h)/2) 并同时输出 rx/ry，否则 SVG 各自半边钳制
           // 产出极端椭圆（420×40 搜索框 rx=210/ry=20）。
@@ -102,6 +112,12 @@ fn render_node(
           match n.kind {
             Text => render_text_node(sb, n, r)
             Image => {
+              // 图片透明度统一由内层 <g> 承载（与容器一致作用于 image/
+              // 占位整块），Rect/Text 仍走元素级 opacity。
+              let img_op = n.style.opacity
+              if img_op != 1.0 {
+                sb.write_string("<g opacity=\"\{img_op}\">")
+              }
               // text 承载 src：http(s)/data URL → 真 <image>（圆角裁剪）；
               // 空/非 URL → 占位渲染（浅灰底 + 山形/太阳图标）
               let src = xml_escape(n.text)
@@ -137,6 +153,9 @@ fn render_node(
                   )
                 }
               }
+              if img_op != 1.0 {
+                sb.write_string("</g>")
+              }
             }
             _ => {
               // Frame / Group / Rect
@@ -170,7 +189,9 @@ fn render_node(
                   " stroke=\"\{frame}\" stroke-width=\"1\" stroke-dasharray=\"4 3\"",
                 )
               }
-              if n.style.opacity != 1.0 {
+              // 容器 opacity 已写在外层 <g>：rect 只给 Rect 元素级 opacity，
+              // 否则 Group/Frame 会把同一透明度叠加两次。
+              if !container && n.style.opacity != 1.0 {
                 sb.write_string(" opacity=\"\{n.style.opacity}\"")
               }
               // 单一 filter 属性：shadow+blur 同设时引用合并滤镜 def（fx_<id>，

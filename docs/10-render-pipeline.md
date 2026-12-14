@@ -89,7 +89,7 @@ solve(doc) → SolvedLayout { rects: Map[id, Rect], failures: [SolveFailure] }
 2. `<style>` 内嵌**系统字体栈**：`-apple-system,'SF Pro Text','PingFang SC','Segoe UI',Roboto,sans-serif`——不嵌入字体文件，宿主平台字体直接生效；
 3. `<defs>` 渐变：paint 语法 `linear:#a:#b@deg` / `radial:#a:#b` 在 `collect_gradients` 中收集展开为 `<linearGradient>/<radialGradient>`，节点以 `url(#id)` 引用；
 4. `<defs>` **elevation 阴影令牌**：`e1/e2/e3` 三档 `feDropShadow`（dy 1/4/14，stdDeviation 2/10/28，不透明度 0.07/0.10/0.16）——Material 风格高度系统，节点按 shadow 令牌引用；
-5. 节点树序 emit：容器先画、子节点覆盖；圆角矩形、文本（单行居中 baseline = `y + (h + font_size*0.7)/2`；多行按 `line_height * font_size` 行距推进首 baseline `y + font_size`，字距 `letter-spacing = tracking * font_size`）、描边、透明度、旋转/模糊/混合模式按样式映射 SVG 属性；文本经 `xml_escape`。
+5. 节点树序 emit：容器先画、子节点覆盖；圆角矩形、文本（单行居中 baseline = `y + (h + font_size*0.7)/2`；多行按 `line_height * font_size` 行距推进首 baseline `y + font_size`，字距 `letter-spacing = tracking * font_size`）、描边、透明度、旋转/模糊/混合模式按样式映射 SVG 属性；文本经 `xml_escape`。容器 opacity 写在外层 `<g>`（作用于整棵子树，Group/Frame 不在自身 rect 重复写）；Image 的 opacity 由内层 `<g>` 包裹 `<image>`/占位；Rect/Text 保持元素级 `opacity`。React 导出（`react_style`）在 `opacity != 1` 时输出同名属性，使容器与 bitmap 在三渲染面一致。
 
 SVG 是 Studio 画布、ddpView 查看器、`export-svg`、WASM SDK（`render_mbt`）的共同输出格式。
 

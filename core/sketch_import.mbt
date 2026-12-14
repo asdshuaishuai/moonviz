@@ -471,7 +471,49 @@ fn sk_symbol_children_signature(
       }
     None => ()
   }
+  // wrapper 自身 layout 只在显式设置时进入签名：未设置时零输出，与旧算法
+  // 字节一致（存量文档无迁移回归）；编辑后签名变化并触发 detach。
+  // wrapper flow 不纳入签名（保留 symbolInstance 即可写回 flow）。
+  sk_symbol_sig_layout(sb, doc, nid)
   sk_pad_hex8(sk_fnv32(sb.to_string()))
+}
+
+///|
+fn sk_symbol_sig_layout(sb : StringBuilder, doc : Document, id : String) -> Unit {
+  match doc.nodes.get(id) {
+    Some(n) =>
+      match n.layout {
+        Some(l) => {
+          let dir = match l.dir {
+            Horizontal => "h"
+            Vertical => "v"
+          }
+          let justify = match l.justify {
+            Start => "s"
+            Center => "c"
+            End => "e"
+          }
+          sb.write_string(
+            "|self-layout:" +
+            dir +
+            ":" +
+            l.gap.to_string() +
+            ":" +
+            justify +
+            ":" +
+            l.padding.top.to_string() +
+            ":" +
+            l.padding.right.to_string() +
+            ":" +
+            l.padding.bottom.to_string() +
+            ":" +
+            l.padding.left.to_string(),
+          )
+        }
+        None => ()
+      }
+    None => ()
+  }
 }
 
 ///|
@@ -625,7 +667,7 @@ fn sk_import_layer(
   // 路径感知 override：本节点 canonical 路径 = 前缀 + 归一化 oid。
   // 匿名层（无 oid）不可寻址，子层前缀追加哨兵 `#`，绝不误配。
   let oid_norm = sk_oid_norm(object_id)
-  let ov_key = if oid_norm != "" {
+  let ov_key = if oid_norm != "" && sk_ov_seg_ok(oid_norm) {
     sym.ov_prefix + oid_norm
   } else {
     ""
@@ -740,6 +782,21 @@ fn sk_import_layer(
     }
   }
   let mut style = sk_layer_style(layer)
+  // 基础填充 alpha：显式颜色 override 不透明时用于清除旧基色 alpha。
+  let base_fill_alpha = match sk_jobj(layer, "style") {
+    Some(st) => sk_fill_alpha(st)
+    None => 1.0
+  }
+  // 原稿 context opacity：基色 alpha=0 时 style.opacity 无法反推 ctx，
+  // 显式颜色 override 需用它恢复上下文透明度。
+  let base_ctx_opacity = match sk_jobj(layer, "style") {
+    Some(st) =>
+      match sk_jobj(st, "contextSettings") {
+        Some(ctx) => sk_jnum(ctx, "opacity", fallback=1.0)
+        None => 1.0
+      }
+    None => 1.0
+  }
   let mut text = ""
   let mut sym_clone : SkSymbolClone? = None
   let mut sym_scope : SkOvScope? = None
@@ -943,6 +1000,7 @@ fn sk_import_layer(
                   archive,
                   name,
                   lossy,
+                  explicit_count=delegated.length(),
                 )
                 sym_clone = Some({ master, symbol_id: effective_sid, scale: s })
                 sym_scope = Some(scope)
@@ -971,7 +1029,16 @@ fn sk_import_layer(
   // 在各自分支/这里落位。缩放块之前应用，保证字号/描边只被 gs 乘一次。
   match ov_attrs {
     Some(a) => {
-      style = sk_override_apply_style(a, style, ov_text_alpha, cls, name, lossy)
+      style = sk_override_apply_style(
+        a,
+        style,
+        ov_text_alpha,
+        base_fill_alpha,
+        base_ctx_opacity,
+        cls,
+        name,
+        lossy,
+      )
       if cls == "text" {
         match a.text {
           Some(t) => text = t
@@ -1104,11 +1171,9 @@ fn sk_import_layer(
         sk_override_report_unreached(scope, name, sym.budget, lossy)
       None => ()
     }
-    // 子层全部落定后记录签名：补丁用 component 前缀 + 签名判断是否编辑过。
-    let sig = sk_symbol_children_signature(doc, nid)
-    let _ = doc.update_node(nid, fn(n) {
-      { ..n, component: "symbol_instance_" + sig }
-    })
+    // 签名不在此处落定：spec 令牌会在整次导入末尾重着色节点，
+    // 必须等重着色完成后再按后序 DFS 写 symbol_instance_<sig>
+    // （见 sk_finalize_symbol_signatures），否则无编辑补丁会误 detach。
   }
   // 递归子层：Group/未知容器保留层级；Rect/Bitmap/Text 不吸收子层
   // （shapeGroup 的自由路径按外接框降级，已在上面记 lossy）。
@@ -1161,6 +1226,39 @@ fn sk_import_layer(
     }
   }
   Some(nid)
+}
+
+///|
+/// 展开实例签名落定（整次导入末尾、spec 重着色之后）：对每个 Document
+/// 从根做**后序 DFS**——先递归子层、再处理本节点。只有内层签名先落定，
+/// 外层 `write_node_json` 嵌入的才是内层最终 `<sig>`，与补丁侧按存储
+/// component 重算签名一致。禁止用 Map.keys() 普通遍历（顺序不确定）。
+fn sk_finalize_symbol_signatures(project : Project) -> Unit {
+  for bid in project.artboards.keys() {
+    match project.artboards.get(bid) {
+      Some(ab) => sk_finalize_sig_nodes(ab.doc, ab.doc.root_id)
+      None => ()
+    }
+  }
+}
+
+///|
+fn sk_finalize_sig_nodes(doc : Document, id : String) -> Unit {
+  match doc.nodes.get(id) {
+    Some(n) => {
+      let kids = n.children.copy()
+      for cid in kids.iter() {
+        sk_finalize_sig_nodes(doc, cid)
+      }
+      if n.component == "symbol_instance" {
+        let sig = sk_symbol_children_signature(doc, id)
+        let _ = doc.update_node(id, fn(m) {
+          { ..m, component: "symbol_instance_" + sig }
+        })
+      }
+    }
+    None => ()
+  }
 }
 
 ///|
@@ -1404,6 +1502,9 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
   // spec 令牌同步落到 DesignTokens：comply/generate 按同一份配色判定，
   // 不再拿默认主题调色板去判导入稿。
   let _ = project.apply_spec_tokens(design_spec)
+  // spec 重着色完成后再按后序 DFS 落定展开实例签名：否则无编辑补丁会把
+  // 导入期的重着色当成用户编辑并 detach。
+  sk_finalize_symbol_signatures(project)
   // 入口板随 Project 落库：runtime 默认起点、norms 入口豁免、MBT entry 都读它
   project.entry_board = entry_board
   let recognized = sketch_recognize(project, entry_board=entry_board)

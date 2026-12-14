@@ -920,3 +920,52 @@ test "export_html：CSS 状态名转义（</style> 不提前闭合样式块）" 
   // 注入内容不再以可闭合样式块的形态出现在 style 区
   assert_false(html.contains(".st-a</style>"))
 }
+
+///|
+test "export_svg: 容器 opacity 作用于子层" {
+  let p = Project::new()
+  let _ = p.create_artboard(name="home")
+  let ab = p.artboards.get("home").unwrap()
+  let doc = ab.doc
+  let g = {
+    ..Node::make("grp", Group),
+    style: { ..NodeStyle::default(), opacity: 0.5 },
+  }
+  let _ = doc.insert_node(g, doc.root_id)
+  let r = {
+    ..Node::make("child", Rect),
+    style: { ..NodeStyle::default(), fill: "#FF0000" },
+  }
+  let _ = doc.insert_node(r, "grp")
+  let svg = match p.export_svg(artboard="home") {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(
+    svg.contains("<g id=\"n_grp\" data-kind=\"group\" opacity=\"0.5\">"),
+    msg=svg,
+  )
+  // 子 rect 不再重复写 opacity（只在外层 g 出现一次）。
+  assert_eq(count_needle(svg, "opacity=\"0.5\""), 1, msg=svg)
+}
+
+///|
+test "export_react: 容器与 bitmap opacity 输出" {
+  let p = Project::new()
+  let _ = p.create_artboard(name="home")
+  let ab = p.artboards.get("home").unwrap()
+  let doc = ab.doc
+  let g = {
+    ..Node::make("grp", Group),
+    style: { ..NodeStyle::default(), opacity: 0.5 },
+  }
+  let _ = doc.insert_node(g, doc.root_id)
+  let img = {
+    ..Node::make("pic", Image),
+    text: "data:image/png;base64,iVBORw0KGgo=",
+    style: { ..NodeStyle::default(), opacity: 0.5 },
+  }
+  let _ = doc.insert_node(img, doc.root_id)
+  let react = p.export_react()
+  assert_eq(count_needle(react, "opacity:0.5"), 2, msg=react)
+}

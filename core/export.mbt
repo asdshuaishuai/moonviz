@@ -853,6 +853,11 @@ fn react_style(n : Node) -> String {
   if n.style.stroke != "none" && n.style.stroke != "" {
     parts.push("border:'1px solid \{n.style.stroke}'")
   }
+  // 容器/bitmap 的节点透明度与 SVG 渲染面一致（React 的 div/span 都把
+  // opacity 作用到子树）。
+  if n.style.opacity != 1.0 {
+    parts.push("opacity:\{n.style.opacity}")
+  }
   jstr8(parts, ",")
 }
 

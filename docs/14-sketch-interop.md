@@ -120,7 +120,7 @@ Sketch `style` → `NodeStyle`：
 | 多填充 / `fillType=1`（Gradient）/ `=4`（Pattern） | 仅首色 | `sketch_gradient` / `sketch_pattern_fill` / `sketch_multi_fill` 上报 |
 | `borders[0]`（首个启用项） | `stroke` + `stroke_width` | `thickness`→宽度；`dashPattern` 不映射（`stroke_dash` 保持 solid）并上报 `sketch_dash_not_imported` |
 | `border.position`（0 Center / 1 Inside / 2 Outside） | — | 无对应，丢弃（不单独上报） |
-| `shadows[]` | — | 导入不映射，启用即上报 `sketch_shadow_not_imported`；导出也不写（`shadows:[]` + `sketch_shadow_lossy`）；补丁原样保留原稿 `shadows` |
+| `shadows[]` | — | 导入不映射，启用即上报 `sketch_shadow_not_imported`；导出通用样式节点也不写（`shadows:[]` + `sketch_shadow_lossy`；Text 静默）；补丁原样保留原稿 `shadows` |
 | `innerShadows` | — | 无对应，忽略（不解析、不上报） |
 | `blur.isEnabled/radius` | — | 无对应，忽略（不解析、不上报） |
 | `contextSettings.opacity` | `opacity` | 0..1 |
@@ -145,11 +145,41 @@ Sketch `style` → `NodeStyle`：
 | 同上的 `name`（如 `Arial-BoldMT` / `Inter-Italic`） | `font_weight` + `font_style` | 名称含 `bold` → `bold`（`semibold` 因含该子串也落 `bold`）；含 `medium` → `semibold`；其余 `normal`；含 `italic`/`oblique` → `italic`；字族丢弃。导出按同规则回写 `Inter` / `Inter-SemiBold` / `Inter-Italic` / `Inter-SemiBoldItalic` |
 | `MSAttributedStringColorAttribute` | `text_color` | RGBA→hex；alpha 合入节点 opacity |
 | `paragraphStyle.alignment` | `text_align` | 1→right、2→center；3/4（Justified/Natural）→left 并上报 `sketch_text_align_unsupported`，未知值→left |
-| `paragraphStyle.maximumLineHeight` / `minimumLineHeight` | — | v1 未映射（NodeStyle 默认行高 1.5） |
+| `paragraphStyle.maximumLineHeight` / `minimumLineHeight` / `lineSpacing` 等其余键 | — | 普通文本导入不解析（节点保持默认行高）；仅 shared text style override（`textStyle` / 指向文本容器的 `layerStyle`）中 alignment 之外的键记 `sketch_symbol_override_partial` |
 | `kerning` | — | v1 未映射 |
 | `textBehaviour` | — | 导入不解析（frame 宽高落 `Fixed`）；导出按 MoonViz `SizeSpec` 写：Hug/Hug→0、固定宽+Hug 高→1、其余→2 |
 | `lineSpacingBehaviour` | — | v1 忽略 |
-| `style.textStyle.encodedAttributes` | 同上 | 无 `attributedString` 时的兜底 |
+| `style.textStyle.encodedAttributes` | 同上 | 无 `attributedString` 时的兜底；补丁文本同步 `attributedString` 首个 run，并在 `style.textStyle` 存在时同步其 `encodedAttributes` |
+
+**override 字段落位（符号实例）**：同一目标节点的字段写入按 claim 优先级判定——
+外层实例 delegated（显式）整体高于本帧 own；同来源按 layerStyle → textStyle →
+显式字段（tier 0/1/2）；同来源同 tier 按 `overrideValues` 顺序后写覆盖。
+不同属性写同一目标字段（如 `textColor` 与 `fillColor`、`fillColor` 与
+`color:fill-0`）也走同一槽；被外层 explicit 挡住记
+`sketch_symbol_override_duplicate`（detail `higher-priority override`），
+被同帧更高 tier 挡住静默（节点内声明优先级）。`color:border-0` 只占用颜色槽、
+不占用边框存在性：边框由 layerStyle/显式字段先建立，再由 border-0 改色；
+没有有效边框时记 `unsupported(no border to recolor)`。
+
+**oid 字符集**：canonical path 段只接受 `[A-Za-z0-9_-]`（归一化后大写）。
+含 `/`、内部空白等字符的 oid 与其子树不建 canonical path（导入侧也不分配
+override 键），因此直系 `A/B` 不会与 group A 下的 B 共用路径。
+
+**共享样式**：`layerStyles.value.fills` / `borders` 数组存在即整体替换
+（空数组 = 无填充/无描边），键缺席才保留；Text 目标的空 fill no-op 并记
+`unsupported(text fill none)`（绝不写 `text_color=none`）；fill alpha 恒并入
+节点 opacity（无 contextSettings 时也写 `style_opacity`），fill alpha≠1 且
+存在启用边框、或 fill 自带 `contextSettings.blendMode≠0` 时记 partial。
+共享 text style 只映射字体/字号/颜色/alignment，paragraphStyle 其余键记 partial。
+Bitmap 目标没有 fill/border：相关 override（含其颜色 alpha）记
+`unsupported(bitmap has no fill/border)`；`style_opacity` 照常应用。
+
+**显式颜色 alpha**：`textColor` / `fillColor` / `color:fill-0` 的 alpha 写入
+`color_alpha`。Text 目标无边框，alpha 可完整落到节点 opacity（不透明 override
+会清除基色 alpha）；非 Text 目标仅在 override alpha=1 时清除旧基色 alpha，
+alpha≠1 无对应字段并记 partial；`color:border-0` 同样保留 alpha dropped partial。
+基色 alpha=0 时 `style.opacity` 已归零、无法反推 context opacity，导入
+按原稿 `contextSettings.opacity`（× Text 的基础 fill alpha）恢复，不再一律写 1.0。
 
 #### 7.2.4 坐标、尺寸与约束
 
@@ -241,11 +271,15 @@ Symbols 页）的 master。
   `unsupported(overrideValues outside symbolInstance)`，不解析。
 - 优先级：同一节点先应用 `layerStyle` 的 `style_*`，再应用 `textStyle` 的
   文本字段，最后应用显式 `color`/`fillColor`/`textColor`；不同属性写同一
-  字段时（如 `fillColor` 与 `color:fill-0`）按 `overrideValues` 顺序后者覆盖。
+  **目标字段**时（如 `fillColor` 与 `color:fill-0`、`textColor` 与
+  `style_fill`）由字段 claim 统一判定：外层 delegated（explicit）整体高于
+  本帧 own，同来源按 tier（layerStyle 0 / textStyle 1 / 显式 2）再按
+  `overrideValues` 顺序后写覆盖。被外层 explicit 挡住记 `duplicate`
+  （detail `higher-priority override`）；被同帧更高 tier 挡住静默。
 - 父子合并：外层实例传来的显式 override（delegated）**优先于** master 内
   嵌套实例自身的 `overrideValues`（后者是源默认值）；pending 先放 delegated
   再放本地默认，同 `(canonical path|attr|part)` keep-first + `duplicate`，
-  因此外层显式值覆盖源默认值，不同属性互不覆盖。
+  因此外层显式值覆盖源默认值；不同属性写同一字段由上述 claim 规则裁决。
 - 限额：单实例 override 1024 条、单 master 后代索引 20000 个节点；超限上报
   `sketch_symbol_override_limit_exceeded`，不静默截断。单路径 32 段是名称
   合法性上限，超限按 `sketch_symbol_override_name_invalid` 逐条上报
@@ -314,9 +348,9 @@ Symbols 页）的 master。
 | `sketch_symbol_hidden_flattened` | 实例 `isVisible=false` | 保留不可见空 Group |
 | `sketch_symbol_layout_static` | 克隆子树 Group 容器带 `groupLayout` | 静态坐标展开，不投影栈 |
 | `sketch_symbol_definition_instance_static` | master 定义子树里的嵌套实例 | 不展开、不解析 override |
-| `sketch_symbol_override_unsupported` | 未知后缀、`blendMode`/`opacity`/`imageResizeBehavior`、渐变颜色、`color` 的非法 part（无 part/`fill-1` 等）、无边框可改色、共享样式形态不可映射、共享样式无可应用字段、非 `symbolInstance` 图层携带 `overrideValues` | 不应用 |
-| `sketch_symbol_override_unresolved` | 目标缺失/歧义、master root、类不符（含非容器）、值类型或取值非法（含空 style id）、实例未展开、target not reached、swap not applied | 不应用 |
-| `sketch_symbol_override_duplicate` | 同 `(path + attr + part)` 重复 override | 保留首条 |
+| `sketch_symbol_override_unsupported` | 未知后缀、`blendMode`/`opacity`/`imageResizeBehavior`、渐变颜色、`color` 的非法 part（无 part/`fill-1` 等）、无边框可改色、Text 空 fill、Bitmap 的 fill/border（`bitmap has no fill/border`）、共享样式形态不可映射、共享样式无可应用字段、非 `symbolInstance` 图层携带 `overrideValues` | 不应用 |
+| `sketch_symbol_override_unresolved` | 目标缺失/歧义（含 oid 含非法段字符导致不可寻址）、master root、类不符（含非容器）、值类型或取值非法（含空 style id）、实例未展开、target not reached、swap not applied | 不应用 |
+| `sketch_symbol_override_duplicate` | 同 `(path + attr + part)` 重复 override，或不同属性/层级写同一目标字段且被外层 explicit 挡住（detail `higher-priority override`） | 保留首条/高优先级 |
 | `sketch_symbol_override_name_invalid` | 空 key、无下划线、空 path/属性/段、非法字符、路径 > 32 段 | 不应用 |
 | `sketch_symbol_override_limit_exceeded` | 单实例 > 1024 条或单 master 索引 > 20000 节点 | 停止继续解析/索引 |
 | `sketch_symbol_override_image_missing` | image override 的归档条目缺失/解码失败 | 回退 master 原图 |
@@ -324,14 +358,14 @@ Symbols 页）的 master。
 | `sketch_symbol_override_style_ambiguous` | 同 id 多处命中且内容不同 | 不应用（不猜） |
 | `sketch_symbol_override_swap_master_missing` | swap 目标不在本档 masters | 实例仍按原 master 展开；父帧 delegated override 不套旧 master，本地 `overrideValues` 仍按原 master 生效 |
 | `sketch_symbol_override_swap_size_mismatch` | swap 后 master 尺寸与实例 frame 不符 | 实例 frame 不变，克隆子层按新 master 尺寸 × scale 展开（不拟合实例 frame） |
-| `sketch_symbol_override_partial` | 已应用但丢弃 alpha/额外 paint/虚线/混合模式/阴影/模糊等未映射字段（含未映射字体属性） | 部分应用 |
+| `sketch_symbol_override_partial` | 已应用但丢弃 alpha/额外 paint/虚线/混合模式/阴影/模糊等未映射字段（含未映射字体属性与 paragraphStyle 行高键）；共享 layer style 的 fill alpha≠1 且存在启用边框、fill 自带 `contextSettings.blendMode≠0`；`color:border-0` alpha≠1；基色 alpha=0 时的 opacity 推导 | 部分应用 |
 | `sketch_symbol_instance_layers_ignored` | 实例自带非空 `layers` | 不导入 |
 | `sketch_symbol_flow_skipped` | 克隆子层带 flow | 不复制热区 |
 | `sketch_symbol_background_unsupported` | 实例背景启用但 master 缺 `backgroundColor` | 不插入背景 |
-| `sketch_symbol_detached` | 补丁把展开后的实例扁平化为 group | 丢弃 symbol 元数据 |
-| `sketch_color_unmapped` | 非 `#RRGGBB` 填充导出 | 跳过/占位 |
-| `sketch_shadow_lossy` | 导出遇 `shadow != none` | 不写 `shadows`（输出 `[]`） |
-| `sketch_blur_not_exported` | 模糊导出 | 不写 |
+| `sketch_symbol_detached` | 补丁把展开后的实例扁平化为 group | 丢弃 symbol 元数据；detach 时 wrapper 自身 layout 可表达则回写 `groupLayout` |
+| `sketch_color_unmapped` | 非 `#RRGGBB` 颜色：补丁的填充/描边/文本色/背景色，或导出的节点填充 | 导出跳过并上报；补丁保留原值（导出背景/描边/文本色静默降级，不报此键） |
+| `sketch_shadow_lossy` | 导出图层节点（Rect/Group/Frame/Image）`shadow != none`（Text 与画板根静默不写） | 不写 `shadows`（输出 `[]`） |
+| `sketch_blur_not_exported` | 导出图层节点（同上）`blur > 0`（Text 与画板根静默不写） | 不写 |
 | `sketch_image_not_embedded` | 图片非 data URL 导出 | 占位/跳过 |
 | `sketch_flow_trigger_unsupported` | 非 tap flow 回写/导出 | 不写 flow |
 | `sketch_unknown_layer` | 未识别 `_class` | Group/Rect 降级 |
@@ -339,10 +373,11 @@ Symbols 页）的 master。
 | `sketch_blend_not_imported` | 导入 `blendMode != 0` | 忽略混合模式 |
 | `sketch_dash_not_imported` | 导入遇到 `dashPattern` | 实线降级 |
 | `sketch_image_missing` | 图片条目缺失/损坏（该键进 `warnings`，非 `lossy`） | `Image.text` 留空，渲染为占位图示 |
-| `sketch_patch_fill_kept` | 补丁保留原稿图案/渐变 fill（Project `fill=none`） | 原样保留 |
-| `sketch_patch_gradient_kept` | 补丁遇原稿首填为渐变/图案（`fillType != 0`）且 Project 有实色 | 原稿首填原样保留，不改写实色 |
-| `sketch_patch_image_no_data` | 补丁遇到无 data URL 的 bitmap | 保留原图 |
-| `sketch_patch_page_without_artboard` | 补丁遇到整页导入板 | 不原地改写 |
+| `sketch_patch_fill_kept` | 补丁在 Project `fill=none` 时保留启用非实底 fill（渐变/图案）；启用实底被删除 | 非实底原样保留并上报 |
+| `sketch_patch_gradient_kept` | 补丁遇首个启用可读 paint 为渐变/图案（`fillType != 0` 或带 gradient/pattern 结构）且 Project 有实色 | 原 paint 原样保留，不改写实色 |
+| `sketch_patch_border_kept` | 补丁在首个启用 border 不可读（无 color）时前插实底并保留原 border；或 Project 无描边时禁用可读启用 border | 原 border 对象与未知字段保留 |
+| `sketch_patch_image_no_data` | 补丁遇到无 data URL 的 bitmap（含 `text` 为空） | 保留原图引用 |
+| `sketch_patch_page_without_artboard` | 补丁遇到整页导入板（该键进 `warnings`，非 `lossy`） | 不原地改写 |
 | `sketch_smart_layout_static` | `MSImmutableInferredGroupLayout` 成功投影 | `Frame` + `StackLayout`；动态 resize 不迁移 |
 | `sketch_flex_layout_static` | `MSImmutableFlexGroupLayout` 成功投影 | `Frame` + `StackLayout`；justify/align 只保留静态结果 |
 | `sketch_smart_layout_flattened` | Inferred 布局无法表达（非等距/溢出/零尺寸） | 回退 `Group`，后缀带原因 |
@@ -354,8 +389,10 @@ Symbols 页）的 master。
 - 上表主体进 `lossy`；下列键实现上进 `warnings`（同样随信封上报，空集 `[]`）：
   `sketch_image_missing`、`sketch_image_ref_missing`、`sketch_node_insert_failed`、
   `sketch_page_missing`、`sketch_flow_dest_unknown`、`sketch_patch_meta_missing`、
-  `sketch_multiple_flow_home`、`sketch_format_newer`、`sketch_format_missing`、
-  `sketch_layout_hard`、`sketch_entry_board_unknown`。
+  `sketch_patch_page_without_artboard`、`sketch_patch_document_pages`
+  （Extras 页重建时 `document.json` 读取失败）、`sketch_multiple_flow_home`、
+  `sketch_format_newer`、`sketch_format_missing`、`sketch_layout_hard`、
+  `sketch_entry_board_unknown`。
 - 所有数组空集输出 `[]`；错误信息不得裸拼接。
 
 ### 7.3 导入管道
@@ -592,18 +629,34 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 
 - 导入时 node id 锚定 `do_objectID`（`sanitize_id("sk_" + objectID)`），无需
   sidecar 即可反查；无 objectID 的图层按结构路径 `sk_path_<board>/<index>` 原地回写；
-  重复 `do_objectID` 按导入顺序复用 `_1`/`_2` 后缀，补丁按同序消费，不会把两个
-  原稿图层写到同一 Project 节点；
+  重复 `do_objectID` 按导入顺序复用 `_1`/`_2` 后缀，补丁按同序消费；分配表
+  **每板独立**，同一 oid 出现在两块板时各自命中自己的 `sk_<oid>`，不会被另一
+  板的出现次序改写；
 - 映射层：覆盖 frame（求解后相对坐标）/ 样式（实色填充、描边、透明度）/
   文本（字符串、字号、颜色、对齐、按 SizeSpec 修正 `textBehaviour`）/ 圆角 /
-  显隐 / 旋转；
+  显隐 / 旋转；文本无 `attributedString` 时写顶层 `text`，多 run 仅在文本
+  内容变化时塌缩为单 run（`sketch_text_runs`），文本未变的多 run 保留；
+  仅改字号/颜色等样式时只更新首个 run（逐 run 样式编辑不在 v1 范围）；
+  `attributedString` 首个 run 与 `style.textStyle.encodedAttributes` 同源同步
+  （`style.textStyle` 存在时）；
+  Text 的 `style.fills` 只跟随 `NodeStyle.fill`（通常为 `none`），文字色不写入
+  fills——否则再导入时会被当成实底 fill，spec 重着色在语义底上直派
+  `on_primary`，文字被洗成白色；
+  补丁字体名按 `font_style` 开关：目标字形与当前名一致时原样返回（
+  `Helvetica-Oblique` 不会被追加 `-Italic`），斜体化区分 `MT` 后缀
+  （`ArialMT→Arial-ItalicMT`、`Arial-BoldMT→Arial-BoldItalicMT`）与字重后缀
+  （`Inter-SemiBold→Inter-SemiBoldItalic`），去斜体保留 `MT`
+  （`Arial-ItalicMT→ArialMT`）；
 - 原稿有、Project 无 → 移除（`removed` 递归计整棵子树）；Project 有、原稿无 →
   按 Project `children` 位置插入（新 UUID，`added` 递归计子树）；已有图层按
   `children` 顺序发射，`reorder` 的 z-order 变化会回写；
 - 未知字段（`userInfo`、第三方插件数据、未来字段）通过原对象逐键合并保留；
 - 原稿画板按 `sk_board_<n>`（导入序号 = 页序 + 页内板序）配对，尺寸以 Project
-  为准；Agent 新建的非导入板追加到最后一页并登记 `meta.pagesAndArtboards`，
-  不会打乱原稿配对；
+  为准；Agent 新建的非导入板追加到最后一个 safe 页（页内已有 artboard，或页
+  为空），不会打乱原稿配对；所有页都是 symbols-only/整页导入时新建
+  `MoonViz Extras` 页（`pages/<uuid>.json`），把新页 ref 追加到
+  `document.json.pages` 并重建为「当前 page_files 全量 + 新页」，同时登记
+  `meta.pagesAndArtboards`——原 `pages` 缺失/为空时再导入不会丢原有页；
 - flow 以 `project.flows` 为唯一事实源回写：既有节点删旧边/改向/新增都落到
   原稿 `flow`，新增节点（含新增板内节点）同样写 flow；destination 优先原稿
   画板 `do_objectID`（`board_object_ids`），仅项目新板回退导出 UUID；
@@ -612,7 +665,9 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 - 非 tap trigger（`swipe_left` / `long_press` 等）不写入 Sketch flow，上报
   `sketch_flow_trigger_unsupported`；
 - 既有 bitmap 换图：Project `Image.text` 的 data URL 变化后，按内容寻址重写
-  `image._ref` 并把新字节追加进 `images/`；同内容复用原条目；
+  `image._ref` 并把新字节追加进 `images/`；字节与旧 `_ref` 完全一致时不重写、
+  不新增条目；`text` 为空/非 data URL 时保留原图并报
+  `sketch_patch_image_no_data`；
 - 入口板：缺省保留原稿 `isFlowHome`；`entry_board=<板 id>` 显式指定时目标板写
   `true`、其余板清 `false`，未知板告警 `sketch_entry_board_unknown` 并回退保留；
 - 容器递归按 Project 节点类型（Group/Frame）判断：未知容器降级成的 Group，
@@ -632,16 +687,20 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
     `preservesSpaceWhenHidden`（以及存在时的 `allowsOverrides`/
     `overrideProperties`/`resizesContent`），补 `hasClickThrough=false`，按
     Project `children` 顺序用 `sk_export_node` 物化子层（`added` 递归计），
-    并上报 `sketch_symbol_detached`；子层被全部删除时写空 `layers: []`，
-    不会保留原实例让 master 内容在再导入时复活；
-  - 补丁代码与判定不变：`sk_patch_layer` 仍按 `_class=symbolInstance`
+    并上报 `sketch_symbol_detached`；wrapper 自身 layout 可表达时写回
+    `MSImmutableInferredGroupLayout`，不可表达时删除原稿 inferred/flex；
+    子层被全部删除时写空 `layers: []`，不会保留原实例让 master 内容在再导入时复活；
+  - 补丁代码与判定：`sk_patch_layer` 仍按 `_class=symbolInstance`
     独占分支，`sk_patch_symbol_instance` 只写 name/frame/isVisible/rotation
     与 flow；保留分支原样保留 `symbolID`/`overrideValues`/`scale`/`style`，
     **不把 Project 的 override 反向写回 `overrideValues`**，也不生成新
-    symbol；detach 判定仍是 `component="symbol_instance_<sig>"` 与
+    symbol；detach 判定是 `component="symbol_instance_<sig>"` 与
     `sk_symbol_children_signature` 比较，签名变化才转 group；签名覆盖子层
     通用投影（结构/几何/样式/文本）与 layout/flow，因此仅改 layout 或 flow
-    也会触发 detach；
+    也会触发 detach；签名在整次导入末尾、`apply_spec_tokens` 之后按
+    **后序 DFS** 落定（内层实例先于外层），spec 重着色不会被误判为用户编辑；
+    wrapper 自身 `layout` 仅在 `Some(_)` 时纳入签名（未设置时与旧算法字节
+    一致），wrapper flow 不纳入（保留 symbolInstance 即可写回）；
   - 定义点安全：导入侧定义子树不展开，所以 master 定义里的嵌套实例在
     Project 中 component 保持普通 group/frame、children=0，走保留分支，
     不会被自动 detach 共享定义；用户手动给定义点实例加子层属显式编辑，
@@ -652,12 +711,30 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
   `groupLayout`（轴/锚点由 solve 结果推断）；Frame 不可表达时删除原稿的
   inferred/flex `groupLayout`，避免 Sketch 按旧布局重排（子层 frame 已按 solve
   落位）；仍是 `Group` 的节点保留原稿 `groupLayout`（可能是未能投影的
-  Smart Layout，静默保留比销毁信息更安全）；
-- 未映射的非实底填充（图案/渐变）在 Project `fill=none` 时原样保留并上报
-  `sketch_patch_fill_kept`；实底填充被置 none 才清空；
+  Smart Layout，静默保留比销毁信息更安全）；detach 后的实例 wrapper 与
+  通用 Frame 分支共用同一回写 helper；
+- 填充：按 `sk_fill_hex` 语义找首个启用且能读出颜色/渐变首 stop 的 paint——
+  实底原地更新；渐变/图案保留并上报 `sketch_patch_gradient_kept`；没有可读
+  paint 时前插实底。Project `fill=none` 时删除启用实底、保留全部禁用项与
+  启用非实底（有非实底时上报 `sketch_patch_fill_kept`）；保留带 alpha 的
+  渐变/图案时，`contextSettings.opacity` 按该 paint 的 alpha 除回，避免
+  再导入按 `ctx × fill_alpha` 重复相乘；
+- 描边：严格按 `sk_border` 的读取语义（首个启用 border 的 `color`/thickness，
+  不检查 fillType）——首个启用 border 可读则原地更新；不可读时在**该位置
+  之前**插入启用实底并保留原 border（`sketch_patch_border_kept`）；无启用
+  border 或数组为空时前插实底；Project 无描边时把所有可读启用 border 置
+  `isEnabled=false`（保留对象与未知字段），无 color 的非实底项保持启用
+  （再导入 `sk_border` 仍返回 none）；
+- 非法颜色（非 `#RRGGBB`）不写 `null`：填充/描边/文本色/背景色保留原值并上报
+  `sketch_color_unmapped: <name> <color>`；
+- `__free__` 是运行时伪容器：补丁不发射该组，把其子层内联到画板根部的原
+  位置；原稿图层复用已回写的 JSON 并重算 root 相对 frame（保留
+  `do_objectID`/userInfo），新节点用 `sk_export_node(parent=root)` 导出；
 - **缺口**：Smart Layout/Flex 的动态 resize 语义不迁移（静态几何可回写）；
   无 artboard 的整页导入板只报 `sketch_patch_page_without_artboard` 不原地改写
   （其中的 master/instance 也不会被补丁扁平化，保持原稿字节）；
+  `__free__` 内联只覆盖原稿树仍可达的节点——原父层已在 Project 删除的移动
+  节点会按新节点导出（新 UUID，计入 `added`），不保留原 `do_objectID`；
   换图后旧图片条目保留为孤儿（不主动删除：可能被未建模图层/插件数据引用，
   保持原稿字节最小改动）；sidecar `sketch-map` / `content_hash` 未实现
   （node id 锚定已覆盖匹配需求）。
@@ -685,17 +762,19 @@ v1 的 node id 已锚定 `do_objectID`，补丁回写不依赖 sidecar；`conten
 | 可回写（高保真） | 可回写（降级） | 不可回写 |
 |---|---|---|
 | 位置/尺寸/层级/顺序 | 阴影（保留原稿，Project 档位不回写） | 自由路径/布尔/蒙版 |
-| 文本内容/字号/颜色/对齐（字重保留原稿；补丁、detach 与直接导出均按 `font_style` 回写斜体字体名） | 渐变/图案（保留原稿，覆盖受限） | Smart Layout/Flex 动态重排（静态几何可回写） |
+| 文本内容/字号/颜色/对齐（字重保留原稿；补丁、detach 与直接导出均按 `font_style` 回写斜体字体名） | 渐变/图案（保留原稿，覆盖受限） | Smart Layout/Flex 动态重排（静态几何可回写；detach 后 wrapper 自身 layout 可表达时回写 `groupLayout`） |
 | 实底填充/描边/圆角/透明度 | 符号子层（master 定义递归；展开实例仅在 detach 后以 group 子层回写，未编辑时保留 `symbolInstance`） | 多 run 富文本；组件识别替换 |
-| 显隐/旋转（模糊保留原稿）；既有 bitmap 换图 | 约束（导出写 63，补丁保留原稿） | 实例展开内容的 symbol 元数据（未编辑时保留 `symbolInstance`；编辑（含 layout/flow）/增删子层后 detach 为 group） |
+| 显隐/旋转（模糊保留原稿）；既有 bitmap 换图（字节相同不重写、空 text 报 `sketch_patch_image_no_data`） | 约束（导出写 63，补丁保留原稿） | 实例展开内容的 symbol 元数据（未编辑时保留 `symbolInstance`；编辑（含 layout/flow）/增删子层后 detach 为 group） |
 | 新增/删除节点、板、flow；实例 flow 两分支同一 helper | — | 库符号（`master_missing`）；实例级 style（补丁不改写） |
 | — | — | 插件/第三方 userInfo（补丁分支保留，重建分支丢弃） |
 
 symbol swap 与嵌套路径 override 是**仅导入侧支持**：导入时按路径解析并展开；
 补丁/导出不重建 symbol、不反向写 `overrideValues`。`font_style=italic` 在
-补丁（`sk_patch_text`）、detach 与直接导出三条路径都按 `Inter-Italic` /
-`Inter-SemiBoldItalic` 回写，再导入仍识别为 italic；改回常规时去掉 Italic
-后缀，字族/字重尽量保留。
+补丁（`sk_patch_text`）、detach 与直接导出三条路径都回写斜体字体名；补丁
+保留原稿字族/字重：`ArialMT→Arial-ItalicMT`、`Arial-BoldMT→Arial-BoldItalicMT`、
+`Inter-SemiBold→Inter-SemiBoldItalic`；改回常规时保留 `MT` 后缀并去除斜体
+（`Arial-ItalicMT→ArialMT`、`Helvetica-Oblique→Helvetica`），目标字形与当前
+名一致时不做任何改写。
 
 ### 7.6 导出（.sketch 生成）
 
@@ -747,10 +826,11 @@ symbol swap 与嵌套路径 override 是**仅导入侧支持**：导入时按路
   Fixed、其余=2 FixedWidthAndHeight），固定尺寸文本不会在 Sketch 打开时按
   字体实测重排。
 - 样式：实色→`fillType=0`；描边→`borders[0]`；阴影不写（`shadows:[]`，
-  上报 `sketch_shadow_lossy`）；opacity→contextSettings。
+  通用节点上报 `sketch_shadow_lossy`，Text 静默）；opacity→contextSettings。
 - 图片：`Image.text` 读 base64 data URL → 字节写 `images/<hash>.<ext>` → `_ref`
-  同路径；无数据或非法 data URL 发同尺寸矩形占位并上报
-  `sketch_image_not_embedded`，不产生悬空 `images/missing.png`。
+  同路径；无有效图数据时发同尺寸矩形占位，不产生悬空
+  `images/missing.png`；非空但非 data URL 上报 `sketch_image_not_embedded`，
+  空 `text` 只记 warning（`图片无数据`）。
 
 #### 7.6.3 导出预设（未实现）
 
@@ -767,12 +847,13 @@ symbol swap 与嵌套路径 override 是**仅导入侧支持**：导入时按路
 |---|---|---|---|
 | 几何/层级/文本/实色 | ✅ | ✅ | ✅ |
 | 圆角/描边/透明度/显隐 | ✅ | ✅ | ✅ |
-| 阴影 | 忽略（lossy） | 不写（lossy） | 保留原稿 |
-| 渐变/多填充 | 首色 + lossy | 首色 + lossy | 保留原稿（patch fill kept） |
+| 容器/位图 opacity | ✅（合入节点 opacity） | ✅（`contextSettings.opacity`） | ✅（`contextSettings.opacity`） |
+| 阴影 | 忽略（lossy） | 不写（通用节点上报 `sketch_shadow_lossy`；Text 静默） | 保留原稿 |
+| 渐变/多填充 | 首色 + lossy | 仅实色；渐变/图案 paint 不写（`sketch_color_unmapped`） | 保留原稿（首个启用可读 paint 决定实底/渐变保留） |
 | 自由路径 | 外接框 | Rect | ❌ |
-| Smart Layout / Flex | 静态投影 `Frame`+`StackLayout`；不可表达回退 | 可表达时写 Inferred `groupLayout`，否则自由布局 | 布局可表达时回写；动态 resize 不迁移 |
-| 符号 | master 定义摊平 Group；实例按 master 展开（scale/路径感知 override（文本/图片/显隐/颜色/文本样式/图层样式/嵌套 swap）/背景） | 普通 Group（不重建 symbol；italic 字体名随图层发射） | 未展开（无子层）或展开后子层签名未变 → 保留 `symbolInstance`；签名变化（编辑/增删子层，含 layout/flow）→ 扁平化 group + `sketch_symbol_detached` |
-| 位图 | 解包为 data URL | 打包 data URL | ✅（含既有图换图） |
+| Smart Layout / Flex | 静态投影 `Frame`+`StackLayout`；不可表达回退 | 可表达时写 Inferred `groupLayout`，否则自由布局 | 布局可表达时回写（含 detach 后的实例 wrapper）；动态 resize 不迁移 |
+| 符号 | master 定义摊平 Group；实例按 master 展开（scale/路径感知 override（文本/图片/显隐/颜色/文本样式/图层样式/嵌套 swap）/背景）；签名在 spec 重着色后按后序 DFS 落定 | 普通 Group（不重建 symbol；italic 字体名随图层发射） | 未展开（无子层）或展开后子层签名未变 → 保留 `symbolInstance`；签名变化（编辑/增删子层，含 wrapper layout/flow）→ 扁平化 group + `sketch_symbol_detached` |
+| 位图 | 解包为 data URL；fill/border override 不支持（`unsupported`），opacity 生效 | 打包 data URL | ✅（含既有图换图；字节相同不重写） |
 | 原型 flow | ✅（tap） | ✅（tap） | ✅（tap；非 tap 上报 `sketch_flow_trigger_unsupported`） |
 | 插件数据 | 保留原文 | 仅回写模式保留 | 补丁保留 |
 
@@ -916,6 +997,11 @@ sketch-patch-b64 <base64(.sketch)> [board]  # 原稿 + 会话 Project 补丁回�
     `textBehaviour` 动态重排不迁移（当前只保留字号/字重/斜体/颜色/对齐与
     固定 frame）；
 13. 板级 `exportOptions.exportFormats` 导出预设未实现（见 §7.6.3）。
+14. **签名迁移**：修复前已导入、且在导入期被 spec 重着色改写过展开实例子层
+    的旧文档，其存量 `symbol_instance_<sig>` 是在重着色前计算的；首次补丁仍
+    可能 detach 一次（这是旧缺陷的既有结果）。重新导入即可写入新签名；
+    未发生重着色的文档签名不变，无需迁移。签名输入格式保持向后兼容
+    （wrapper layout 为 None 时零输出），不引入签名版本号。
 
 ### 7.9 Sketch 来源与置信度
 

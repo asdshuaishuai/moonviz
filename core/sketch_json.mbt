@@ -151,6 +151,22 @@ fn sk_hex2(v : Int) -> String {
 }
 
 ///|
+/// 0..1 clamp（NaN/Inf 回退 fallback）：opacity/alpha 合并的统一守卫，
+/// 避免 base alpha=0 的除法与越界上下文把 NaN 写进节点样式。
+fn sk_clamp01(v : Double, fallback~ : Double = 1.0) -> Double {
+  if v.is_nan() || v.is_inf() {
+    return fallback
+  }
+  if v < 0.0 {
+    0.0
+  } else if v > 1.0 {
+    1.0
+  } else {
+    v
+  }
+}
+
+///|
 /// 样式里第一个启用的实色填充；渐变取第一个 stop。找不到返回 "none"。
 fn sk_fill_hex(style : @json.Json) -> String {
   for fill in sk_jarr(style, "fills").iter() {
