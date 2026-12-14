@@ -209,7 +209,35 @@ fn sk_patch_style(
 }
 
 ///|
-/// 文本：字符串 / 字号 / 颜色 / 对齐；未知属性（字体名、字距等）保留。
+/// 补丁回写字体名时只处理斜体开关，保留原稿的字族/字重（docs/14 §7.5.4）。
+/// 原稿字体名没有 Italic 而 Project 要求斜体时，按 PostScript 习惯补
+/// `-Italic` / `Italic`；从斜体改回常规时去掉 `Italic` 后缀。
+fn sk_patch_font_name(name : String, style : NodeStyle) -> String {
+  let lower = name.to_lower()
+  if style.font_style == "italic" {
+    if lower.contains("italic") {
+      name
+    } else if lower.contains("bold") || lower.contains("semibold") {
+      name + "Italic"
+    } else if name.has_suffix("-") {
+      name + "Italic"
+    } else {
+      name + "-Italic"
+    }
+  } else if lower.contains("italic") && name.has_suffix("Italic") {
+    let base = name[0:name.length() - 6].to_owned()
+    if base.has_suffix("-") {
+      base[0:base.length() - 1].to_owned()
+    } else {
+      base
+    }
+  } else {
+    name
+  }
+}
+
+///|
+/// 文本：字符串 / 字号 / 颜色 / 对齐 / 斜体；未知属性（字距等）保留。
 fn sk_patch_text(layer : @json.Json, node : Node) -> Map[String, @json.Json] {
   let m = sk_patch_obj_copy(Some(layer))
   m.set("name", @json.Json::string(node.name))
@@ -231,6 +259,16 @@ fn sk_patch_text(layer : @json.Json, node : Node) -> Map[String, @json.Json] {
         let font = sk_patch_field_obj(inner, "MSAttributedStringFontAttribute")
         let fattrs = sk_patch_field_obj(font, "attributes")
         fattrs.set("size", @json.Json::number(node.style.font_size))
+        let old_name = match fattrs.get("name") {
+          Some(v) => v.as_string().unwrap_or("")
+          None => ""
+        }
+        if old_name != "" {
+          let new_name = sk_patch_font_name(old_name, node.style)
+          if new_name != old_name {
+            fattrs.set("name", @json.Json::string(new_name))
+          }
+        }
         font.set("attributes", @json.Json::object(fattrs))
         inner.set("MSAttributedStringFontAttribute", @json.Json::object(font))
         inner.set(
@@ -466,7 +504,7 @@ fn sk_patch_symbol_instance(
     } else {
       ""
     }
-    sig == "" || sig != sk_symbol_children_signature(doc, nid)
+    sig == "" || sig != sk_symbol_children_signature(doc, nid, flow_map=flow_map)
   } else {
     n.children.length() > 0
   }

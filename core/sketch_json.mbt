@@ -270,6 +270,21 @@ fn sk_frame(layer : @json.Json) -> (Double, Double, Double, Double) {
 }
 
 ///|
+/// 共享文本样式 / 图层 style 的 encodedAttributes 读取器：
+/// `style.textStyle.encodedAttributes`。供基础文本导入与 shared style
+/// override 共用同一套解析，避免两处语义漂移。
+fn sk_text_attrs_from_style(style : @json.Json) -> @json.Json? {
+  match sk_jobj(style, "textStyle") {
+    Some(ts) =>
+      match sk_jobj(ts, "encodedAttributes") {
+        Some(a) => Some(a)
+        None => None
+      }
+    None => None
+  }
+}
+
+///|
 /// 文本属性：优先 attributedString 首个 run，其次 style.textStyle。
 fn sk_text_attrs(layer : @json.Json) -> @json.Json? {
   match sk_jobj(layer, "attributedString") {
@@ -285,17 +300,114 @@ fn sk_text_attrs(layer : @json.Json) -> @json.Json? {
     None => ()
   }
   match sk_jobj(layer, "style") {
-    Some(style) =>
-      match sk_jobj(style, "textStyle") {
-        Some(ts) =>
-          match sk_jobj(ts, "encodedAttributes") {
-            Some(a) => Some(a)
-            None => None
-          }
-        None => None
-      }
+    Some(style) => sk_text_attrs_from_style(style)
     None => None
   }
+}
+
+///|
+/// 字体属性 presence-aware 读取（共享样式提取不能拿默认值覆盖节点原值）：
+/// 键存在且为有限数字才返回 Some。
+fn sk_attrs_font_size(attrs : @json.Json) -> Double? {
+  let font = match sk_jobj(attrs, "MSAttributedStringFontAttribute") {
+    Some(f) => f
+    None => return None
+  }
+  let a = match sk_jobj(font, "attributes") {
+    Some(x) => x
+    None => return None
+  }
+  let v = match a.value("size") {
+    Some(x) => x
+    None => return None
+  }
+  let n = match v.as_number() {
+    Some(x) => x
+    None => return None
+  }
+  if n.is_nan() || n.is_inf() {
+    None
+  } else {
+    Some(n)
+  }
+}
+
+///|
+fn sk_attrs_font_name(attrs : @json.Json) -> String? {
+  let font = match sk_jobj(attrs, "MSAttributedStringFontAttribute") {
+    Some(f) => f
+    None => return None
+  }
+  let a = match sk_jobj(font, "attributes") {
+    Some(x) => x
+    None => return None
+  }
+  let v = match a.value("name") {
+    Some(x) => x
+    None => return None
+  }
+  match v.as_string() {
+    Some(s) => Some(s)
+    None => None
+  }
+}
+
+///|
+fn sk_attrs_color(attrs : @json.Json) -> String? {
+  match attrs.value("MSAttributedStringColorAttribute") {
+    Some(c) => Some(sk_color_hex(c))
+    None => None
+  }
+}
+
+///|
+fn sk_attrs_color_alpha(attrs : @json.Json) -> Double? {
+  match attrs.value("MSAttributedStringColorAttribute") {
+    Some(c) => Some(sk_color_alpha(c))
+    None => None
+  }
+}
+
+///|
+/// 段落对齐 presence-aware；3/4（Justified/Natural）按 left 返回，
+/// 是否算有损由 `sk_attrs_align_lossy` 判定。
+fn sk_attrs_align(attrs : @json.Json) -> String? {
+  let p = match sk_jobj(attrs, "paragraphStyle") {
+    Some(x) => x
+    None => return None
+  }
+  let v = match p.value("alignment") {
+    Some(x) => x
+    None => return None
+  }
+  let n = match v.as_number() {
+    Some(x) => x
+    None => return None
+  }
+  if n == 1.0 {
+    Some("right")
+  } else if n == 2.0 {
+    Some("center")
+  } else {
+    Some("left")
+  }
+}
+
+///|
+fn sk_attrs_align_lossy(attrs : @json.Json) -> Bool {
+  let p = match sk_jobj(attrs, "paragraphStyle") {
+    Some(x) => x
+    None => return false
+  }
+  let v = match p.value("alignment") {
+    Some(x) => x
+    None => return false
+  }
+  let n = match v.as_number() {
+    Some(x) => x
+    None => return false
+  }
+  n == 3.0 || n == 4.0
 }
 
 ///|
@@ -307,17 +419,10 @@ fn sk_text_string(layer : @json.Json) -> String {
 }
 
 ///|
+/// 图层文本字号（缺省 15.0）；共享样式提取用 presence-aware 版本。
 fn sk_text_font_size(layer : @json.Json) -> Double {
   match sk_text_attrs(layer) {
-    Some(a) =>
-      match sk_jobj(a, "MSAttributedStringFontAttribute") {
-        Some(font) =>
-          match sk_jobj(font, "attributes") {
-            Some(attrs) => sk_jnum(attrs, "size", fallback=15.0)
-            None => 15.0
-          }
-        None => 15.0
-      }
+    Some(a) => sk_attrs_font_size(a).unwrap_or(15.0)
     None => 15.0
   }
 }
@@ -325,15 +430,7 @@ fn sk_text_font_size(layer : @json.Json) -> Double {
 ///|
 fn sk_text_font_name(layer : @json.Json) -> String {
   match sk_text_attrs(layer) {
-    Some(a) =>
-      match sk_jobj(a, "MSAttributedStringFontAttribute") {
-        Some(font) =>
-          match sk_jobj(font, "attributes") {
-            Some(attrs) => sk_jstr(attrs, "name")
-            None => ""
-          }
-        None => ""
-      }
+    Some(a) => sk_attrs_font_name(a).unwrap_or("")
     None => ""
   }
 }
@@ -341,11 +438,7 @@ fn sk_text_font_name(layer : @json.Json) -> String {
 ///|
 fn sk_text_color(layer : @json.Json) -> String {
   match sk_text_attrs(layer) {
-    Some(a) =>
-      match a.value("MSAttributedStringColorAttribute") {
-        Some(c) => sk_color_hex(c)
-        None => "#111111"
-      }
+    Some(a) => sk_attrs_color(a).unwrap_or("#111111")
     None => "#111111"
   }
 }
@@ -354,11 +447,7 @@ fn sk_text_color(layer : @json.Json) -> String {
 /// 文本颜色 alpha；缺省 1.0。与 context opacity 相乘后落到节点 opacity。
 fn sk_text_color_alpha(layer : @json.Json) -> Double {
   match sk_text_attrs(layer) {
-    Some(a) =>
-      match a.value("MSAttributedStringColorAttribute") {
-        Some(c) => sk_color_alpha(c)
-        None => 1.0
-      }
+    Some(a) => sk_attrs_color_alpha(a).unwrap_or(1.0)
     None => 1.0
   }
 }
@@ -370,43 +459,43 @@ fn sk_text_align(
   lossy~ : Array[String] = [],
 ) -> String {
   match sk_text_attrs(layer) {
-    Some(a) =>
-      match sk_jobj(a, "paragraphStyle") {
-        Some(p) =>
-          match p.value("alignment") {
-            Some(v) =>
-              match v.as_number() {
-                Some(n) =>
-                  if n == 1.0 {
-                    "right"
-                  } else if n == 2.0 {
-                    "center"
-                  } else if n == 3.0 || n == 4.0 {
-                    // Justified / Natural 无对应排版语义：按 left 落位并上报
-                    if name != "" {
-                      lossy.push("sketch_text_align_unsupported: " + name)
-                    }
-                    "left"
-                  } else {
-                    "left"
-                  }
-                None => "left"
-              }
-            None => "left"
-          }
-        None => "left"
+    Some(a) => {
+      if sk_attrs_align_lossy(a) && name != "" {
+        // Justified / Natural 无对应排版语义：按 left 落位并上报
+        lossy.push("sketch_text_align_unsupported: " + name)
       }
+      sk_attrs_align(a).unwrap_or("left")
+    }
     None => "left"
   }
 }
 
 ///|
-fn sk_text_weight(layer : @json.Json) -> String {
-  let name = sk_text_font_name(layer).to_lower()
-  if name.contains("bold") {
+/// 字体名 → 字重（与基础文本导入同一规则）：
+/// 含 `bold` 优先（semibold 也含该子串，落 bold），含 `medium` → semibold。
+fn sk_text_weight_of_name(name : String) -> String {
+  let n = name.to_lower()
+  if n.contains("bold") {
     "bold"
-  } else if name.contains("semibold") || name.contains("medium") {
+  } else if n.contains("semibold") || n.contains("medium") {
     "semibold"
+  } else {
+    "normal"
+  }
+}
+
+///|
+fn sk_text_weight(layer : @json.Json) -> String {
+  sk_text_weight_of_name(sk_text_font_name(layer))
+}
+
+///|
+/// 字体名 → 字形；italic/oblique 落 italic，其余 normal。
+/// 基础文本导入与 override 共用，保证 export→import 往返不丢斜体。
+fn sk_font_style_of_name(name : String) -> String {
+  let n = name.to_lower()
+  if n.contains("italic") || n.contains("oblique") {
+    "italic"
   } else {
     "normal"
   }
@@ -499,4 +588,39 @@ fn sk_data_url(text : String) -> (Bytes, String)? {
     _ => return None
   }
   Some((bytes, ext))
+}
+
+///|
+/// 图片条目名后缀 → data URL MIME 子类型；未知按 png
+/// （与基础 bitmap 导入原逻辑一致）。
+fn sk_image_mime_of_ref(ref : String) -> String {
+  if ref.has_suffix(".png") {
+    "png"
+  } else if ref.has_suffix(".jpg") || ref.has_suffix(".jpeg") {
+    "jpeg"
+  } else if ref.has_suffix(".webp") {
+    "webp"
+  } else if ref.has_suffix(".svg") {
+    "svg+xml"
+  } else {
+    "png"
+  }
+}
+
+///|
+/// 归档图片字节 → data URL。基础 bitmap 导入与图片 override 共用。
+fn sk_image_data_url_of_bytes(ref : String, bytes : Bytes) -> String {
+  "data:image/" +
+  sk_image_mime_of_ref(ref) +
+  ";base64," +
+  @base64.encode(bytes.exact_view())
+}
+
+///|
+/// 从归档读取 `images/...` 条目并生成 data URL；缺失返回 None。
+fn sk_image_data_url(archive : SketchArchive, ref : String) -> String? {
+  match archive.bytes(ref) {
+    Some(bytes) => Some(sk_image_data_url_of_bytes(ref, bytes))
+    None => None
+  }
 }

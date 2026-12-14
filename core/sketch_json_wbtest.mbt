@@ -1215,6 +1215,17 @@ fn sk_test_has_lossy(lossy : Array[String], needle : String) -> Bool {
 }
 
 ///|
+fn sk_test_count_lossy(lossy : Array[String], needle : String) -> Int {
+  let mut n = 0
+  for l in lossy.iter() {
+    if l.contains(needle) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+///|
 test "sketch: 补丁更新既有 bitmap 的图片数据与引用" {
   let old_bytes = sk_test_data_url_bytes(sk_test_png_data_url)
   let bitmap = "{\"_class\":\"bitmap\",\"do_objectID\":\"PIC1\",\"name\":\"Pic\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":10,\"width\":64,\"height\":64},\"image\":{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/old.png\"}}"
@@ -1830,6 +1841,7 @@ fn sk_test_rect_layer(
   y : Double,
   w : Double,
   h : Double,
+  extra~ : String = "",
 ) -> String {
   "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
   id +
@@ -1843,7 +1855,9 @@ fn sk_test_rect_layer(
   w.to_string() +
   ",\"height\":" +
   h.to_string() +
-  "}}"
+  "}" +
+  extra +
+  "}"
 }
 
 ///|
@@ -2494,6 +2508,8 @@ fn sk_test_symbol_archive(
   defs_layers : Array[String],
   screen_layers : Array[String],
   defs_has_artboard : Bool,
+  document_extra~ : String = "",
+  extra_entries~ : Array[(String, Bytes)] = [],
 ) -> Bytes {
   let art = "{\"_class\":\"artboard\",\"do_objectID\":\"ART1\",\"name\":\"Screen\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":390,\"height\":844},\"layers\":[" +
     screen_layers.join(",") +
@@ -2513,7 +2529,9 @@ fn sk_test_symbol_archive(
   let sym = "{\"_class\":\"page\",\"do_objectID\":\"PAGE_SYM\",\"name\":\"Symbols\",\"layers\":[" +
     sym_layers.join(",") +
     "]}"
-  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE_SCREEN\"},{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE_SYM\"}]}"
+  let document = "{\"_class\":\"document\",\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE_SCREEN\"},{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/PAGE_SYM\"}]" +
+    document_extra +
+    "}"
   let entries : Array[(String, Bytes)] = [
     ("document.json", @utf8.encode(document)),
     ("meta.json", @utf8.encode("{\"version\":123,\"compatibilityVersion\":99}")),
@@ -2521,6 +2539,9 @@ fn sk_test_symbol_archive(
     ("pages/PAGE_SCREEN.json", @utf8.encode(screen)),
     ("pages/PAGE_SYM.json", @utf8.encode(sym)),
   ]
+  for pair in extra_entries.iter() {
+    entries.push(pair)
+  }
   match sketch_archive_write(entries) {
     Ok(b) => b
     Err(e) => abort("合成符号 sketch 失败：" + e)
@@ -2537,6 +2558,8 @@ fn sk_test_symbol_text(
   h : Double,
   size : Double,
   s : String,
+  extra~ : String = "",
+  font~ : String = "Inter",
 ) -> String {
   "{\"_class\":\"text\",\"do_objectID\":\"" +
   id +
@@ -2554,9 +2577,13 @@ fn sk_test_symbol_text(
   s +
   "\",\"attributes\":[{\"_class\":\"stringAttribute\",\"location\":0,\"length\":" +
   s.length().to_string() +
-  ",\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":" +
+  ",\"attributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"" +
+  font +
+  "\",\"size\":" +
   size.to_string() +
-  "}}}}]}}"
+  "}}}}]}" +
+  extra +
+  "}"
 }
 
 ///|
@@ -2629,6 +2656,16 @@ fn sk_test_symbol_override(name : String, value : String) -> String {
   "\",\"value\":\"" +
   value +
   "\"}"
+}
+
+///|
+/// 任意 JSON 值形态的 override（颜色对象/布尔/数字/image 对象）。
+fn sk_test_symbol_override_json(name : String, value_json : String) -> String {
+  "{\"_class\":\"overrideValue\",\"overrideName\":\"" +
+  name +
+  "\",\"value\":" +
+  value_json +
+  "}"
 }
 
 ///|
@@ -3200,7 +3237,7 @@ test "sketch: 符号缺失/尺寸不符/隐藏的保守回退与补丁保留" {
 }
 
 ///|
-test "sketch: override 只应用直接子层文本，其余分类上报" {
+test "sketch: override 路径感知应用与其余分类上报" {
   let master = sk_test_symbol_master(
     "MO",
     "OVR",
@@ -3221,6 +3258,7 @@ test "sketch: override 只应用直接子层文本，其余分类上报" {
     sk_test_symbol_override("RECT1_stringValue", "bad"),
     sk_test_symbol_override("MISSING_stringValue", "x"),
     sk_test_symbol_override("NESTED/TXT1_stringValue", "x"),
+    sk_test_symbol_override("TXT1_blendMode:fill-0", "x"),
     sk_test_symbol_override("TXT1_stringValue", "second"),
   ]
   let inst = sk_test_symbol_instance(
@@ -3253,6 +3291,1323 @@ test "sketch: override 只应用直接子层文本，其余分类上报" {
   assert_true(
     sk_test_has_lossy(imported.lossy, "sketch_symbol_override_duplicate"),
   )
+  // 共享样式 id 不存在：style_missing（不再是 unsupported）
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_symbol_override_style_missing",
+    ),
+  )
+}
+
+///|
+test "sketch: 未展开实例的 override 上报契约" {
+  let master = sk_test_symbol_master(
+    "M_ABORT",
+    "ABORT",
+    "Abort Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [sk_test_symbol_text("AT", "Abort Text", 0.0, 0.0, 100.0, 50.0, 12.0, "A")],
+  )
+  let own = ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("AT_stringValue", "x") +
+    "]"
+  let empty_sid = sk_test_symbol_instance(
+    "EMPTY_SID",
+    "",
+    "Empty Sid",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    own,
+  )
+  let missing = sk_test_symbol_instance(
+    "MISSING",
+    "NOPE",
+    "Missing Instance",
+    0.0,
+    60.0,
+    100.0,
+    50.0,
+    own,
+  )
+  let hidden = sk_test_symbol_instance(
+    "HIDDEN",
+    "ABORT",
+    "Hidden Instance",
+    0.0,
+    120.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"isVisible\":false,\"overrideValues\":[" +
+    sk_test_symbol_override("AT_stringValue", "x") +
+    "]",
+  )
+  let mismatch = sk_test_symbol_instance(
+    "MISMATCH",
+    "ABORT",
+    "Mismatch Instance",
+    0.0,
+    180.0,
+    80.0,
+    40.0,
+    own,
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [empty_sid, missing, hidden, mismatch], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_master_id_missing"),
+  )
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_master_missing"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_hidden_flattened"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_size_mismatch"))
+  // 每个未展开实例恰好一条实例级 lossy + 每条 override 一条
+  // unresolved(instance not expanded)。
+  assert_eq(
+    sk_test_count_lossy(imported.lossy, "instance not expanded"),
+    4,
+    msg=imported.lossy.join(" | "),
+  )
+}
+
+///|
+test "sketch: 父帧 delegated 在 hidden 实例上只报一条 unresolved" {
+  let btxt = sk_test_symbol_text(
+    "XTXT",
+    "X Text",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    12.0,
+    "X",
+  )
+  let master_b = sk_test_symbol_master(
+    "MB_H",
+    "B_H",
+    "B Hidden",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [btxt],
+  )
+  let nested = sk_test_symbol_instance(
+    "N_H",
+    "B_H",
+    "Nested Hidden",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1",
+  )
+  let master_a = sk_test_symbol_master(
+    "MA_H",
+    "A_H",
+    "A Hidden",
+    0.0,
+    0.0,
+    200.0,
+    100.0,
+    "",
+    [nested],
+  )
+  let outer = sk_test_symbol_instance(
+    "OUTER_H",
+    "A_H",
+    "Outer Hidden",
+    0.0,
+    0.0,
+    200.0,
+    100.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("N_H_isVisible", "false") +
+    "," +
+    sk_test_symbol_override("N_H/XTXT_stringValue", "Deep") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master_a, master_b], [outer], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_hidden_flattened"))
+  assert_eq(
+    sk_test_count_lossy(imported.lossy, "instance not expanded"),
+    1,
+    msg=imported.lossy.join(" | "),
+  )
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "N_H_isVisible"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let nested_node = match sk_find_node_by_name(doc, "Nested Hidden") {
+    Some(n) => n
+    None => fail("缺少 Nested Hidden")
+  }
+  assert_false(nested_node.style.visible)
+}
+
+///|
+test "sketch: override 大小写归一化（oid/路径/shared style id）" {
+  let txt = sk_test_symbol_text(
+    "txt_lower",
+    "Lower Text",
+    0.0,
+    0.0,
+    100.0,
+    30.0,
+    12.0,
+    "Base",
+  )
+  let group = sk_test_group_layer(
+    "grp_lower",
+    "Lower Group",
+    0.0,
+    0.0,
+    100.0,
+    30.0,
+    "",
+    [txt],
+  )
+  let master = sk_test_symbol_master(
+    "sym_lower",
+    "sym_lower",
+    "Lower Master",
+    0.0,
+    0.0,
+    100.0,
+    30.0,
+    "",
+    [group],
+  )
+  let ts = "{\"do_objectID\":\"ts_lower\",\"name\":\"Lower TS\",\"value\":{\"textStyle\":{\"encodedAttributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter-BoldItalic\",\"size\":20}},\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":2}}}}}"
+  let document_extra = ",\"layerTextStyles\":{\"_class\":\"sharedTextStyleContainer\",\"objects\":[" +
+    ts +
+    "]}"
+  let i1 = sk_test_symbol_instance(
+    "L1",
+    "sym_lower",
+    "Lower 1",
+    0.0,
+    0.0,
+    100.0,
+    30.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("txt_lower_stringValue", "One") +
+    "]",
+  )
+  let i2 = sk_test_symbol_instance(
+    "L2",
+    "sym_lower",
+    "Lower 2",
+    0.0,
+    40.0,
+    100.0,
+    30.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("grp_lower/txt_lower_stringValue", "Two") +
+    "]",
+  )
+  let i3 = sk_test_symbol_instance(
+    "L3",
+    "sym_lower",
+    "Lower 3",
+    0.0,
+    80.0,
+    100.0,
+    30.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("grp_lower/txt_lower_textStyle", "ts_lower") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [i1, i2, i3],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(sk_find_text(imported.project.artboards.get("sk_board_0").unwrap().doc, "One"))
+  assert_true(sk_find_text(imported.project.artboards.get("sk_board_0").unwrap().doc, "Two"))
+  assert_true(sk_find_text(imported.project.artboards.get("sk_board_0").unwrap().doc, "Base"))
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unresolved"),
+  )
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_style_missing"),
+  )
+  // 第三条只换字体：文本仍是 Base，但同一克隆文本的样式被改。
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let mut styled = 0
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      Some(n) =>
+        if n.text == "Base" && n.style.font_size == 20.0 &&
+          n.style.font_style == "italic" {
+          styled = styled + 1
+        }
+      None => ()
+    }
+  }
+  assert_eq(styled, 1)
+}
+
+///|
+test "sketch: override 重复 oid 多段路径歧义不改任一克隆" {
+  let t1 = sk_test_symbol_text("DUPID", "Dup A", 0.0, 0.0, 100.0, 20.0, 12.0, "OrigA")
+  let t2 = sk_test_symbol_text("DUPID", "Dup B", 0.0, 20.0, 100.0, 20.0, 12.0, "OrigB")
+  let group = sk_test_group_layer(
+    "G",
+    "Group",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [t1, t2],
+  )
+  let master = sk_test_symbol_master(
+    "MDUP",
+    "DUP",
+    "Dup Master",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [group],
+  )
+  let inst = sk_test_symbol_instance(
+    "IDUP",
+    "DUP",
+    "Dup Instance",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("G/DUPID_stringValue", "X") +
+    "," +
+    sk_test_symbol_override("DUPID_stringValue", "Y") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(
+    sk_test_count_lossy(imported.lossy, "ambiguous target"),
+    2,
+    msg=imported.lossy.join(" | "),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  assert_true(sk_find_text(doc, "OrigA"))
+  assert_true(sk_find_text(doc, "OrigB"))
+  assert_false(sk_find_text(doc, "X"))
+  assert_false(sk_find_text(doc, "Y"))
+}
+
+///|
+test "sketch: override 任意深度文本与空串清空" {
+  let txt = sk_test_symbol_text(
+    "TXT",
+    "Deep Text",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    12.0,
+    "DeepBase",
+  )
+  let g2 = sk_test_group_layer("G2", "G2", 0.0, 0.0, 100.0, 20.0, "", [txt])
+  let g1 = sk_test_group_layer("G1", "G1", 0.0, 0.0, 100.0, 20.0, "", [g2])
+  let master = sk_test_symbol_master(
+    "M_DEEP",
+    "DEEP",
+    "Deep Master",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [g1],
+  )
+  let i1 = sk_test_symbol_instance(
+    "D1",
+    "DEEP",
+    "Deep 1",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("G1/G2/TXT_stringValue", "") +
+    "]",
+  )
+  let i2 = sk_test_symbol_instance(
+    "D2",
+    "DEEP",
+    "Deep 2",
+    0.0,
+    40.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("TXT_stringValue", "Implicit") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [i1, i2], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unresolved"),
+  )
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unsupported"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  assert_true(sk_find_text(doc, ""))
+  assert_true(sk_find_text(doc, "Implicit"))
+}
+
+///|
+test "sketch: override 嵌套 symbolInstance swap 与深层路径" {
+  // B/C 的文本刻意用不同 oid：swap 到 C 后必须按 C 的 master 索引解析，
+  // 若误用旧 B 索引，NEST_SW/CTXT_SW_stringValue 会 unresolved。
+  let btxt = sk_test_symbol_text("BTXT_SW", "B Text", 0.0, 0.0, 100.0, 40.0, 12.0, "BText")
+  let bmaster = sk_test_symbol_master(
+    "MB_SW",
+    "B",
+    "Master B",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [btxt],
+  )
+  let etxt = sk_test_symbol_text("ETXT_SW", "E Text", 0.0, 0.0, 100.0, 20.0, 12.0, "EDefault")
+  let emaster = sk_test_symbol_master(
+    "ME_SW",
+    "E",
+    "Master E",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [etxt],
+  )
+  let ctxt = sk_test_symbol_text("CTXT_SW", "C Text", 0.0, 0.0, 100.0, 20.0, 12.0, "CText")
+  let c_nested = sk_test_symbol_instance(
+    "E_IN_C",
+    "E",
+    "E In C",
+    0.0,
+    20.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("ETXT_SW_stringValue", "CDefault") +
+    "]",
+  )
+  let cmaster = sk_test_symbol_master(
+    "MC_SW",
+    "C",
+    "Master C",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [ctxt, c_nested],
+  )
+  let dtxt = sk_test_symbol_text("DTXT_SW", "D Text", 0.0, 0.0, 100.0, 60.0, 12.0, "DText")
+  let dmaster = sk_test_symbol_master(
+    "MD_SW",
+    "D",
+    "Master D",
+    0.0,
+    0.0,
+    100.0,
+    60.0,
+    "",
+    [dtxt],
+  )
+  let nested = sk_test_symbol_instance(
+    "NEST_SW",
+    "B",
+    "Nested Swap",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1",
+  )
+  let amaster = sk_test_symbol_master(
+    "MA_SW",
+    "A",
+    "Master A",
+    0.0,
+    0.0,
+    200.0,
+    80.0,
+    "",
+    [nested],
+  )
+  let i1 = sk_test_symbol_instance(
+    "SW1",
+    "A",
+    "Swap 1",
+    0.0,
+    0.0,
+    200.0,
+    80.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("NEST_SW_symbolID", "C") +
+    "," +
+    sk_test_symbol_override("NEST_SW/CTXT_SW_stringValue", "Deep") +
+    "]",
+  )
+  let i2 = sk_test_symbol_instance(
+    "SW2",
+    "A",
+    "Swap 2",
+    0.0,
+    100.0,
+    200.0,
+    80.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("NEST_SW_symbolID", "MISSING") +
+    "," +
+    sk_test_symbol_override("NEST_SW/BTXT_SW_stringValue", "Dropped") +
+    "]",
+  )
+  let i3 = sk_test_symbol_instance(
+    "SW3",
+    "A",
+    "Swap 3",
+    0.0,
+    200.0,
+    200.0,
+    80.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("NEST_SW_symbolID", "A") +
+    "]",
+  )
+  let i4 = sk_test_symbol_instance(
+    "SW4",
+    "A",
+    "Swap 4",
+    0.0,
+    300.0,
+    200.0,
+    80.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("NEST_SW_symbolID", "D") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [amaster, bmaster, cmaster, dmaster, emaster],
+      [i1, i2, i3, i4],
+      true,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_override_swap_master_missing"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_cycle"))
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_swap_size_mismatch"),
+  )
+  assert_true(sk_test_has_lossy(imported.lossy, "swap not applied"))
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  assert_true(sk_find_text(doc, "Deep"))
+  assert_true(sk_find_text(doc, "BText"))
+  assert_true(sk_find_text(doc, "DText"))
+  // 目标 master C 自身嵌套实例的默认 override 也必须递归生效。
+  assert_true(sk_find_text(doc, "CDefault"))
+  assert_false(sk_find_text(doc, "Dropped"))
+}
+
+///|
+test "sketch: override 图片与可见性" {
+  let bmp = "{\"_class\":\"bitmap\",\"do_objectID\":\"BMP\",\"name\":\"Photo\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":64,\"height\":64},\"image\":{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/a.png\"}}"
+  let txt = sk_test_symbol_text("CAP", "Caption", 0.0, 70.0, 64.0, 20.0, 12.0, "Cap")
+  let master = sk_test_symbol_master(
+    "M_IMG",
+    "IMG",
+    "Image Master",
+    0.0,
+    0.0,
+    64.0,
+    90.0,
+    "",
+    [bmp, txt],
+  )
+  let i1 = sk_test_symbol_instance(
+    "IMG1",
+    "IMG",
+    "Image 1",
+    0.0,
+    0.0,
+    64.0,
+    90.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("BMP_image", "b.png") +
+    "]",
+  )
+  let i2 = sk_test_symbol_instance(
+    "IMG2",
+    "IMG",
+    "Image 2",
+    0.0,
+    100.0,
+    64.0,
+    90.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("BMP_image", "images/missing.png") +
+    "]",
+  )
+  let i3 = sk_test_symbol_instance(
+    "IMG3",
+    "IMG",
+    "Image 3",
+    0.0,
+    200.0,
+    64.0,
+    90.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("CAP_isVisible", "false") +
+    "]",
+  )
+  // 非法 data URL（base64 解码失败）也归 image_missing，并回退原图。
+  let i4 = sk_test_symbol_instance(
+    "IMG4",
+    "IMG",
+    "Image 4",
+    0.0,
+    300.0,
+    64.0,
+    90.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json(
+      "BMP_image",
+      "\"data:image/png;base64,!!!\"",
+    ) +
+    "]",
+  )
+  let bytes_a = sk_test_data_url_bytes(sk_test_png_data_url)
+  let bytes_b = sk_test_data_url_bytes(sk_test_png_data_url2)
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [i1, i2, i3, i4],
+      true,
+      extra_entries=[
+        ("images/a.png", bytes_a),
+        ("images/b.png", bytes_b),
+      ],
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.images, 4)
+  assert_eq(
+    sk_test_count_lossy(imported.lossy, "sketch_symbol_override_image_missing"),
+    2,
+  )
+  let want_b = sk_image_data_url_of_bytes("images/b.png", bytes_b)
+  let want_a = sk_image_data_url_of_bytes("images/a.png", bytes_a)
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let mut count_b = 0
+  let mut count_a = 0
+  let mut hidden_texts = 0
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      Some(n) => {
+        match n.kind {
+          Image =>
+            if n.text == want_b {
+              count_b = count_b + 1
+            } else if n.text == want_a {
+              count_a = count_a + 1
+            }
+          Text =>
+            if !n.style.visible {
+              hidden_texts = hidden_texts + 1
+            }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  assert_eq(count_b, 1)
+  assert_eq(count_a, 3)
+  assert_eq(hidden_texts, 1)
+}
+
+///|
+test "sketch: override 样式类（textColor/textStyle/color/layerStyle）" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let blue = sk_test_color(0.0, 0.0, 1.0)
+  let green = sk_test_color(0.0, 0.8, 0.0)
+  let border = sk_test_color(0.2, 0.2, 0.8)
+  let border_alpha = sk_test_color_alpha(0.2, 0.2, 0.8, 0.5)
+  let layer_fill = sk_test_color(0.1, 0.6, 0.2)
+  let rect_style = ",\"style\":{\"borders\":[{\"isEnabled\":true,\"thickness\":2,\"color\":" +
+    border_alpha +
+    "}]}"
+  let master = sk_test_symbol_master(
+    "M_STY",
+    "STY",
+    "Style Master",
+    0.0,
+    0.0,
+    200.0,
+    160.0,
+    "",
+    [
+      sk_test_symbol_text("TXT1", "T1", 0.0, 0.0, 100.0, 20.0, 12.0, "One"),
+      sk_test_symbol_text("TXT2", "T2", 0.0, 20.0, 100.0, 20.0, 12.0, "Two"),
+      sk_test_rect_layer("RECT", "R1", 0.0, 40.0, 100.0, 20.0, extra=rect_style),
+      sk_test_rect_layer("RECT2", "R2", 0.0, 60.0, 100.0, 20.0),
+      sk_test_rect_layer("RECT3", "R3", 0.0, 80.0, 100.0, 20.0),
+      sk_test_rect_layer("RECT4", "R4", 0.0, 100.0, 100.0, 20.0),
+      sk_test_symbol_text("TXT3", "T3", 0.0, 120.0, 100.0, 20.0, 12.0, "Three"),
+      sk_test_group_layer("GRP", "RG", 0.0, 140.0, 100.0, 20.0, "", []),
+    ],
+  )
+  let layer_style = "{\"do_objectID\":\"LS1\",\"name\":\"LS\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    layer_fill +
+    "}],\"borders\":[{\"isEnabled\":true,\"thickness\":2,\"color\":" +
+    border_alpha +
+    "}],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":0.8}}}"
+  let dup1 = "{\"do_objectID\":\"DUP\",\"name\":\"D1\",\"value\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    red +
+    "}]}}"
+  let dup2 = "{\"do_objectID\":\"DUP\",\"name\":\"D2\",\"value\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    green +
+    "}]}}"
+  let ts = "{\"do_objectID\":\"TS1\",\"name\":\"TS\",\"value\":{\"textStyle\":{\"encodedAttributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter-BoldItalic\",\"size\":18}},\"MSAttributedStringColorAttribute\":" +
+    green +
+    ",\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":2}}}}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    layer_style +
+    "," +
+    dup1 +
+    "," +
+    dup2 +
+    "]},\"layerTextStyles\":{\"_class\":\"sharedTextStyleContainer\",\"objects\":[" +
+    ts +
+    "]}"
+  let inst = sk_test_symbol_instance(
+    "ISTY",
+    "STY",
+    "Style Instance",
+    0.0,
+    0.0,
+    200.0,
+    160.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("TXT1_textColor", red) +
+    "," +
+    sk_test_symbol_override("TXT2_textStyle", "TS1") +
+    "," +
+    sk_test_symbol_override_json("TXT3_color:fill-0", green) +
+    "," +
+    sk_test_symbol_override_json("RECT_color:fill-0", green) +
+    "," +
+    sk_test_symbol_override_json("RECT_color:border-0", blue) +
+    "," +
+    sk_test_symbol_override("RECT2_layerStyle", "ls1") +
+    "," +
+    sk_test_symbol_override("RECT3_layerStyle", "DUP") +
+    "," +
+    sk_test_symbol_override("RECT4_layerStyle", "NOPE") +
+    "," +
+    sk_test_symbol_override_json("GRP_color:fill-0", red) +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_style_ambiguous"),
+  )
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_style_missing"),
+  )
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unresolved"),
+  )
+  // 共享 layer style 的边框颜色 alpha 被丢弃 → partial。
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_partial"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let t1 = match sk_find_node_by_name(doc, "T1") {
+    Some(n) => n
+    None => fail("缺少 T1")
+  }
+  assert_eq(t1.style.text_color, "#ff0000")
+  let t2 = match sk_find_node_by_name(doc, "T2") {
+    Some(n) => n
+    None => fail("缺少 T2")
+  }
+  assert_eq(t2.style.font_size, 18.0)
+  assert_eq(t2.style.font_weight, "bold")
+  assert_eq(t2.style.font_style, "italic")
+  assert_eq(t2.style.text_align, "center")
+  assert_eq(t2.style.text_color, "#00cc00")
+  let r1 = match sk_find_node_by_name(doc, "R1") {
+    Some(n) => n
+    None => fail("缺少 R1")
+  }
+  assert_eq(r1.style.fill, "#00cc00")
+  assert_eq(r1.style.stroke, "#0000ff")
+  assert_eq(r1.style.stroke_width, 2.0)
+  let r2 = match sk_find_node_by_name(doc, "R2") {
+    Some(n) => n
+    None => fail("缺少 R2")
+  }
+  assert_eq(r2.style.fill, "#1a9933")
+  assert_eq(r2.style.stroke, "#3333cc")
+  assert_eq(r2.style.stroke_width, 2.0)
+  assert_eq(r2.style.opacity, 0.8)
+  // 官方 text 颜色形态 `_color:fill-0` 必须落到 text_color。
+  let t3 = match sk_find_node_by_name(doc, "T3") {
+    Some(n) => n
+    None => fail("缺少 T3")
+  }
+  assert_eq(t3.style.text_color, "#00cc00")
+  // Group 目标的 color/layerStyle 必须经导出保留（detach 同路径）。
+  let grp = match sk_find_node_by_name(doc, "RG") {
+    Some(n) => n
+    None => fail("缺少 RG")
+  }
+  assert_eq(grp.style.fill, "#ff0000")
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let again = match sketch_import(exported.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rgrp = match sk_find_node_by_name(rdoc, "RG") {
+    Some(n) => n
+    None => fail("再导入缺少 RG")
+  }
+  assert_eq(rgrp.style.fill, "#ff0000")
+}
+
+///|
+test "sketch: italic 经 detach/导出后再导入不丢 font_style" {
+  let txt = sk_test_symbol_text(
+    "ITXT",
+    "Italic Base",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    12.0,
+    "Italic Base",
+  )
+  let plain = sk_test_symbol_text(
+    "PLTXT",
+    "Plain Text",
+    0.0,
+    20.0,
+    100.0,
+    20.0,
+    12.0,
+    "Plain",
+  )
+  let nitalic = sk_test_symbol_text(
+    "NITXT",
+    "Normal Italic",
+    0.0,
+    40.0,
+    100.0,
+    20.0,
+    12.0,
+    "Normal Italic",
+    font="Inter-Italic",
+  )
+  let master = sk_test_symbol_master(
+    "M_IT",
+    "IT",
+    "Italic Master",
+    0.0,
+    0.0,
+    100.0,
+    60.0,
+    "",
+    [txt, plain, nitalic],
+  )
+  let ts = "{\"do_objectID\":\"TS_IT\",\"name\":\"TS Italic\",\"value\":{\"textStyle\":{\"encodedAttributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter-BoldItalic\",\"size\":18}}}}}}"
+  let document_extra = ",\"layerTextStyles\":{\"_class\":\"sharedTextStyleContainer\",\"objects\":[" +
+    ts +
+    "]}"
+  let inst = sk_test_symbol_instance(
+    "IIT",
+    "IT",
+    "Italic Instance",
+    0.0,
+    0.0,
+    100.0,
+    60.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("ITXT_textStyle", "TS_IT") +
+    "]",
+  )
+  let data = sk_test_symbol_archive(
+    [master],
+    [inst],
+    true,
+    document_extra=document_extra,
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let clone = match sk_find_text_node(doc, "Italic Base") {
+    Some(n) => n
+    None => fail("缺少克隆文本")
+  }
+  assert_eq(clone.style.font_style, "italic")
+  let _ = doc.update_node(clone.id, fn(n) {
+    { ..n, text: "Italic Edited" }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(patched.lossy, "sketch_symbol_detached"))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(page.contains("\"name\":\"Inter-SemiBoldItalic\""), msg=page)
+  assert_true(page.contains("\"name\":\"Inter-Italic\""), msg=page)
+  // 直接导出同样保留 italic；非 italic 文本仍写 Inter。
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let earch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let epage = sk_test_page_text(earch)
+  assert_true(epage.contains("\"name\":\"Inter-SemiBoldItalic\""), msg=epage)
+  assert_true(epage.contains("\"name\":\"Inter-Italic\""), msg=epage)
+  assert_true(epage.contains("\"name\":\"Inter\""), msg=epage)
+  // export → import 往返：基础文本导入同样识别 italic。
+  let again = match sketch_import(exported.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let edited = match sk_find_text_node(rdoc, "Italic Edited") {
+    Some(n) => n
+    None => fail("再导入缺少斜体文本")
+  }
+  assert_eq(edited.style.font_style, "italic")
+  let normal_italic = match sk_find_text_node(rdoc, "Normal Italic") {
+    Some(n) => n
+    None => fail("再导入缺少常规斜体文本")
+  }
+  assert_eq(normal_italic.style.font_style, "italic")
+  assert_eq(normal_italic.style.font_weight, "normal")
+}
+
+///|
+test "sketch: text 的 fillColor 别名落到 text_color" {
+  let master = sk_test_symbol_master(
+    "M_FC",
+    "FC",
+    "FillColor Master",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [
+      sk_test_symbol_text("TFC", "FC Text", 0.0, 0.0, 100.0, 40.0, 12.0, "FC"),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_FC",
+    "FC",
+    "FillColor Instance",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override_json("TFC_fillColor", sk_test_color(1.0, 0.0, 0.0)) +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [inst], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_unresolved"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "FC Text") {
+    Some(n) => n
+    None => fail("缺少 FC Text")
+  }
+  // Text 只读 text_color；fillColor 写 style.fill 会静默无效。
+  assert_eq(n.style.text_color, "#ff0000")
+}
+
+///|
+test "sketch: 补丁按 font_style 回写 italic 字体名" {
+  let data = sk_test_archive_custom(
+    sk_test_symbol_text(
+      "TXT_PATCH_IT",
+      "Patch Italic",
+      0.0,
+      0.0,
+      100.0,
+      20.0,
+      12.0,
+      "Patch",
+    ),
+    [],
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "Patch Italic") {
+    Some(n) => n
+    None => fail("缺少 Patch Italic")
+  }
+  let _ = doc.update_node(node.id, fn(n) {
+    { ..n, style: { ..n.style, font_style: "italic" } }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = sk_test_page_text(arch)
+  assert_true(page.contains("\"name\":\"Inter-Italic\""), msg=page)
+  // 改回常规：原稿字体名是 Inter，补丁不得留下 Italic。
+  let _ = doc.update_node(node.id, fn(n) {
+    { ..n, style: { ..n.style, font_style: "normal" } }
+  })
+  let patched2 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page2 = sk_test_page_text(arch2)
+  assert_true(page2.contains("\"name\":\"Inter\""), msg=page2)
+  assert_false(page2.contains("\"name\":\"Inter-Italic\""), msg=page2)
+}
+
+///|
+test "sketch: 符号预算耗尽只报一次" {
+  let ctx : SkSymCtx = {
+    masters: Map([]),
+    stack: [],
+    depth: 0,
+    scale: 1.0,
+    ns: "budget_",
+    ov: None,
+    ov_prefix: "",
+    shared: SkSharedStyles::default(),
+    idx_cache: Map([]),
+    in_master_def: false,
+    budget: [1],
+  }
+  let lossy : Array[String] = []
+  assert_true(sk_symbol_take_budget(ctx, "A", lossy))
+  assert_false(sk_symbol_take_budget(ctx, "B", lossy))
+  assert_eq(lossy.length(), 1)
+  assert_false(sk_symbol_take_budget(ctx, "C", lossy))
+  assert_eq(lossy.length(), 1)
+  assert_true(sk_test_has_lossy(lossy, "sketch_symbol_budget_exceeded"))
+}
+
+///|
+test "sketch: 克隆预算在导入路径耗尽后停止插入" {
+  let arch = match SketchArchive::open(sk_test_archive_custom("", [])) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let doc = Document::new({ width: 390.0, height: 844.0 })
+  let first = @json.parse(
+    sk_test_symbol_oval("BUD1", "Budget 1", 0.0, 0.0, 10.0, 10.0),
+  ) catch {
+    _ => fail("预算 fixture 非法")
+  }
+  let second = @json.parse(
+    sk_test_symbol_oval("BUD2", "Budget 2", 0.0, 10.0, 10.0, 10.0),
+  ) catch {
+    _ => fail("预算 fixture 非法")
+  }
+  let sym : SkSymCtx = {
+    masters: Map([]),
+    stack: [],
+    depth: 0,
+    scale: 1.0,
+    ns: "probe_",
+    ov: None,
+    ov_prefix: "",
+    shared: SkSharedStyles::default(),
+    idx_cache: Map([]),
+    in_master_def: false,
+    budget: [1],
+  }
+  let warnings : Array[String] = []
+  let lossy : Array[String] = []
+  let counters : Array[Int] = [0, 0, 0]
+  let a = sk_import_layer(
+    arch,
+    doc,
+    first,
+    "root",
+    "0",
+    "board",
+    Map([]),
+    [],
+    warnings,
+    lossy,
+    counters,
+    sym,
+  )
+  let b = sk_import_layer(
+    arch,
+    doc,
+    second,
+    "root",
+    "1",
+    "board",
+    Map([]),
+    [],
+    warnings,
+    lossy,
+    counters,
+    sym,
+  )
+  assert_true(a is Some(_))
+  assert_true(b is None)
+  assert_eq(counters[0], 1)
+  assert_eq(lossy.length(), 1)
+  assert_true(sk_test_has_lossy(lossy, "sketch_symbol_budget_exceeded"))
+}
+
+///|
+test "sketch: override 后补丁保留与编辑后 detach" {
+  let master = sk_test_symbol_master(
+    "M_PO",
+    "PO",
+    "Patch Override",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [sk_test_symbol_text("PT", "Patch Text", 0.0, 0.0, 100.0, 50.0, 12.0, "Base")],
+  )
+  let inst = sk_test_symbol_instance(
+    "IPO",
+    "PO",
+    "Patch Override Instance",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("PT_stringValue", "O") +
+    "]",
+  )
+  let data = sk_test_symbol_archive([master], [inst], true)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let clone = match sk_find_text_node(doc, "O") {
+    Some(n) => n
+    None => fail("缺少 override 文本")
+  }
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(sk_test_has_lossy(patched.lossy, "sketch_symbol_detached"))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer = match sk_test_json_layer(page, "IPO") {
+    Some(j) => j
+    None => fail("补丁后缺少实例")
+  }
+  assert_eq(sk_jclass(layer), "symbolInstance")
+  assert_eq(sk_jstr(layer, "symbolID"), "PO")
+  assert_eq(sk_jarr(layer, "overrideValues").length(), 1)
+  // 编辑克隆文本后 detach：补丁保留 override 的渲染结果。
+  let _ = doc.update_node(clone.id, fn(n) {
+    { ..n, text: "Edited" }
+  })
+  let patched2 = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("二次补丁失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(patched2.lossy, "sketch_symbol_detached"))
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page2 = match arch2.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(page2.contains("Edited"), msg=page2)
+}
+
+///|
+test "sketch: 外层 override 覆盖嵌套默认且不同属性互不覆盖" {
+  let btxt = sk_test_symbol_text(
+    "BTXT",
+    "Base Text",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    12.0,
+    "InnerBase",
+  )
+  let bmaster = sk_test_symbol_master(
+    "MB_MERGE",
+    "B_MERGE",
+    "Merge B",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    "",
+    [btxt],
+  )
+  let nested = sk_test_symbol_instance(
+    "N_MERGE",
+    "B_MERGE",
+    "Nested Merge",
+    0.0,
+    0.0,
+    100.0,
+    20.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("BTXT_stringValue", "Local") +
+    "]",
+  )
+  let amaster = sk_test_symbol_master(
+    "MA_MERGE",
+    "A_MERGE",
+    "Merge A",
+    0.0,
+    0.0,
+    200.0,
+    40.0,
+    "",
+    [nested],
+  )
+  let outer = sk_test_symbol_instance(
+    "OUTER_MERGE",
+    "A_MERGE",
+    "Outer Merge",
+    0.0,
+    0.0,
+    200.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("N_MERGE/BTXT_stringValue", "Parent") +
+    "," +
+    sk_test_symbol_override_json("N_MERGE/BTXT_isVisible", "false") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([amaster, bmaster], [outer], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  // 外层实例的显式 override 覆盖 master 内嵌套实例的默认值。
+  assert_true(sk_find_text(doc, "Parent"))
+  assert_false(sk_find_text(doc, "Local"))
+  // 被覆盖的嵌套默认值仍以 duplicate 透明上报（保留首条 = 外层值）。
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_duplicate"),
+  )
+  let text = match sk_find_text_node(doc, "Parent") {
+    Some(n) => n
+    None => fail("缺少合并文本")
+  }
+  assert_false(text.style.visible)
 }
 
 ///|
@@ -4235,4 +5590,199 @@ test "sketch: 未编辑的展开实例补丁保留 symbolInstance" {
   }
   assert_eq(sk_jclass(layer2), "group")
   assert_true(page2.stringify().contains("Edited"))
+}
+
+///|
+test "sketch: override 非法名称与单实例限额上报" {
+  let master = sk_test_symbol_master(
+    "M_LIM",
+    "LIM",
+    "Limit Master",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    "",
+    [sk_test_symbol_text("LT", "Limit Text", 0.0, 0.0, 100.0, 50.0, 12.0, "Base")],
+  )
+  let segs : Array[String] = []
+  let mut i = 0
+  while i < 33 {
+    segs.push("S" + i.to_string())
+    i = i + 1
+  }
+  let long_path = segs.join("/") + "_stringValue"
+  let bad_names : Array[String] = [
+    "",
+    "NoUnderscore",
+    "bad path/LT_stringValue",
+    "A//B_stringValue",
+    long_path,
+  ]
+  let bad_items : Array[String] = []
+  for key in bad_names.iter() {
+    bad_items.push(sk_test_symbol_override(key, "x"))
+  }
+  let many : Array[String] = []
+  let mut j = 0
+  while j < 1025 {
+    many.push(sk_test_symbol_override("LT_stringValue", "v" + j.to_string()))
+    j = j + 1
+  }
+  let i1 = sk_test_symbol_instance(
+    "L_BAD",
+    "LIM",
+    "Bad Names",
+    0.0,
+    0.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"overrideValues\":[" + bad_items.join(",") + "]",
+  )
+  let i2 = sk_test_symbol_instance(
+    "L_MANY",
+    "LIM",
+    "Many Items",
+    0.0,
+    60.0,
+    100.0,
+    50.0,
+    ",\"scale\":1,\"overrideValues\":[" + many.join(",") + "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive([master], [i1, i2], true),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(
+    sk_test_count_lossy(imported.lossy, "sketch_symbol_override_name_invalid"),
+    5,
+    msg=imported.lossy.join(" | "),
+  )
+  assert_eq(
+    sk_test_count_lossy(imported.lossy, "sketch_symbol_override_limit_exceeded"),
+    1,
+  )
+}
+
+///|
+test "sketch: master override 索引节点上限上报" {
+  let sb = StringBuilder()
+  sb.write_string("{\"layers\":[")
+  let mut i = 0
+  while i < 20001 {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(
+      "{\"_class\":\"rectangle\",\"do_objectID\":\"N" +
+      i.to_string() +
+      "\",\"name\":\"n\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}}",
+    )
+    i = i + 1
+  }
+  sb.write_string("]}")
+  let master = @json.parse(sb.to_string()) catch {
+    _ => fail("索引限额 fixture JSON 非法")
+  }
+  let lossy : Array[String] = []
+  let _ = sk_override_index_master(master, lossy, "Index Limit")
+  assert_eq(
+    sk_test_count_lossy(lossy, "sketch_symbol_override_limit_exceeded"),
+    1,
+    msg=lossy.join(" | "),
+  )
+}
+
+///|
+test "sketch: 展开实例子层 layout/flow 编辑触发 detach" {
+  let sub = sk_test_group_layer(
+    "SGRP",
+    "Sub",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [sk_test_symbol_text("ST", "Sub Text", 0.0, 0.0, 100.0, 40.0, 12.0, "Sub")],
+  )
+  let master = sk_test_symbol_master(
+    "M_SIG",
+    "SIG",
+    "Sig Master",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [sub],
+  )
+  let inst = sk_test_symbol_instance(
+    "ISIG",
+    "SIG",
+    "Sig Instance",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1",
+  )
+  let data = sk_test_symbol_archive([master], [inst], true)
+  // layout 编辑（未改文本/几何表面字段）也必须改变签名。
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let g = match sk_find_node_by_name(doc, "Sub") {
+    Some(n) => n
+    None => fail("缺少 Sub")
+  }
+  let _ = doc.update_node(g.id, fn(n) {
+    {
+      ..n,
+      layout: Some({
+        dir: Horizontal,
+        gap: 0.0,
+        justify: Start,
+        padding: { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 },
+      }),
+    }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(patched.lossy, "sketch_symbol_detached"))
+  // flow 编辑同样必须改变签名（flow 不在 write_node_json 投影里）。
+  let imported2 = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("二次导入失败：" + e)
+  }
+  let doc2 = imported2.project.artboards.get("sk_board_0").unwrap().doc
+  let g2 = match sk_find_node_by_name(doc2, "Sub") {
+    Some(n) => n
+    None => fail("二次导入缺少 Sub")
+  }
+  imported2.project.flows.push({
+    from: "sk_board_0",
+    to: "sk_board_0",
+    trigger: "tap:" + g2.id,
+    transition: "push",
+  })
+  let patched2 = match sketch_patch_export(data, imported2.project) {
+    Ok(r) => r
+    Err(e) => fail("flow 补丁失败：" + e)
+  }
+  assert_true(sk_test_has_lossy(patched2.lossy, "sketch_symbol_detached"))
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page2 = match arch2.json("pages/PAGE_SCREEN.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(page2.contains("\"destinationArtboardID\":\"ART1\""), msg=page2)
 }

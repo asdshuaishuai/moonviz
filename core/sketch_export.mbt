@@ -100,7 +100,22 @@ fn sk_paragraph_alignment(align : String) -> Int {
 ///|
 fn sk_text_attrs_json(style : NodeStyle) -> String {
   let bold = style.font_weight == "bold" || style.font_weight == "semibold"
-  let font_name = if bold { "Inter-SemiBold" } else { "Inter" }
+  let italic = style.font_style == "italic"
+  // font_style 必须随导出回写：detach 用 sk_export_node 物化子层，
+  // 不写 Inter-Italic 会在 export→import 往返中静默丢斜体。
+  // 常规体斜体必须保留连字符（Inter-Italic），否则 Sketch 按
+  // PostScript 名查找字体失败。
+  let font_name = if bold {
+    if italic {
+      "Inter-SemiBoldItalic"
+    } else {
+      "Inter-SemiBold"
+    }
+  } else if italic {
+    "Inter-Italic"
+  } else {
+    "Inter"
+  }
   let line = style.font_size * style.line_height
   "{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"" +
   font_name +
@@ -418,6 +433,10 @@ fn sk_export_node(
       frame +
       ",\"hasClickThrough\":false" +
       group_layout +
+      ",\"style\":" +
+      // layerStyle/color override 允许任意目标，Group/Frame 的 fill/stroke/
+      // opacity 必须在 detach/直接导出时落盘，否则会被静默丢弃。
+      sk_style_json(node.style, warnings, lossy, node.name) +
       ",\"layers\":[" +
       children.join(",") +
       "]" +
