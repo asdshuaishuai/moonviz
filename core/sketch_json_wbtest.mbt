@@ -4309,6 +4309,80 @@ test "sketch: text 的 fillColor 别名落到 text_color" {
 }
 
 ///|
+test "sketch: text 上的 layerStyle fill 映射 text_color，边框明确不支持" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let border = sk_test_color(0.2, 0.2, 0.8)
+  let layer_style = "{\"do_objectID\":\"LS_TXT\",\"name\":\"LS Text\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    red +
+    "}],\"borders\":[{\"isEnabled\":true,\"thickness\":2,\"color\":" +
+    border +
+    "}],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":0.8}}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    layer_style +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_LST",
+    "LST",
+    "LayerStyle Text Master",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [
+      sk_test_symbol_text(
+        "TLS",
+        "TLS Text",
+        0.0,
+        0.0,
+        100.0,
+        40.0,
+        12.0,
+        "TLS",
+      ),
+    ],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_LST",
+    "LST",
+    "LayerStyle Text Instance",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("TLS_layerStyle", "LS_TXT") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "TLS Text") {
+    Some(n) => n
+    None => fail("缺少 TLS Text")
+  }
+  assert_eq(n.style.text_color, "#ff0000")
+  assert_eq(n.style.opacity, 0.8)
+  // Text 不渲染描边；layerStyle 的 border 不能静默写进 style.stroke。
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_symbol_override_unsupported",
+    ),
+  )
+  assert_eq(n.style.stroke, "none")
+}
+
+///|
 test "sketch: 补丁按 font_style 回写 italic 字体名" {
   let data = sk_test_archive_custom(
     sk_test_symbol_text(

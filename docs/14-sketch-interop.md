@@ -228,7 +228,7 @@ Symbols 页）的 master。
 | `fillColor` | 任意 | 非 Text → `style.fill`；Text → `style.text_color`（Text 不读 fill，避免静默无效） |
 | `color:<part>` | 任意 | `fill-0`→`style.fill`，但目标为 `text` 时写 `style.text_color`（官方图稿用 `<textOID>_color:fill-0` 表达文本颜色）；`border-0`→`style.stroke`（应用期要求有效样式已有边框，否则 `unsupported(no border to recolor)`）；其它 part/下标 → `unsupported` |
 | `textStyle` | `text` | shared text style UUID → `font_size` / `text_color` / `font_weight` / `font_style` / `text_align`；id 不在 shared text styles → `style_missing`，同 id 多处不同内容 → `style_ambiguous` |
-| `layerStyle` | 任意 | shared layer style UUID → `fill` / `stroke` / `stroke_width` / `opacity`；id 仅在 text 容器命中且目标是 text 时按 textStyle 规则应用文本字段；可映射字段应用后，若同时存在多填充/渐变/图案/阴影/模糊/虚线/混合模式等未映射字段记 `partial`，完全没有可应用字段记 `unsupported` |
+| `layerStyle` | 任意 | shared layer style UUID → `fill` / `stroke` / `stroke_width` / `opacity`；Text 目标把 fill 落到 `text_color`、border 记 `unsupported(text has no border)`；id 仅在 text 容器命中且目标是 text 时按 textStyle 规则应用文本字段；可映射字段应用后，若同时存在多填充/渐变/图案/阴影/模糊/虚线/混合模式等未映射字段记 `partial`，完全没有可应用字段记 `unsupported` |
 | `symbolID` | `symbolInstance` | 非空字符串，经 `sk_oid_norm` 查本档 masters 换主；与自身 master 相同是合法 no-op；目标缺失 → `swap_master_missing`，实例仍按原 master 展开，但其下父帧 override 不套旧 master |
 | `blendMode:<part>` / `opacity:<part>` / `imageResizeBehavior` | — | `unsupported`（NodeStyle 的 blend/opacity 是节点级） |
 | 其它后缀 | — | `unsupported(unknown attribute)` |

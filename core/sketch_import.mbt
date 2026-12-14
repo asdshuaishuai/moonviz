@@ -971,7 +971,7 @@ fn sk_import_layer(
   // 在各自分支/这里落位。缩放块之前应用，保证字号/描边只被 gs 乘一次。
   match ov_attrs {
     Some(a) => {
-      style = sk_override_apply_style(a, style, ov_text_alpha, name, lossy)
+      style = sk_override_apply_style(a, style, ov_text_alpha, cls, name, lossy)
       if cls == "text" {
         match a.text {
           Some(t) => text = t

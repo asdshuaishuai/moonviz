@@ -1190,20 +1190,38 @@ fn sk_override_apply_style(
   attrs : SkOvAttrs,
   style : NodeStyle,
   text_alpha : Double,
+  cls : String,
   name : String,
   lossy : Array[String],
 ) -> NodeStyle {
   let mut s = style
   match attrs.style_fill {
-    Some(v) => s = { ..s, fill: v }
+    // Text 只读 text_color；layerStyle 的 fill 对 Text 按文本颜色落位。
+    Some(v) => if cls == "text" {
+      s = { ..s, text_color: v }
+    } else {
+      s = { ..s, fill: v }
+    }
     None => ()
   }
   match attrs.style_stroke {
-    Some(v) => s = { ..s, stroke: v }
+    Some(v) => if cls == "text" {
+      sk_ov_note(
+        lossy,
+        "sketch_symbol_override_unsupported",
+        name,
+        attrs.raws.join(","),
+        "text has no stroke",
+      )
+    } else {
+      s = { ..s, stroke: v }
+    }
     None => ()
   }
   match attrs.style_stroke_width {
-    Some(v) => s = { ..s, stroke_width: v }
+    Some(v) => if cls != "text" {
+      s = { ..s, stroke_width: v }
+    }
     None => ()
   }
   match attrs.style_opacity {
@@ -1243,13 +1261,26 @@ fn sk_override_apply_style(
     None => ()
   }
   match attrs.fill {
-    Some(v) => s = { ..s, fill: v }
+    Some(v) => if cls == "text" {
+      s = { ..s, text_color: v }
+    } else {
+      s = { ..s, fill: v }
+    }
     None => ()
   }
   match attrs.stroke {
     Some(v) =>
-      // border-0 只改色：有效样式（含 layerStyle）没有边框时不做无源改色。
-      if attrs.stroke_requires_border && s.stroke == "none" {
+      // Text 不渲染描边；border-0 在 Text 上无可落字段，明确上报。
+      if cls == "text" {
+        sk_ov_note(
+          lossy,
+          "sketch_symbol_override_unsupported",
+          name,
+          attrs.raws.join(","),
+          "text has no border",
+        )
+      } else if attrs.stroke_requires_border && s.stroke == "none" {
+        // border-0 只改色：有效样式（含 layerStyle）没有边框时不做无源改色。
         sk_ov_note(
           lossy,
           "sketch_symbol_override_unsupported",
