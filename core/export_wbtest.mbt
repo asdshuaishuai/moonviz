@@ -969,3 +969,160 @@ test "export_react: 容器与 bitmap opacity 输出" {
   let react = p.export_react()
   assert_eq(count_needle(react, "opacity:0.5"), 2, msg=react)
 }
+
+///|
+/// 回归：SVG 此前只在 Rect 上写 transform/filter，容器/文本/图片的
+/// rotate/flip/blur/shadow 被静默忽略，节点级 blend 从未渲染。
+test "export_svg：容器/文本/图片 transform+filter+blend" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="fx", width=400.0, height=300.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let box = {
+        ..Node::make("box", Frame),
+        width: Fixed(200.0),
+        height: Fixed(120.0),
+        x: Fixed(20.0),
+        y: Fixed(20.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FFFFFF",
+          rotate: 30.0,
+          flip: "h",
+          blur: 2.0,
+          shadow: "e1",
+          blend: "multiply",
+        },
+      }
+      let _ = a.doc.insert_node(box, "root")
+      let kid = {
+        ..Node::make("kid", Rect),
+        width: Fixed(40.0),
+        height: Fixed(20.0),
+        x: Fixed(10.0),
+        y: Fixed(10.0),
+        style: { ..NodeStyle::default(), fill: "#000000" },
+      }
+      let _ = a.doc.insert_node(kid, "box")
+      let txt = {
+        ..Node::make("txt", Text),
+        width: Fixed(180.0),
+        height: Fixed(30.0),
+        x: Fixed(20.0),
+        y: Fixed(180.0),
+        text: "Rotated",
+        style: {
+          ..NodeStyle::default(),
+          rotate: 15.0,
+          flip: "v",
+          blur: 1.0,
+          blend: "screen",
+        },
+      }
+      let _ = a.doc.insert_node(txt, "root")
+      let img = {
+        ..Node::make("img", Image),
+        width: Fixed(100.0),
+        height: Fixed(80.0),
+        x: Fixed(250.0),
+        y: Fixed(160.0),
+        text: "https://example.com/a.png",
+        style: { ..NodeStyle::default(), rotate: 10.0, blur: 1.0 },
+      }
+      let _ = a.doc.insert_node(img, "root")
+    }
+    None => assert_true(false)
+  }
+  let svg = match p.export_svg(artboard=ab) {
+    Ok(s) => s
+    Err(e) => {
+      assert_true(false, msg=e)
+      ""
+    }
+  }
+  assert_true(
+    svg.contains("<g id=\"n_box\" data-kind=\"frame\" style=\"mix-blend-mode:multiply\">"),
+    msg=svg,
+  )
+  assert_true(svg.contains("filter=\"url(#fx_box)\""), msg=svg)
+  assert_true(svg.contains("scale(-1,1)"), msg=svg)
+  assert_true(svg.contains("rotate(30"), msg=svg)
+  assert_true(
+    svg.contains("<g id=\"n_txt\" data-kind=\"text\" style=\"mix-blend-mode:screen\">"),
+    msg=svg,
+  )
+  assert_true(svg.contains("filter=\"url(#blur_txt)\""), msg=svg)
+  assert_true(svg.contains("rotate(15"), msg=svg)
+  assert_true(svg.contains("filter=\"url(#blur_img)\""), msg=svg)
+  assert_true(svg.contains("rotate(10"), msg=svg)
+}
+
+///|
+/// 回归：React 导出此前丢字体粗细/对齐/行高/字距/描边宽度/虚线/阴影/
+/// 旋转/翻转/节点 blend，且非 Text 形状上的文字（按钮标签）整段丢失。
+test "export_react：样式补全、隐藏跳过、形状标签与图片背景" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="rq")
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let btn = {
+        ..Node::make("rq_btn", Rect),
+        width: Fixed(120.0),
+        height: Fixed(44.0),
+        x: Fixed(10.0),
+        y: Fixed(10.0),
+        text: "Sign In",
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FFFFFF",
+          text_color: "#111111",
+          font_weight: "600",
+          text_align: "center",
+          line_height: 2.0,
+          tracking: 0.02,
+          stroke: "#000000",
+          stroke_width: 2.0,
+          stroke_dash: "dashed",
+          shadow: "e1",
+          rotate: 15.0,
+          flip: "h",
+          blend: "multiply",
+        },
+      }
+      let _ = a.doc.insert_node(btn, "root")
+      let hidden = {
+        ..Node::make("rq_hidden", Rect),
+        width: Fixed(50.0),
+        height: Fixed(20.0),
+        text: "HIDDEN",
+        style: { ..NodeStyle::default(), visible: false },
+      }
+      let _ = a.doc.insert_node(hidden, "root")
+      let img = {
+        ..Node::make("rq_img", Image),
+        width: Fixed(100.0),
+        height: Fixed(80.0),
+        x: Fixed(200.0),
+        y: Fixed(100.0),
+        text: "https://example.com/a.png",
+      }
+      let _ = a.doc.insert_node(img, "root")
+    }
+    None => assert_true(false)
+  }
+  let tsx = p.export_react()
+  assert_true(tsx.contains("fontWeight:'600'"), msg=tsx)
+  assert_true(tsx.contains("textAlign:'center'"), msg=tsx)
+  assert_true(tsx.contains("lineHeight:2"), msg=tsx)
+  assert_true(tsx.contains("letterSpacing:'0.28px'"), msg=tsx)
+  assert_true(tsx.contains("border:'2px dashed #000000'"), msg=tsx)
+  assert_true(tsx.contains("drop-shadow("), msg=tsx)
+  assert_true(tsx.contains("transform:'scaleX(-1) rotate(15deg)'"), msg=tsx)
+  assert_true(tsx.contains("mixBlendMode:'multiply'"), msg=tsx)
+  assert_true(tsx.contains("Sign In"), msg=tsx)
+  assert_false(tsx.contains("HIDDEN"), msg=tsx)
+  assert_true(
+    tsx.contains("backgroundImage:url(\"https://example.com/a.png\")"),
+    msg=tsx,
+  )
+}

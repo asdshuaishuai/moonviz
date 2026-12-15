@@ -792,6 +792,15 @@ fn react_paint_list(n : Node, tokens : DesignTokens) -> PaintList {
 ///|
 fn react_needs_layers(n : Node, tokens : DesignTokens) -> Bool {
   let vis = react_paint_list(n, tokens).visible()
+  // 自由路径的 fill 必须逐层裁剪：clipPath 若挂在外层 div 会把描边
+  // 覆盖层也裁掉；改为每个 paint 层各自携带同一 clip。
+  let is_path = match n.kind {
+    Rect => n.style.path != ""
+    _ => false
+  }
+  if is_path && vis.length() > 0 {
+    return true
+  }
   if vis.length() > 1 {
     return true
   }
@@ -807,12 +816,21 @@ fn react_needs_layers(n : Node, tokens : DesignTokens) -> Bool {
 ///|
 /// 单层 paint → 绝对定位层 div 的 style。每层独立 background/opacity/
 /// blend，图片自带 size/repeat——不再把多层合并进一个 backgroundImage。
-fn react_paint_layer_style(p : Paint, radius : Double) -> String {
+fn react_paint_layer_style(
+  p : Paint,
+  radius : Double,
+  clip_path~ : String = "",
+) -> String {
   let parts : Array[String] = [
     "position:'absolute'", "left:0", "top:0", "right:0", "bottom:0",
   ]
   if radius > 0.0 {
     parts.push("borderRadius:\{radius.to_int()}")
+  }
+  if clip_path != "" {
+    parts.push(
+      "clipPath:'path(\"" + react_prop_escape(clip_path) + "\")'",
+    )
   }
   match p.kind {
     PaintSolid =>
@@ -859,9 +877,18 @@ fn write_react_paint_layers(
   indent : Int32,
 ) -> Unit {
   let pad = repeat_str("  ", indent)
+  let clip = match n.kind {
+    Rect =>
+      if n.style.path != "" {
+        n.style.path
+      } else {
+        ""
+      }
+    _ => ""
+  }
   for p in react_paint_list(n, tokens).visible().iter() {
     sb.write_string(
-      "\{pad}<div style={{\{react_paint_layer_style(p, n.style.corner_radius)}}} />\n",
+      "\{pad}<div style={{\{react_paint_layer_style(p, n.style.corner_radius, clip_path=clip)}}} />\n",
     )
   }
 }
@@ -903,6 +930,47 @@ fn write_react_path_stroke(
 }
 
 ///|
+fn react_image_css(n : Node) -> String {
+  if has_url_prefix(n.text) {
+    "backgroundImage:url(\"" +
+    react_prop_escape(n.text) +
+    "\"),backgroundSize:'cover',backgroundRepeat:'no-repeat',backgroundPosition:'center'"
+  } else {
+    "background:'#EEF0F4',boxShadow:'inset 0 0 0 1px #D5DAE3'"
+  }
+}
+
+///|
+/// 非 Text 形状上的文字（按钮标签 / 输入占位）：与 SVG 一样垂直居中，
+/// 水平按 text_align 对齐到 12px 内边距。
+fn write_react_shape_label(
+  sb : StringBuilder,
+  n : Node,
+  tokens : DesignTokens,
+  indent : Int32,
+) -> Unit {
+  let pad = repeat_str("  ", indent)
+  let justify = match n.style.text_align {
+    "center" => "center"
+    "right" => "flex-end"
+    _ => "flex-start"
+  }
+  let parts : Array[String] = [
+    "position:'absolute'", "left:0", "right:0", "top:0", "bottom:0",
+    "display:'flex'", "alignItems:'center'",
+    "justifyContent:'" + justify + "'",
+    "paddingLeft:12", "paddingRight:12", "pointerEvents:'none'",
+  ]
+  let typ = react_text_only_style(n, tokens)
+  if typ != "" {
+    parts.push(typ)
+  }
+  sb.write_string(
+    "\{pad}<span style={{\{jstr8(parts, ",")}}}>\{jsx_text_escape(n.text)}</span>\n",
+  )
+}
+
+///|
 fn write_react_node(
   sb : StringBuilder,
   doc : Document,
@@ -912,6 +980,15 @@ fn write_react_node(
   tokens : DesignTokens,
 ) -> Unit {
   let pad = repeat_str("  ", indent)
+  // 隐藏节点在 SVG 中整棵子树不渲染；React 同样跳过，避免导出多出
+  // 只在设计稿里隐藏、实现里却出现的元素。
+  match doc.nodes.get(id) {
+    Some(n) =>
+      if !n.style.visible {
+        return
+      }
+    None => ()
+  }
   match (doc.nodes.get(id), layout.rect_of(id)) {
     (Some(n), Some(r)) => {
       let style = "position:'absolute',left:\{r.x.to_int()},top:\{r.y.to_int()},width:\{r.width.to_int()},height:\{r.height.to_int()}"
@@ -935,15 +1012,12 @@ fn write_react_node(
           extra_style + ",isolation:'isolate'"
         }
       }
-      // 自由路径：CSS clip-path 把 paint 层裁成轮廓；描边用内联 SVG 覆盖层。
-      if has_path {
+      if n.kind is Image {
+        let img_css = react_image_css(n)
         extra_style = if extra_style == "" {
-          "clipPath:'path(\"" + react_prop_escape(n.style.path) + "\")'"
+          img_css
         } else {
-          extra_style +
-          ",clipPath:'path(\"" +
-          react_prop_escape(n.style.path) +
-          "\")'"
+          extra_style + "," + img_css
         }
       }
       let full_style = if extra_style != "" {
@@ -970,7 +1044,8 @@ fn write_react_node(
             )
           }
         _ =>
-          if n.children.length() == 0 && !layers && !has_path {
+          if n.children.length() == 0 && !layers && !has_path &&
+            n.text == "" {
             sb.write_string(
               "\{pad}<div data-id=\"\{n.id}\" style={{\{full_style}}} />\n",
             )
@@ -983,6 +1058,15 @@ fn write_react_node(
             }
             if has_path && n.style.stroke != "none" {
               write_react_path_stroke(sb, n, r, tokens, indent + 1)
+            }
+            if n.text != "" {
+              let is_image = match n.kind {
+                Image => true
+                _ => false
+              }
+              if !is_image {
+                write_react_shape_label(sb, n, tokens, indent + 1)
+              }
             }
             for cid in n.children.iter() {
               write_react_node(sb, doc, cid, layout, indent + 1, tokens)
@@ -1192,15 +1276,36 @@ fn react_text_css(parts : Array[String], n : Node, tokens : DesignTokens) -> Uni
 
 ///|
 /// 文字自身的样式（无 fill/边框/圆角）；用于多层 paint 的 Text 内层 span。
-fn react_text_only_style(n : Node, tokens : DesignTokens) -> String {
-  let parts : Array[String] = []
+fn react_text_typography(parts : Array[String], n : Node, tokens : DesignTokens) -> Unit {
   if n.style.font_size != 14.0 {
     parts.push("fontSize:\{n.style.font_size.to_int()}")
   }
   react_text_css(parts, n, tokens)
+  if n.style.font_weight != "normal" && n.style.font_weight != "" {
+    parts.push("fontWeight:'" + react_prop_escape(n.style.font_weight) + "'")
+  }
   if n.style.font_style == "italic" {
     parts.push("fontStyle:'italic'")
   }
+  if n.style.text_align != "left" && n.style.text_align != "" {
+    parts.push("textAlign:'" + react_prop_escape(n.style.text_align) + "'")
+  }
+  if n.style.line_height != 1.5 {
+    parts.push("lineHeight:" + paint_num(n.style.line_height))
+  }
+  if n.style.tracking != 0.0 {
+    parts.push(
+      "letterSpacing:'" +
+      paint_num(n.style.tracking * n.style.font_size) +
+      "px'",
+    )
+  }
+}
+
+///|
+fn react_text_only_style(n : Node, tokens : DesignTokens) -> String {
+  let parts : Array[String] = []
+  react_text_typography(parts, n, tokens)
   jstr8(parts, ",")
 }
 
@@ -1218,21 +1323,71 @@ fn react_style(
   if !path_shape && n.style.corner_radius > 0 {
     parts.push("borderRadius:\{n.style.corner_radius.to_int()}")
   }
-  if n.style.font_size != 14.0 {
-    parts.push("fontSize:\{n.style.font_size.to_int()}")
-  }
-  react_text_css(parts, n, tokens)
+  react_text_typography(parts, n, tokens)
   if !path_shape && n.style.stroke != "none" && n.style.stroke != "" {
+    let sw = if n.style.stroke_width > 0.0 {
+      n.style.stroke_width
+    } else {
+      1.0
+    }
+    let dash = match n.style.stroke_dash {
+      "dashed" => "dashed"
+      "dotted" => "dotted"
+      _ => "solid"
+    }
     parts.push(
-      "border:'1px solid " +
+      "border:'" +
+      paint_num(sw) +
+      "px " +
+      dash +
+      " " +
       react_prop_escape(tokens.resolve_color(n.style.stroke)) +
       "'",
     )
   }
-  // 容器/bitmap 的节点透明度与 SVG 渲染面一致（React 的 div/span 都把
-  // opacity 作用到子树）。
+  // 节点级透明度与 SVG 一致（div/span 的 opacity 作用于子树）。
   if n.style.opacity != 1.0 {
     parts.push("opacity:\{n.style.opacity}")
+  }
+  // 阴影/模糊：SVG 用 filter（e1/e2/e3 的 dy/std/alpha 与这里同源）。
+  let filters : Array[String] = []
+  if n.style.blur > 0.0 {
+    filters.push("blur(" + paint_num(n.style.blur) + "px)")
+  }
+  if n.style.shadow != "none" {
+    let (dx, dy, std, op) = shadow_token_params(n.style.shadow)
+    filters.push(
+      "drop-shadow(" +
+      paint_num(dx) +
+      "px " +
+      paint_num(dy) +
+      "px " +
+      paint_num(std * 2.0) +
+      "px rgba(0,0,0," +
+      paint_num(op) +
+      "))",
+    )
+  }
+  if filters.length() > 0 {
+    parts.push("filter:'" + filters.join(" ") + "'")
+  }
+  // flip 左乘 rotate：CSS 函数列表右到左作用，写 flip 在前即先旋转后镜像。
+  let transforms : Array[String] = []
+  match n.style.flip {
+    "h" => transforms.push("scaleX(-1)")
+    "v" => transforms.push("scaleY(-1)")
+    "both" => transforms.push("scale(-1,-1)")
+    _ => ()
+  }
+  if n.style.rotate != 0.0 {
+    transforms.push("rotate(" + paint_num(n.style.rotate) + "deg)")
+  }
+  if transforms.length() > 0 {
+    parts.push("transform:'" + transforms.join(" ") + "'")
+    parts.push("transformOrigin:'center'")
+  }
+  if n.style.blend != "normal" && n.style.blend != "" {
+    parts.push("mixBlendMode:'" + react_prop_escape(n.style.blend) + "'")
   }
   jstr8(parts, ",")
 }

@@ -111,7 +111,26 @@ fn render_node(
           if container && n.style.opacity != 1.0 {
             sb.write_string(" opacity=\"\{n.style.opacity}\"")
           }
+          // 节点级 blend 统一在外层 <g>（叶子元素的背景/描边/文字一起混合）。
+          // 容器 transform/filter 放进内层 wrapper：外层 g 留给 HTML 导出
+          // 的 hover/active CSS transform，避免 CSS 覆盖 rotate 属性。
+          if n.style.blend != "normal" {
+            sb.write_string(
+              " style=\"mix-blend-mode:\{xml_attr_escape(n.style.blend)}\"",
+            )
+          }
           sb.write_string(">")
+          let container_fx = container &&
+            (n.style.shadow != "none" ||
+              n.style.blur > 0.0 ||
+              n.style.flip != "none" ||
+              n.style.rotate != 0.0)
+          if container_fx {
+            sb.write_string("<g")
+            write_shape_filter(sb, n, ns)
+            write_shape_transform(sb, n, r)
+            sb.write_string(">")
+          }
           // issue #22：radius=999 只在方形节点上是圆；非方形必须钳制为
           // min(r, min(w,h)/2) 并同时输出 rx/ry，否则 SVG 各自半边钳制
           // 产出极端椭圆（420×40 搜索框 rx=210/ry=20）。
@@ -131,8 +150,19 @@ fn render_node(
               // 图片透明度统一由内层 <g> 承载（与容器一致作用于 image/
               // 占位整块），Rect/Text 仍走元素级 opacity。
               let img_op = n.style.opacity
-              if img_op != 1.0 {
-                sb.write_string("<g opacity=\"\{img_op}\">")
+              let img_needs_wrap = img_op != 1.0 ||
+                n.style.shadow != "none" ||
+                n.style.blur > 0.0 ||
+                n.style.flip != "none" ||
+                n.style.rotate != 0.0
+              if img_needs_wrap {
+                sb.write_string("<g")
+                if img_op != 1.0 {
+                  sb.write_string(" opacity=\"\{img_op}\"")
+                }
+                write_shape_filter(sb, n, ns)
+                write_shape_transform(sb, n, r)
+                sb.write_string(">")
               }
               // text 承载 src：http(s)/data URL → 真 <image>（圆角裁剪）；
               // 空/非 URL → 占位渲染（浅灰底 + 山形/太阳图标）
@@ -169,7 +199,7 @@ fn render_node(
                   )
                 }
               }
-              if img_op != 1.0 {
+              if img_needs_wrap {
                 sb.write_string("</g>")
               }
             }
@@ -192,8 +222,10 @@ fn render_node(
                 if !container && n.style.opacity != 1.0 {
                   sb.write_string(" opacity=\"\{n.style.opacity}\"")
                 }
-                write_shape_filter(sb, n, ns)
-                write_shape_transform(sb, n, r)
+                if !container {
+                  write_shape_filter(sb, n, ns)
+                  write_shape_transform(sb, n, r)
+                }
                 if paints.needs_blend() {
                   sb.write_string(" style=\"isolation:isolate\"")
                 }
@@ -250,8 +282,10 @@ fn render_node(
                 if !container && n.style.opacity != 1.0 {
                   sb.write_string(" opacity=\"\{n.style.opacity}\"")
                 }
-                write_shape_filter(sb, n, ns)
-                write_shape_transform(sb, n, r)
+                if !container {
+                  write_shape_filter(sb, n, ns)
+                  write_shape_transform(sb, n, r)
+                }
                 sb.write_string("/>")
               }
               }
@@ -273,6 +307,13 @@ fn render_node(
                 if n.style.font_style == "italic" {
                   sb.write_string(" font-style=\"italic\"")
                 }
+                if !container {
+                  if n.style.opacity != 1.0 {
+                    sb.write_string(" opacity=\"\{n.style.opacity}\"")
+                  }
+                  write_shape_filter(sb, n, ns)
+                  write_shape_transform(sb, n, r)
+                }
                 sb.write_string(
                   " fill=\"\{svg_paint_ref_t(n.style.text_color, n.id, ns, tok)}\">\{xml_escape(n.text)}</text>",
                 )
@@ -281,6 +322,9 @@ fn render_node(
           }
           for cid in n.children.iter() {
             render_node(sb, doc, cid, layout, surface~, frame~, ns~, node_ids~, tok~)
+          }
+          if container_fx {
+            sb.write_string("</g>")
           }
           sb.write_string("</g>")
         }
@@ -329,6 +373,8 @@ fn render_text_node(
   if n.style.opacity != 1.0 {
     sb.write_string(" opacity=\"\{n.style.opacity}\"")
   }
+  write_shape_filter(sb, n, ns)
+  write_shape_transform(sb, n, r)
   if lines.length() == 1 {
     sb.write_string(">\{xml_escape(lines[0])}</text>")
   } else {
