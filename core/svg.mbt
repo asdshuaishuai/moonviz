@@ -41,7 +41,8 @@ pub fn render_svg(
     "<style>text{font-family:-apple-system,'SF Pro Text','PingFang SC','Segoe UI',Roboto,sans-serif}</style>",
   )
   // Paint 栈 defs：solid 无 def；linear/radial N-stop、image pattern 在此注册。
-  let defs = collect_paint_defs(doc, tok, ns)
+  // layout 参与 path 节点的渐变坐标空间（userSpaceOnUse，见 R9）。
+  let defs = collect_paint_defs(doc, tok, ns, layout)
   if defs != "" {
     sb.write_string(defs)
   }
@@ -208,7 +209,9 @@ fn render_node(
                 Rect => true
                 _ => false
               }
-              if is_rect && n.style.path != "" {
+              // 非法/退化 path 是 lenient ingest 的合法状态：渲染回退节点矩形，
+              // 不新增返回通道（R1；诊断只由 lint/critique 读 path_debts）。
+              if is_rect && path_geometry_ok(n.style.path) {
                 render_path_shape(sb, n, r, ns, tok)
               } else {
               // Frame / Group / Rect
@@ -434,7 +437,7 @@ fn svg_kind_of(n : Node) -> String {
     Rect => true
     _ => false
   }
-  if is_rect && n.style.path != "" {
+  if is_rect && path_geometry_ok(n.style.path) {
     return "path"
   }
   match n.kind {
@@ -609,20 +612,55 @@ fn svg_ns_tag(id : String) -> String {
 
 ///|
 /// 遍历文档收集 paint defs：N-stop 渐变、image tile pattern、blur 滤镜。
+/// path 节点的渐变以 userSpaceOnUse 注册（坐标 = 节点局部 0..w/0..h），
+/// rect/text 仍走 objectBoundingBox 且输出字节不变（R9）。
 fn collect_paint_defs(
   doc : Document,
   tok : DesignTokens,
   ns : String,
+  layout : SolvedLayout,
 ) -> String {
   let sb = StringBuilder()
   for id in doc.nodes.keys() {
     match doc.get(id) {
       None => ()
       Some(n) => {
+        let is_path = match n.kind {
+          Rect => path_geometry_ok(n.style.path)
+          _ => false
+        }
+        let (pw, ph) = if is_path {
+          match layout.rect_of(id) {
+            Some(r) => (r.width, r.height)
+            None => (0.0, 0.0)
+          }
+        } else {
+          (0.0, 0.0)
+        }
         let list = svg_paint_list(n.style.fill, tok)
-        collect_list_defs(sb, list, id, ns, tok, text=false)
+        collect_list_defs(
+          sb,
+          list,
+          id,
+          ns,
+          tok,
+          text=false,
+          path_space=is_path,
+          w=pw,
+          h=ph,
+        )
         let text_list = svg_paint_list(n.style.text_color, tok)
-        collect_list_defs(sb, text_list, id, ns, tok, text=true)
+        collect_list_defs(
+          sb,
+          text_list,
+          id,
+          ns,
+          tok,
+          text=true,
+          path_space=false,
+          w=0.0,
+          h=0.0,
+        )
       }
     }
   }
@@ -662,9 +700,18 @@ fn collect_list_defs(
   ns : String,
   tok : DesignTokens,
   text~ : Bool,
+  path_space~ : Bool,
+  w~ : Double,
+  h~ : Double,
 ) -> Unit {
   let vis = list.visible()
-  let legacy_single = list.legacy_single_gradient()
+  // path 节点的渐变必须用索引 id + userSpaceOnUse；legacy 单渐变 id/坐标
+  // 是 rect/text 的既有字节契约，不得被 path 复用。
+  let legacy_single = if path_space {
+    false
+  } else {
+    list.legacy_single_gradient()
+  }
   if text {
     // 文字色只消费首个可见 paint
     if vis.length() > 0 {
@@ -677,6 +724,9 @@ fn collect_list_defs(
         tok,
         text=true,
         legacy_single~,
+        path_space~,
+        w~,
+        h~,
       )
     }
   } else {
@@ -690,6 +740,9 @@ fn collect_list_defs(
         tok,
         text=false,
         legacy_single~,
+        path_space~,
+        w~,
+        h~,
       )
     }
   }
@@ -705,6 +758,9 @@ fn collect_paint_def(
   tok : DesignTokens,
   text~ : Bool,
   legacy_single~ : Bool,
+  path_space~ : Bool,
+  w~ : Double,
+  h~ : Double,
 ) -> Unit {
   match p.kind {
     PaintSolid => ()
@@ -738,22 +794,50 @@ fn collect_paint_def(
         let y2 = (0.5 + 0.5 * rad_sin(rad)).to_string()
         let x1 = (0.5 - 0.5 * rad_cos(rad)).to_string()
         let y1 = (0.5 - 0.5 * rad_sin(rad)).to_string()
-        sb.write_string(
-          "<linearGradient id=\"" +
-          id +
-          "\" x1=\"" +
-          x1 +
-          "\" y1=\"" +
-          y1 +
-          "\" x2=\"" +
-          x2 +
-          "\" y2=\"" +
-          y2 +
-          "\">",
-        )
+        if path_space {
+          // 局部 0..w/0..h 的 userSpaceOnUse：角度向量按节点尺寸展开。
+          sb.write_string(
+            "<linearGradient id=\"" +
+            id +
+            "\" gradientUnits=\"userSpaceOnUse\" x1=\"" +
+            paint_num((0.5 - 0.5 * rad_cos(rad)) * w) +
+            "\" y1=\"" +
+            paint_num((0.5 - 0.5 * rad_sin(rad)) * h) +
+            "\" x2=\"" +
+            paint_num((0.5 + 0.5 * rad_cos(rad)) * w) +
+            "\" y2=\"" +
+            paint_num((0.5 + 0.5 * rad_sin(rad)) * h) +
+            "\">",
+          )
+        } else {
+          sb.write_string(
+            "<linearGradient id=\"" +
+            id +
+            "\" x1=\"" +
+            x1 +
+            "\" y1=\"" +
+            y1 +
+            "\" x2=\"" +
+            x2 +
+            "\" y2=\"" +
+            y2 +
+            "\">",
+          )
+        }
       } else {
         sb.write_string("<radialGradient id=\"" + id + "\"")
-        if !legacy_single {
+        if path_space {
+          let dim = if w < h { w } else { h }
+          sb.write_string(
+            " gradientUnits=\"userSpaceOnUse\" cx=\"" +
+            paint_num(p.cx * w) +
+            "\" cy=\"" +
+            paint_num(p.cy * h) +
+            "\" r=\"" +
+            paint_num(p.radius * dim) +
+            "\"",
+          )
+        } else if !legacy_single {
           sb.write_string(
             " cx=\"" +
             paint_num(p.cx) +
@@ -802,8 +886,25 @@ fn collect_paint_def(
 }
 
 ///|
+/// 路径可否作为矢量绘制：语法合法且至少有一段可绘制几何（R1/R5）。
+/// 非法/退化 path（lenient ingest 保留的原始串）在渲染层回退节点矩形。
+fn path_geometry_ok(d : String) -> Bool {
+  // R1：只有 trim 空或小写 none 清除 path；其余非空串一律进入校验。
+  let t = d.trim()
+  if t == "" || t == "none" {
+    return false
+  }
+  match vec_path_validate(d) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+///|
 /// 自由路径节点：局部坐标 path，套 translate(x y) 组后按节点框输出。
 /// 多 paint 栈/渐变/图片填充/描边与矩形同语义；圆角对路径不生效。
+/// 所有可见 paint 层复用同一 d（R8/R9），填充显式 fill-rule=nonzero；
+/// 图片填充用 path 作 clipPath（clip-rule=nonzero），圆角永不参与。
 fn render_path_shape(
   sb : StringBuilder,
   n : Node,
@@ -824,19 +925,45 @@ fn render_path_shape(
   let paints = svg_paint_list(n.style.fill, tok)
   let vis = paints.visible()
   if paints.needs_stack() {
+    // 合成组与矩形栈同规则：层间混合必须在隔离组内求值（R9）。
+    sb.write_string("<g")
+    if paints.needs_blend() {
+      sb.write_string(" style=\"isolation:isolate\"")
+    }
+    sb.write_string(">")
     for i in 0..<vis.length() {
       write_paint_layer(sb, vis[i], lr, 0.0, n.id, i, ns, tok, path_d=d)
     }
     if n.style.stroke != "none" {
       write_stroke_rect(sb, n, lr, 0.0, tok, path_d=d)
     }
+    sb.write_string("</g>")
   } else {
+    // 单层快路径：solid 或单个 legacy 渐变。渐变 def 已按 path 的
+    // userSpaceOnUse 注册，这里固定引用索引 id（不走 legacy g_<tag>）。
     let fill = if vis.length() == 0 {
       "none"
     } else {
-      svg_paint_ref(n.style.fill, n.id, ns, tok)
+      match vis[0].kind {
+        PaintSolid => xml_attr_escape(vis[0].color)
+        PaintLinear | PaintRadial =>
+          "url(#" +
+          svg_paint_def_id(n.id, 0, ns, text=false, legacy_single=false) +
+          ")"
+        PaintImage => "none"
+      }
     }
-    sb.write_string("<path d=\"" + xml_attr_escape(d) + "\" fill=\"" + fill + "\"")
+    // 填充与描边分成两个 path：描边恒为 fill=none 的同一 d（R9），
+    // 与 React 的内联 SVG 层序一致。
+    if fill != "none" {
+      sb.write_string(
+        "<path d=\"" +
+        xml_attr_escape(d) +
+        "\" fill=\"" +
+        fill +
+        "\" fill-rule=\"nonzero\"/>",
+      )
+    }
     if n.style.stroke != "none" {
       let sw = if n.style.stroke_width > 0.0 {
         n.style.stroke_width
@@ -844,7 +971,9 @@ fn render_path_shape(
         1.0
       }
       sb.write_string(
-        " stroke=\"" +
+        "<path d=\"" +
+        xml_attr_escape(d) +
+        "\" fill=\"none\" stroke=\"" +
         xml_attr_escape(tokens_resolve(tok, n.style.stroke)) +
         "\" stroke-width=\"" +
         sw.to_string() +
@@ -854,8 +983,8 @@ fn render_path_shape(
         Some(da) => sb.write_string(" stroke-dasharray=\"" + da + "\"")
         None => ()
       }
+      sb.write_string("/>")
     }
-    sb.write_string("/>")
   }
   sb.write_string("</g></g>")
 }
@@ -888,28 +1017,54 @@ fn write_paint_layer(
     PaintImage => {
       let tag = svg_ns_tag(node_id) + "_" + index.to_string() + ns
       if p.fit == "tile" {
-        sb.write_string(
-          "<rect x=\"" +
-          r.x.to_string() +
-          "\" y=\"" +
-          r.y.to_string() +
-          "\" width=\"" +
-          r.width.to_string() +
-          "\" height=\"" +
-          r.height.to_string() +
-          "\" rx=\"" +
-          rr.to_string() +
-          "\" ry=\"" +
-          rr.to_string() +
-          "\" fill=\"url(#pat_" +
-          tag +
-          ")\"" +
-          alpha_attr +
-          blend_attr +
-          "/>",
-        )
+        if is_path {
+          sb.write_string(
+            "<path d=\"" +
+            xml_attr_escape(path_d) +
+            "\" fill=\"url(#pat_" +
+            tag +
+            ")\" fill-rule=\"nonzero\"" +
+            alpha_attr +
+            blend_attr +
+            "/>",
+          )
+        } else {
+          sb.write_string(
+            "<rect x=\"" +
+            r.x.to_string() +
+            "\" y=\"" +
+            r.y.to_string() +
+            "\" width=\"" +
+            r.width.to_string() +
+            "\" height=\"" +
+            r.height.to_string() +
+            "\" rx=\"" +
+            rr.to_string() +
+            "\" ry=\"" +
+            rr.to_string() +
+            "\" fill=\"url(#pat_" +
+            tag +
+            ")\"" +
+            alpha_attr +
+            blend_attr +
+            "/>",
+          )
+        }
       } else {
-        let (par, clip_attr, clip_close) = if rr > 0.0 {
+        // path 的图片填充必须由 path 自身裁剪：节点外框 rect 会露出
+        // 轮廓外的图片像素（R9）。clipPath 里的 path 写 clip-rule=nonzero。
+        let (par0, clip_attr, clip_close) = if is_path {
+          let cid = "imgfill_" + tag
+          (
+            "xMidYMid slice",
+            " clip-path=\"url(#" + cid + ")\"",
+            "<clipPath id=\"" +
+            cid +
+            "\"><path d=\"" +
+            xml_attr_escape(path_d) +
+            "\" clip-rule=\"nonzero\"/></clipPath>",
+          )
+        } else if rr > 0.0 {
           let cid = "imgfill_" + tag
           (
             "xMidYMid slice",
@@ -917,23 +1072,19 @@ fn write_paint_layer(
             "<clipPath id=\"" +
             cid +
             "\">" +
-            (if is_path {
-              "<path d=\"" + xml_attr_escape(path_d) + "\"/>"
-            } else {
-              "<rect x=\"" +
-              r.x.to_string() +
-              "\" y=\"" +
-              r.y.to_string() +
-              "\" width=\"" +
-              r.width.to_string() +
-              "\" height=\"" +
-              r.height.to_string() +
-              "\" rx=\"" +
-              rr.to_string() +
-              "\" ry=\"" +
-              rr.to_string() +
-              "\"/>"
-            }) +
+            "<rect x=\"" +
+            r.x.to_string() +
+            "\" y=\"" +
+            r.y.to_string() +
+            "\" width=\"" +
+            r.width.to_string() +
+            "\" height=\"" +
+            r.height.to_string() +
+            "\" rx=\"" +
+            rr.to_string() +
+            "\" ry=\"" +
+            rr.to_string() +
+            "\"/>" +
             "</clipPath>",
           )
         } else {
@@ -943,7 +1094,7 @@ fn write_paint_layer(
           "fill" => "xMidYMid slice"
           "fit" => "xMidYMid meet"
           "stretch" => "none"
-          _ => par
+          _ => par0
         }
         if clip_close != "" {
           sb.write_string(clip_close)
@@ -976,7 +1127,7 @@ fn write_paint_layer(
           xml_attr_escape(path_d) +
           "\" fill=\"" +
           xml_attr_escape(p.color) +
-          "\"" +
+          "\" fill-rule=\"nonzero\"" +
           alpha_attr +
           blend_attr +
           "/>",
@@ -1012,26 +1163,39 @@ fn write_paint_layer(
         text=false,
         legacy_single=false,
       )
-      sb.write_string(
-        "<rect x=\"" +
-        r.x.to_string() +
-        "\" y=\"" +
-        r.y.to_string() +
-        "\" width=\"" +
-        r.width.to_string() +
-        "\" height=\"" +
-        r.height.to_string() +
-        "\" rx=\"" +
-        rr.to_string() +
-        "\" ry=\"" +
-        rr.to_string() +
-        "\" fill=\"url(#" +
-        id +
-        ")\"" +
-        alpha_attr +
-        blend_attr +
-        "/>",
-      )
+      if is_path {
+        sb.write_string(
+          "<path d=\"" +
+          xml_attr_escape(path_d) +
+          "\" fill=\"url(#" +
+          id +
+          ")\" fill-rule=\"nonzero\"" +
+          alpha_attr +
+          blend_attr +
+          "/>",
+        )
+      } else {
+        sb.write_string(
+          "<rect x=\"" +
+          r.x.to_string() +
+          "\" y=\"" +
+          r.y.to_string() +
+          "\" width=\"" +
+          r.width.to_string() +
+          "\" height=\"" +
+          r.height.to_string() +
+          "\" rx=\"" +
+          rr.to_string() +
+          "\" ry=\"" +
+          rr.to_string() +
+          "\" fill=\"url(#" +
+          id +
+          ")\"" +
+          alpha_attr +
+          blend_attr +
+          "/>",
+        )
+      }
     }
   }
 }

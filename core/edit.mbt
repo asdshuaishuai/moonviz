@@ -231,8 +231,43 @@ fn is_edit_key(k : String) -> Bool {
 }
 
 ///|
+/// 节点 kind 的规范名（写错误 path_requires_rect:<kind> 用）。
+fn edit_kind_name(kind : NodeKind) -> String {
+  match kind {
+    Frame => "frame"
+    Group => "group"
+    Rect => "rect"
+    Text => "text"
+    Image => "image"
+  }
+}
+
+///|
+/// update 词表中的数值字段（R2：严格整串解析，不允许前缀解析）。
+fn edit_is_numeric_key(k : String) -> Bool {
+  match k {
+    "w"
+    | "h"
+    | "radius"
+    | "opacity"
+    | "font_size"
+    | "rotate"
+    | "blur"
+    | "line"
+    | "tracking"
+    | "stroke_width"
+    | "gap"
+    | "padding" => true
+    _ => false
+  }
+}
+
+///|
 /// 人类编辑：key=value 批量更新节点属性。
 /// 支持键：w h text fill text_color stroke radius opacity font_size weight path
+///
+/// 原子性（R1/R4）：所有校验在 update_node 之前完成，任一失败返回 Err
+/// 且文档零变更；path 是 hard surface（严格解析 + 非退化 + 仅 Rect）。
 pub fn Project::edit_node(
   self : Project,
   artboard~ : String,
@@ -242,13 +277,18 @@ pub fn Project::edit_node(
   match self.artboards.get(artboard) {
     None => Err("unknown_artboard: \{artboard}")
     Some(ab) => {
-      if !ab.doc.has(node_id) {
-        return Err("unknown_node: \{node_id}")
+      let node = match ab.doc.get(node_id) {
+        Some(n) => n
+        None => return Err("unknown_node: \{node_id}")
       }
+      let kind_name = edit_kind_name(node.kind)
+      let mut path_write = false
+      let mut path_kv_present = false
+      let mut size_mode_write = false
       // 未识别 key 显式拒绝（不落任何字段）——与 restyle 的 no_kv_pairs
       // 防御对称：typo 必须报错，而不是成功响应 + fields:0
       for kv in kvs.iter() {
-        let (raw_k, _) = kv
+        let (raw_k, v) = kv
         let k = normalize_edit_key(raw_k)
         if !is_edit_key(k) {
           return Err("mbt_operation_unknown_key:" + raw_k)
@@ -256,27 +296,107 @@ pub fn Project::edit_node(
         // motion 前置白名单校验（update 闭包返回 Node 不能报错——
         // 非法预设必须在进入闭包前拒绝）
         if k == "motion" {
-          let (_, v) = kv
           match validate_node_motion(v) {
             Ok(_) => ()
             Err(e) => return Err(e)
           }
         }
         if k == "fill" || k == "text_color" {
-          let (_, v) = kv
           match paint_canonical(v) {
             Ok(_) => ()
             Err(e) => return Err(e)
           }
         }
+        if k == "path" {
+          path_kv_present = true
+          let t = v.trim().to_owned()
+          if !(t == "" || t == "none") {
+            // R4：style.path 的唯一合法宿主是 kind=Rect（先于语法校验，
+            // 非 Rect 的类型错误优先于 offset 诊断）
+            match node.kind {
+              Rect => ()
+              _ => return Err("path_requires_rect:" + kind_name)
+            }
+            // R1/R2：严格语法 + 坐标范围 + 非退化
+            match vec_path_validate(t) {
+              Ok(_) => ()
+              Err(e) => return Err(e)
+            }
+            path_write = true
+          }
+        }
+        if k == "width_mode" || k == "height_mode" || k == "w" || k == "h" {
+          size_mode_write = true
+        }
+        if edit_is_numeric_key(k) {
+          if (k == "w" || k == "h") && (v == "fill" || v == "hug") {
+            // 尺寸模式简写（R6 的 Hug 限制在下面单独处理）
+          } else {
+            match vec_number_parse(v) {
+              Some(x) =>
+                // R7：尺寸硬写必须落在 size_is_valid 域内
+                if (k == "w" || k == "h") &&
+                  (x < 0.0 || x > SIZE_SANITY_LIMIT) {
+                  return Err("invalid_number:" + k)
+                }
+              None => return Err("invalid_number:" + k)
+            }
+          }
+        }
+      }
+      // R6 hard write：path 节点禁止 Hug（legacy hug+path 载入仍允许，
+      // 由债面报告）。判定必须与 k=v 顺序无关：取最终的 path 状态与最终的
+      // width/height 模式（w=hug/h=hug 简写与 width_mode/height_mode=hug 同权）。
+      let current_path = node.style.path.trim().to_owned()
+      let has_path_now = current_path != "" && current_path != "none"
+      let mut final_has_path = has_path_now
+      let mut final_w_hug = match node.width {
+        Hug => true
+        _ => false
+      }
+      let mut final_h_hug = match node.height {
+        Hug => true
+        _ => false
+      }
+      for kv in kvs.iter() {
+        let (raw_k, v) = kv
+        let k = normalize_edit_key(raw_k)
+        match k {
+          "path" => {
+            let t = v.trim()
+            final_has_path = !(t == "" || t == "none")
+          }
+          "w" => final_w_hug = v == "hug"
+          "width_mode" =>
+            if v == "hug" {
+              final_w_hug = true
+            } else if v == "fill" {
+              final_w_hug = false
+            }
+          "h" => final_h_hug = v == "hug"
+          "height_mode" =>
+            if v == "hug" {
+              final_h_hug = true
+            } else if v == "fill" {
+              final_h_hug = false
+            }
+          _ => ()
+        }
+      }
+      if (path_write || size_mode_write) &&
+        final_has_path &&
+        (final_w_hug || final_h_hug) {
+        return Err("path_size_unsupported:hug")
       }
       let applied : Array[String] = []
-      let _ = ab.doc.update_node(node_id, n => {
-        let mut cur = n
-        for kv in kvs.iter() {
+      let mut cur = node
+      for kv in kvs.iter() {
           let (raw_k, v) = kv
           let k = normalize_edit_key(raw_k)
-          let d = parse_double(v)
+          let d = match vec_number_parse(v) {
+            Some(x) => x
+            None => 0.0
+          }
           match k {
             // w/h 接受数字（Fixed）或 "fill"/"hug" 简写（与 @decl.fill/@decl.hug 同义）
             "w" => {
@@ -285,19 +405,26 @@ pub fn Project::edit_node(
                 "hug" => Hug
                 _ => Fixed(d)
               }
-              // 矢量节点跟框缩放：路径坐标是节点局部像素，改宽必须同步 x
-              if cur.style.path != "" && d > 0.0 {
+              // 矢量节点跟框缩放：路径坐标是节点局部像素，改宽必须同步 x。
+              // R6：同批写 path 时 path 按最终 frame 解释，不得二次放大。
+              if cur.style.path != "" && d > 0.0 && !path_kv_present {
                 let ow = match cur.width {
                   Fixed(x) => x
                   _ => 0.0
                 }
                 if ow > 0.0 && d != ow {
-                  cur = {
-                    ..cur,
-                    style: {
-                      ..cur.style,
-                      path: vec_scale_path(cur.style.path, d / ow, 1.0),
-                    },
+                  // R2：合法 path 缩放后越界必须原子失败；legacy 非法 path
+                  // 保持原样（由债面报告），不得因改宽而被拒绝。
+                  let valid = match vec_path_validate(cur.style.path) {
+                    Ok(_) => true
+                    Err(_) => false
+                  }
+                  match vec_scale_path_strict(cur.style.path, d / ow, 1.0) {
+                    Ok(p) => cur = { ..cur, style: { ..cur.style, path: p } }
+                    Err(e) =>
+                      if valid {
+                        return Err(e)
+                      }
                   }
                 }
               }
@@ -310,18 +437,22 @@ pub fn Project::edit_node(
                 "hug" => Hug
                 _ => Fixed(d)
               }
-              if cur.style.path != "" && d > 0.0 {
+              if cur.style.path != "" && d > 0.0 && !path_kv_present {
                 let oh = match cur.height {
                   Fixed(x) => x
                   _ => 0.0
                 }
                 if oh > 0.0 && d != oh {
-                  cur = {
-                    ..cur,
-                    style: {
-                      ..cur.style,
-                      path: vec_scale_path(cur.style.path, 1.0, d / oh),
-                    },
+                  let valid = match vec_path_validate(cur.style.path) {
+                    Ok(_) => true
+                    Err(_) => false
+                  }
+                  match vec_scale_path_strict(cur.style.path, 1.0, d / oh) {
+                    Ok(p) => cur = { ..cur, style: { ..cur.style, path: p } }
+                    Err(e) =>
+                      if valid {
+                        return Err(e)
+                      }
                   }
                 }
               }
@@ -453,9 +584,11 @@ pub fn Project::edit_node(
               cur = { ..cur, style: { ..cur.style, flip: f, }, }
               applied.push("flip")
             }
-            // 自由路径（SVG path data，节点局部坐标）；空串/none 清除
+            // 自由路径（SVG path data，节点局部坐标）；trim 空/none 清除。
+            // 严格校验已在前置 pass 完成（R1/R2/R4），这里只落值。
             "path" => {
-              let ps = if v == "none" { "" } else { v }
+              let t = v.trim().to_owned()
+              let ps = if t == "none" || t == "" { "" } else { t }
               cur = { ..cur, style: { ..cur.style, path: ps }, }
               applied.push("path")
             }
@@ -568,9 +701,8 @@ pub fn Project::edit_node(
               }
             _ => ()
           }
-        }
-        cur
-      })
+      }
+      let _ = ab.doc.update_node(node_id, _ => cur)
       self.revision = self.revision + 1
       Ok(
         "{\"ok\":true,\"op\":\"update\",\"node\":\"\{node_id}\",\"fields\":\{applied.length()}}",

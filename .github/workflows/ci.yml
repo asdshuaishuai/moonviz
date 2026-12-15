@@ -87,6 +87,12 @@ jobs:
           moon build --target native cli
           node scripts/check-platform-profiles.mjs
 
+      - name: Vector path doc parity (docs/15 ↔ code ↔ skills)
+        run: |
+          # docs/15 是 style.path 的唯一声明面；错误码/损失键/skill 链接
+          # 以文本锚点锁定（不锁行号），声明面与执行面任一漂移即红。
+          node scripts/check-vector-doc-parity.mjs
+
       - name: Setup Node 24 (wasm-gc + js-string builtins 断言需 ≥ 24)
         uses: actions/setup-node@v4
         with:

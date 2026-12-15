@@ -38,6 +38,17 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   Also available as MCP `import_sketch` /
   `export_sketch` / `patch_sketch` and SDK `@sdk.import_sketch` /
   `export_sketch` / `patch_sketch`.
+- **Vector path standard (v1)** — `NodeStyle.path` is now spelled out in
+  [`docs/15-vector-standard.md`](docs/15-vector-standard.md): the SVG subset
+  (`M/L/H/V/C/S/Q/T/A/Z`), strict decimal numbers with `|v|<=1e6`, canonical
+  `M/L/C/Z` at 4 decimals (trailing-zero trimming preserves magnitude:
+  `0.34` stays `0.34`), atomic hard-write errors (`path_invalid`,
+  `path_numeric_range`, `path_degenerate`, `path_requires_rect`,
+  `path_size_unsupported:hug` with order-independent final-state checks),
+  nonzero-only fill, and Sketch oval/compound-path mapping. v1 guarantees
+  vector geometry on SVG/HTML/React only; PNG/terminal/`RenderPlan` fall back
+  to the node bbox (PNG still applies `corner_radius` and the `#C8CDD6`
+  stroke-none edge — declared, not a promise).
 - **0.2.0 review fixes** —
   - Sketch patch write-back: truly empty pages no longer consume an imported
     artboard index (following pages keep their `sk_board_<n>` pairing and are
@@ -51,7 +62,7 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   - `generate_from_doc` now lands the declared `platform_class` canvas size and
     device tag on the generated artboard; `generate` / `generate_multi` accept
     optional `width` / `height` / `device_tag` and resize via `resize_canvas`.
-- Test matrix: default target 607 / `--target native` 634, all green.
+- Test matrix: default target 648 / `--target native` 675, all green.
 
 ## What's New in 0.2.0
 

@@ -89,6 +89,18 @@ test "login visual declaration" {
 5. `mbt check` 可重新构造 visual function 做验收，但不会成为另一份持久化页面。
 6. 节点 `id` 是人类与 Agent 的共同引用语言，不得无故改名。
 
+### 节点属性表（矢量路径相关）
+
+`NodeStyle` 的路径属性与声明面。**v1 只实现 `path`**；其余字段是 R6 的边界
+（见 [15-vector-standard.md](15-vector-standard.md) §0/§11.1），不得依赖。
+
+| 属性 | 类型 | 声明面 | v1 状态 |
+|---|---|---|---|
+| `path` | String（SVG path data 子集，节点局部像素） | `update path=`；canonical 输出 `path="…"` | **已实现**；仅 `kind=Rect`；空串/`none` 清除；严格校验原子失败 |
+| `path_frame_w` / `path_frame_h` | Double | 计划中的 `path_frame_w=` / `path_frame_h=` | **边界**（字段不存在）；当前读时按节点当前 `w/h` 解释 authored path |
+| `sketch_oid` | String（原始 `do_objectID`，未 sanitize） | 计划中的 `sketch_oid=` | **边界**（字段不存在）；补丁仍按 `sanitize_id("sk_"+oid)` 反查 |
+| `source_class` | String（rectangle/oval/shapePath/shapeGroup/text/image/group） | 计划中的 `source_class=` | **边界**（字段不存在）；Sketch 导出无法识别 oval 来源 |
+
 ## 视觉渲染链路
 
 MoonBit 编译器负责源码、类型与文档测试；它不负责生成视觉画布。Moonviz 的渲染链路固定为：

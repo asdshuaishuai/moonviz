@@ -24,6 +24,15 @@
   定义子树里的嵌套实例保持静态；自由路径（`shapePath` curvePoint / shapeGroup 并集）已按 SVG path 矢量往返，布尔差集/蒙版与约束仍按 `lossy` 上报并后置；fills[]（渐变/图片/多填充/每层 alpha·blend/disabled）已按 paint 栈完整往返。同时提供 MCP `import_sketch`/
   `export_sketch`/`patch_sketch` 与 SDK `@sdk.import_sketch`/`export_sketch`/
   `patch_sketch`。
+- **矢量路径规范（v1）**——`NodeStyle.path` 的唯一声明面是
+  [`docs/15-vector-standard.md`](docs/15-vector-standard.md)：SVG 子集
+  （`M/L/H/V/C/S/Q/T/A/Z`）、严格十进制（`|v|<=1e6`）、canonical `M/L/C/Z`
+  4 位小数（裁尾零不改变量级：`0.34` 仍是 `0.34`）、原子 hard write 错误码
+  （`path_invalid` / `path_numeric_range` / `path_degenerate` /
+  `path_requires_rect` / `path_size_unsupported:hug`，Hug 判定按最终状态、
+  与 k=v 顺序无关）、唯一 nonzero 填充，以及 Sketch oval/复合路径映射。
+  v1 只在 SVG/HTML/React 承诺矢量几何；PNG/终端/`RenderPlan` 按节点 bbox
+  降级（PNG 仍沿用 `corner_radius` 并补 `#C8CDD6` 边——已声明，不是承诺）。
 - **0.2.0 评审修复**——
   - Sketch 补丁回写：真正空白的页不再消耗导入画板序号（后续页保持
     `sk_board_<n>` 配对，不再被误判为删除）；新增组内/新增画板上的
@@ -34,7 +43,7 @@
   - `generate_from_doc` 按声明 `platform_class` 落画布尺寸与设备标签；
     `generate`/`generate_multi` 新增可选 `width`/`height`/`device_tag`，
     经 `resize_canvas` 强制对齐。
-- 测试矩阵：默认目标 607 / `--target native` 634，全绿。
+- 测试矩阵：默认目标 648 / `--target native` 675，全绿。
 
 ## 0.2.0 新特性
 

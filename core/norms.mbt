@@ -1457,3 +1457,188 @@ pub fn norm_visual_issues(
   }
   issues
 }
+
+// ---------------------------------------------------------------------------
+// 矢量规范诊断（docs/15）：只报不修，独立于 norm_issues 8 条上限。
+//
+// R5 的 rule 固定集合：
+//   vector_path_invalid            severity=error   语法/命令/参数错误
+//   vector_path_degenerate         severity=debt    无可绘制几何
+//   vector_path_out_of_frame       severity=warning 控制点 bbox 越出节点框
+//   vector_path_compound_same_winding severity=info 多子路径同向且 bbox 包含
+//   vector_path_paint_invalid      severity=error   可见 paint 含非有限值
+//   vector_path_size_unsupported   severity=debt    legacy Hug + path（R6）
+//
+// 写错误（path_invalid:<offset> / path_degenerate:<reason> 等）是 hard write
+// 的返回串，不是诊断 rule；两者前缀刻意不同。
+// ---------------------------------------------------------------------------
+
+///|
+pub(all) struct VectorIssue {
+  rule : String
+  severity : String
+  node_id : String
+  detail : String
+}
+
+///|
+fn vector_paint_non_finite(n : Node) -> Bool {
+  for p in PaintList::parse_load(n.style.fill).visible().iter() {
+    if p.alpha.is_nan() ||
+      p.alpha.is_inf() ||
+      p.angle.is_nan() ||
+      p.angle.is_inf() ||
+      p.cx.is_nan() ||
+      p.cx.is_inf() ||
+      p.cy.is_nan() ||
+      p.cy.is_inf() ||
+      p.radius.is_nan() ||
+      p.radius.is_inf() {
+      return true
+    }
+    for st in p.stops.iter() {
+      if st.offset.is_nan() ||
+        st.offset.is_inf() ||
+        st.alpha.is_nan() ||
+        st.alpha.is_inf() {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+/// 文档级矢量诊断（R5）。path 不并入 norm_issues；critique/lint 直接消费
+/// 本数组（数组顺序确定：按 doc.nodes.keys 遍历序，逐节点 invalid →
+/// degenerate → out_of_frame → compound → paint）。
+pub fn vector_issues(doc : Document, layout : SolvedLayout) -> Array[VectorIssue] {
+  let issues : Array[VectorIssue] = []
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      None => ()
+      Some(n) => {
+        let is_rect = match n.kind {
+          Rect => true
+          _ => false
+        }
+        let ptext = n.style.path.trim()
+        if !is_rect || ptext == "" || ptext == "none" {
+          continue
+        }
+        let d = n.style.path
+        let invalid : String? = match vec_path_validate(d) {
+          Ok(_) => None
+          Err(e) => Some(e)
+        }
+        match invalid {
+          Some(e) =>
+            if e.has_prefix("path_degenerate:") {
+              issues.push({
+                rule: "vector_path_degenerate",
+                severity: "debt",
+                node_id: id,
+                detail: e["path_degenerate:".length():e.length()].to_owned(),
+              })
+            } else if e.has_prefix("path_invalid:") {
+              issues.push({
+                rule: "vector_path_invalid",
+                severity: "error",
+                node_id: id,
+                detail: e["path_invalid:".length():e.length()].to_owned(),
+              })
+            } else if e.has_prefix("path_numeric_range:") {
+              issues.push({
+                rule: "vector_path_invalid",
+                severity: "error",
+                node_id: id,
+                detail: e["path_numeric_range:".length():e.length()].to_owned(),
+              })
+            } else {
+              issues.push({
+                rule: "vector_path_invalid",
+                severity: "error",
+                node_id: id,
+                detail: e,
+              })
+            }
+          None => {
+            // 控制点 bbox 对节点 solved 矩形比较；容差 stroke_width/2+1。
+            match layout.rect_of(id) {
+              Some(r) =>
+                if
+                  vec_path_out_of_frame(d, r.width, r.height, n.style.stroke_width) {
+                  issues.push({
+                    rule: "vector_path_out_of_frame",
+                    severity: "warning",
+                    node_id: id,
+                    detail: "control_bbox",
+                  })
+                }
+              None =>
+                issues.push({
+                  rule: "vector_path_frame_unknown",
+                  severity: "warning",
+                  node_id: id,
+                  detail: "solved_rect_missing",
+                })
+            }
+            if vec_path_compound_same_winding(d) {
+              issues.push({
+                rule: "vector_path_compound_same_winding",
+                severity: "info",
+                node_id: id,
+                detail: "same_winding_nested",
+              })
+            }
+          }
+        }
+        if vector_paint_non_finite(n) {
+          issues.push({
+            rule: "vector_path_paint_invalid",
+            severity: "error",
+            node_id: id,
+            detail: "non_finite",
+          })
+        }
+        let hug = match n.width {
+          Hug => true
+          _ =>
+            match n.height {
+              Hug => true
+              _ => false
+            }
+        }
+        if hug {
+          issues.push({
+            rule: "vector_path_size_unsupported",
+            severity: "debt",
+            node_id: id,
+            detail: "hug",
+          })
+        }
+      }
+    }
+  }
+  issues
+}
+
+///|
+/// lint/critique 同构 JSON 数组：`[{rule,severity,node,detail}]`，空集合为 `[]`。
+pub fn vector_issues_json(doc : Document, layout : SolvedLayout) -> String {
+  let items : Array[String] = []
+  for it in vector_issues(doc, layout).iter() {
+    items.push(
+      "{\"rule\":\"" +
+      json_escape(it.rule) +
+      "\",\"severity\":\"" +
+      json_escape(it.severity) +
+      "\",\"node\":\"" +
+      json_escape(it.node_id) +
+      "\",\"detail\":\"" +
+      json_escape(it.detail) +
+      "\"}",
+    )
+  }
+  "[" + items.join(",") + "]"
+}

@@ -91,7 +91,38 @@ solve(doc) → SolvedLayout { rects: Map[id, Rect], failures: [SolveFailure] }
 4. `<defs>` **elevation 阴影令牌**：`e1/e2/e3` 三档 `feDropShadow`（dy 2/6/16，stdDeviation 4/14/30，不透明度 0.10/0.14/0.18）——Material 风格高度系统，节点按 shadow 令牌引用；
 5. 节点树序 emit：容器先画、子节点覆盖；圆角矩形、文本（单行居中 baseline = `y + (h + font_size*0.7)/2`；多行按 `line_height * font_size` 行距推进首 baseline `y + font_size`，字距 `letter-spacing = tracking * font_size`）、描边、透明度、旋转/翻转/模糊/阴影按样式映射 SVG 属性；文本经 `xml_escape`。节点级 `blend` 统一写在外层 `<g>` 的 `mix-blend-mode`；容器 opacity 也在外层 `<g>`，其 rotate/flip/filter 放在内层 wrapper（外层留给 HTML 导出的 hover/active CSS transform，避免属性被覆盖）；Text/Image 的rotate/flip/blur/shadow 同样落到元素或内层 `<g>`。React 导出（`react_style`）分两条路径：单 paint 且 `alpha=1`/`blend=normal` 时单元素输出（实底 `background:'#hex'`，单渐变 `backgroundImage:linear/radial-gradient(...)`）；多 paint 或任一层为 image/`alpha≠1`/`blend≠normal` 时走 `write_react_paint_layers`，每层一个绝对定位 `<div>`（独立 `background`/`backgroundImage`、`opacity`、`mixBlendMode`，图片层带 `backgroundSize`/`backgroundRepeat`），外层 `isolation:'isolate'` 限定混合范围；自由路径的 clipPath 挂到每个 paint 层，避免裁掉描边覆盖层。React 与 SVG 同步输出字体粗细/斜体/对齐/行高/字距、描边宽度与虚线、阴影/模糊、rotate/flip、节点 blend；非 Text 形状上的文字渲染为居中/对齐标签，`visible=false` 整棵子树跳过，Image 以 `backgroundImage` 呈现。PNG/终端的 `RenderPlan` 仍是单 `CmdRect`，用 `PaintList::representative_color()` 平面降级（非 Goal：不做渐变光栅化）。
 
-SVG 是 Studio 画布、ddpView 查看器、`export-svg`、WASM SDK（`render_mbt`）的共同输出格式。
+**矢量路径（`style.path`）的边界**：v1 只在 SVG/HTML/React 上承诺 path 几何
+（同一 `d` 服务 solid/渐变/图片/tile 填充与描边，`fill-rule`/`clip-rule` 固定
+`nonzero`，细节见 [15-vector-standard.md](15-vector-standard.md)）。PNG 与终端
+对 path 节点按**节点 bbox 矩形降级**（不描轮廓、不裁剪）；PNG **仍沿用节点
+`corner_radius`**，且 `stroke=none` 仍补 `#C8CDD6` 边（R10 目标未实现），终端
+按平面矩形。`RenderPlan`
+仍发 `CmdRect`，`CmdPath` 与 `render_plan_report()`（含 `unsupported` 清单）
+在本轮**未实现**，因此宿主不能期待显示列表里出现路径几何。非法/退化 path 在
+SVG/HTML/React 一律回退节点矩形，`render_svg` 仍返回 `String`，不新增诊断通道；
+诊断由 `vector_issues` 单独报告。
+
+#### 3.1.1 矢量路径渲染（`style.path`）
+
+`style.path` 是节点局部像素的 SVG path data；规范声明面在
+[15-vector-standard.md](15-vector-standard.md)。渲染侧要点：
+
+1. **同一 `d` 服务所有可见 paint 层**：solid → `path d + fill`；linear/radial →
+   `path d + fill=url(#…)`；image → path 作 `clipPath` 后接 `<image>`（tile 用
+   `<pattern>`）；**禁止**用节点外框 rect 承载 path 填充，禁止无裁剪 image。
+2. **描边**是独立的 `path d` + `fill="none"` + `stroke` + `stroke-width` +
+   `stroke-dasharray`；`stroke=none` 不输出；`width ≤ 0` 按 `1.0`。
+3. **渐变坐标**：path 节点的 `collect_paint_defs` 走 `gradientUnits="userSpaceOnUse"`
+   （局部 `0..w/0..h`，取自 solved rect）；rect/text 节点保持既有
+   `objectBoundingBox` 输出，字节不变。
+4. **圆角不参与 path**：三端都不给 path 加 `borderRadius`/`rx`/`ry`。
+5. **混合**：`PaintList::needs_blend()` 时合成 `<g>` 写 `style="isolation:isolate"`，
+   与矩形栈同规则。
+6. **React**：path 节点用内联 `<svg viewBox="0 0 w h" preserveAspectRatio="none">`，
+   `clipPathUnits="userSpaceOnUse"`，填充 path 写 `fillRule="nonzero"`、裁剪 path 写
+   `clipRule="nonzero"`；**禁止** CSS `clip-path: path(...)`。
+7. **回退**：非法/退化 path（`vec_path_validate` 失败）按节点矩形绘制；
+   `render_svg` 不返回诊断。
 
 ### 3.2 像素 PNG 后端（playground/render2.mbt + png.mbt + deflate.mbt）
 
@@ -105,6 +136,7 @@ Document → solve() → 高分辨率 RGBA 帧缓冲（2x 超采样）
 - **帧缓冲 `HiResBuf`**：`FixedArray[Int]`（ARGB），尺寸 = 输出尺寸 × 超采样率（固定 ss=2），即像素密度 2 的内部画布；
 - **几何扫描**：圆角矩形扫描线填充（含每角半径）、描边；容器树序绘制、子覆盖父；
 - **填充边界**：paint 栈只取 `PaintList::representative_color()`（首个可见层的代表色）做平面填充，不做渐变光栅化、多 paint 合成或层 blend——SVG/React 才是 paint 栈的完整表达面；
+- **矢量路径**：`style.path` 不参与光栅化，按节点矩形 bbox 平面填充；**仍沿用节点 `corner_radius`**，且 `stroke=none` 时仍按 `#C8CDD6` 补边（R10 要求的“path 直角、stroke=none 不补边”尚未实现，属边界）；
 - **抗锯齿**：在 2x 缓冲上光栅化，再 2×2 盒式滤波 downscale——边缘平滑、圆角柔和；
 - **文字**：内置 5×7 位图字体，支持节点文本标注（终端外预览无字体依赖的关键）；
 - **压缩 `deflate.mbt`**：纯 MoonBit 的 DEFLATE fixed-Huffman 实现（vendored from mizchi/zlib，Apache-2.0），`png_encode_deflate` 输出的 PNG 比 store-mode 小 **5–20 倍**；
@@ -133,6 +165,13 @@ rt.hot_reload(decl)          // 更新声明文本，保留运行时状态
 ```
 
 任何后端（HTML Canvas / Skia / SVG / 终端 / OpenGL）都能消费同一份 RenderPlan——宿主编辑器接入时不必理解场景图，只需实现一个显示列表解释器。事件与渲染分离也让交互流（tap 跳转画板）在任意宿主一致复现。
+
+**路径边界**：`RenderPlan` 只有 `CmdRect`/`CmdText` 等既有命令，没有 `CmdPath`；
+path 节点在本轮仍以 bbox `CmdRect` 出现，legacy `render_plan()` 对含 path 的文档
+**不会**返回 `render_plan_unsupported`（该错误码是计划项，未实现）。
+`render_plan_report()` 与 `RenderPlanReport{plan,unsupported,protocol}` 也未落地；
+需要识别“该文档含 path、当前显示列表不足以表达”的宿主，只能自行检查
+`query_nodes` 的 `style.path` 或消费 `vector_issues`。
 
 ## 4. 交互流渲染
 
@@ -197,5 +236,6 @@ MoonBit 语言仍在快速演进，确实存在 minor 版本间行为差异的�
 - [02-mbtmd-format.md](02-mbtmd-format.md) `.mbt.md` 文法与声明 DSL
 - [03-scene-graph.md](03-scene-graph.md) 视觉文档模型
 - [04-layout-and-predicates.md](04-layout-and-predicates.md) 布局与谓词策略矩阵
+- [15-vector-standard.md](15-vector-standard.md) 矢量路径（`style.path`）规范
 - [06-render.md](06-render.md) 渲染后端设计
 - [09-rendering-ecosystem.md](09-rendering-ecosystem.md) MoonBit 绘制引擎生态调研

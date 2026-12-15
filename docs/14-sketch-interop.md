@@ -33,7 +33,8 @@
 > v1 仍未支持：库符号/`foreignSymbols`（无库文档本体；foreign shared
 > styles 仅作样式镜像索引）、master 定义点嵌套实例
 > 展开（静态保留）、Smart Layout/Flex 的**动态 resize 语义**（静态几何已映射为
-> `Frame` + `StackLayout`，见 §7.2.4）、布尔差集/蒙版（外接框降级）、
+> `Frame` + `StackLayout`，见 §7.2.4）、布尔差集/交集（外接框降级）与剪切蒙版的
+> **真实裁剪**（v1 只识别并整组 bbox 占位，见 §7.2.6）、
 > 角向/噪声渐变与图案平铺缩放（近似或跳过并上报）、约束迁移
 > （`sketch_constraint_lost`）、官方 golden fixtures。
 > 以下编号沿用原 v2 §7，作为字段参考。
@@ -100,9 +101,9 @@
 | `page` | 画板命名空间 | 结构 | 页面不是图层；板名 `<Page>/<Artboard>` |
 | `artboard` | `ArtboardMeta`（一板一 `Document`） | 高 | frame→宽高；背景色→板底；`isFlowHome`→`entry_board`（导出/补丁可回写） |
 | `group` | `Group` / `Frame` | 高 | `layers` 递归；`groupLayout` 可表达时升为 `Frame` + `StackLayout`（静态），否则保持 `Group` 绝对定位 |
-| `rectangle` / `oval` | `Rect` | 高 | 矩形+圆角精确；椭圆落正圆角半径 |
-| `shapePath` / `line` / `triangle` / `polygon` / `star` | `Rect` + `style.path` | 高 | curvePoint（含进出控制柄）→ SVG path（M/L/C/Z，节点局部像素）；开放/闭合、直线/贝塞尔精确；点级圆角未建模（`sketch_path_corner_radius`）；SVG 圆弧 A 命令按规范转三次贝塞尔（≤90° 分段） |
-| `shapeGroup` | `Rect` / `Rect` + `style.path` | 中 | 单 rectangle/oval 子图元且与组 frame 对齐 → 按该图元落 Rect（不报 lossy）；子层全为 curvePoint 且布尔 union（-1/0）→ 多子路径 `style.path`（nonzero 并集近似）；布尔差集/交集/蒙版/含 rect·oval 的多子层 → 外接框并上报 `sketch_shape_unsupported` |
+| `rectangle` / `oval` | `Rect` | 高 | 矩形+圆角精确；**`w==h` 的 oval 落 `corner_radius=w/2`（正圆）**；`w≠h` 的 oval 落四段三次贝塞尔闭合 `style.path`（kappa=0.5522847498，frame 即外接框，误差 <0.03%），**禁止** `min(w,h)/2` 胶囊近似；方形圆角矩形不得误判为 oval |
+| `shapePath` / `line` / `triangle` / `polygon` / `star` | `Rect` + `style.path` | 高 | curvePoint（含进出控制柄）→ SVG path（M/L/C/Z，节点局部像素）；开放/闭合、直线/贝塞尔精确；点级圆角未建模（`sketch_path_corner_radius`）；SVG 圆弧 A 命令按规范转三次贝塞尔（≤90° 分段）；零维 frame 按 curvePoint bbox 重建（见 §7.2.6） |
+| `shapeGroup` | `Rect` / `Rect` + `style.path` | 中 | 单 rectangle/oval 子图元且与组 frame 对齐（±0.5）→ 按该图元落 Rect（不报 lossy）；多子层且全部可轮廓化（curvePoint，或 radius=0 的 rectangle/oval）→ **保留 compound path**（子路径顺序/绕向，不拆节点、不做布尔 union）；含圆角 rectangle / 不可轮廓化子层 / 布尔差集·交集 → 外接框并上报 `sketch_shape_unsupported`；带剪切蒙版 → 整组 bbox 占位（见 §7.2.6） |
 | `text` | `Text` | 高 | 见 7.2.3 |
 | `bitmap` | `Image` | 中 | 解包位图；`Image.text` = base64 data URL |
 | `symbolMaster` | `Group` / `Frame`（定义点摊平） | 低 | 定义点子层递归导入；仅定义点上报 `sketch_symbol_flattened`，不建组件；`symbolID` 同时进全局索引 |
@@ -112,6 +113,9 @@
 | `MSImmutableFreeformGroupLayout` | 绝对定位 | 高 | 默认；不误报 Smart Layout lossy |
 | `MSImmutableInferredGroupLayout`（Smart Layout） | `Frame` + `StackLayout`（静态） | 中 | 轴决定 `dir`；`layoutAnchor` 是生长方向（Min=左→右/上→下、Middle=居中、Max=右→左/下→上），组框紧包时不影响静态几何，导入不保留；间距由子层 frame 推断；要求沿轴等距且落在组框内，否则回退 `Group` |
 | `MSImmutableFlexGroupLayout`（Flex Layout） | `Frame` + `StackLayout`（静态） | 中 | `flexDirection` 定轴；gap/四向 padding 由子层 frame 反推（与显式字段一致时等价）；`wrappingEnabled=true` 或几何不规整回退 `Group` |
+
+> `style.path` 的语法子集、严格数值、错误码、canonical 与渲染分派以
+> [15-vector-standard.md](15-vector-standard.md) 为准；本节只描述 Sketch 侧映射。
 
 #### 7.2.2 样式映射
 
@@ -133,9 +137,9 @@ Sketch `style` → `NodeStyle`：
 | `rotation` | `rotate` | 数值直传；方向以 fixture 实测校准（§7.8.5） |
 | `isFlippedHorizontal` / `isFlippedVertical` | `flip` | 四态 h/v/both/none；导出与补丁写回 booleans；与 rotate 组合时 flip 左乘 rotate（与 SVG 渲染一致） |
 | `isVisible=false` | `visible=false` | 保留节点，不渲染 |
-| `windingRule` | — | 单轮廓无影响；复合路径按 nonzero 处理（Sketch 默认 windingRule=1） |
-| `booleanOperation` | `style.path` 复合路径 | union（-1/0）子层合并为多子路径；差集/交集不建模 → `sketch_shape_unsupported` |
-| `clippingMask` | — | 不建模；shapeGroup 含蒙版时 `sketch_shape_unsupported` |
+| `windingRule` | — | v1 固定 nonzero：单轮廓无影响；复合路径按 nonzero 处理（Sketch 默认 windingRule=1），不读 evenodd |
+| `booleanOperation` | `style.path` 复合路径 | union（-1/0）且全部子层可轮廓化 → 多子路径（compound path，保留原顺序/绕向，不做真正 union）；差集/交集或不可轮廓化子层 → `sketch_shape_unsupported` |
+| `clippingMask` | — | 识别 `hasClippingMask`/`clippingMaskMode`，**不建模真实裁剪**：普通组/`shapeGroup` 整组降级为 bbox `Rect` 占位（`children=[]`，含蒙版层不导入）→ `sketch_clipping_mask_unsupported:<组名>` |
 
 颜色统一走 `#RRGGBB`（实底、渐变 stop、文本色同理），不写 8 位 hex（norms 与
 spec 只认 `#RRGGBB`）。填充层 alpha 留在 paint 栈内：solid 的 `color.alpha` ×
@@ -343,11 +347,16 @@ Symbols 页）的 master。
 
 | key | 触发 | v1 处理 |
 |---|---|---|
-| `sketch_shape_unsupported` | 布尔差集/交集、剪切蒙版，或含 rect/oval 的多子层 shapeGroup（union 多 curvePoint 子层已支持） | 外接框 Rect |
-| `sketch_path_corner_radius` | curvePoint 带 `cornerRadius>0` | 轮廓按尖角导入（点级圆角未建模） |
-| `sketch_path_export_unsupported` | `style.path` 不可解析或退化（有效点 <2） | 导出回落 rectangle |
-| `sketch_patch_path_unsupported` | 节点 `style.path` 为多子路径，或原稿图层不是 curvePoint/shapeGroup | 保留原稿 points，只回写其余字段 |
-| `sketch_path_compound_union` | 导出多子路径且正反 winding 混合（可能依赖 nonzero 挖洞） | shapeGroup 子层按 union 发射（洞被填实） |
+| `sketch_shape_unsupported` | 布尔差集/交集，或 shapeGroup 含无法轮廓化的子层（如圆角 rectangle、rect/oval 以外的未知类） | 外接框 Rect |
+| `sketch_clipping_mask_unsupported` | 普通组 / `shapeGroup` 带 `hasClippingMask` 或 `clippingMaskMode` | 整组 bbox `Rect` 占位（`children=[]`，子层与蒙版层都不导入）；detail 用**组名**，不是蒙版层名 |
+| `sketch_path_corner_radius` | curvePoint 带 `cornerRadius>0`（直连 path 与 shapeGroup 复合路径都查） | 轮廓按尖角导入（点级圆角未建模） |
+| `sketch_path_degenerate_frame` | path 类图层 frame 任一维为 0，或 frame 为正但轮廓退化（单点/零长） | 零维：按 curvePoint 真实 bbox 重建 frame（节点原点 = 原 frame 原点 + bbox min，保持绝对位置）；某维 bbox 为 0 但有可绘制段 → 该维置 `1 × scale`（顶层通常 1px）、坐标映射 0.5；无段 → 丢 path 落 Rect。正 frame 退化：丢 path 落 Rect |
+| `sketch_path_export_unsupported` | `style.path` 不可解析，或控制多边形判据退化（R5，非“点数 <2”） | 导出回落 rectangle |
+| `sketch_patch_path_unsupported` | 原稿图层不是 curvePoint/shapeGroup，或 shapeGroup 子层不是 curvePoint（rectangle/oval），或子路径数与子层数不匹配/无法逐子路径映射 | 保留原稿 layers/points，只回写其余字段（不重建 shapePath 子层） |
+| `sketch_patch_radius_unsupported` | shapeGroup 半径无唯一目标（多子层/无目标）、单 oval（组内或顶层）半径非隐式 `min(w,h)/2` | 不写组层 `fixedRadius`；顶层 oval 保留原稿 |
+| `sketch_patch_baseline_unknown` | 点级圆角 baseline 无法由原稿 points+frame 重算 | 不重写 points |
+| `sketch_patch_point_radius_lost` | 当前 path 点数变化/无法按索引映射，点级 `cornerRadius` 丢失 | 写 0 并上报 |
+| `sketch_path_compound_union` | 导出多子路径且正反 winding 混合（可能依赖 nonzero 挖洞） | shapeGroup 子层按 union 发射（洞被填实；不归一化绕向） |
 | ~~`sketch_gradient`~~ / ~~`sketch_pattern_fill`~~ / ~~`sketch_multi_fill`~~ | 已支持（N-stop 渐变 / 图案 image / 多 paint 栈） | paint 栈落地后不再触发（旧 helper `sk_note_fill_lossy` 已无调用点）。等价降级改报 `sketch_gradient_empty` / `sketch_gradient_single_stop` / `sketch_pattern_image_missing` / `sketch_pattern_transform` / `sketch_noise_fill` / `sketch_fill_unknown` |
 | `sketch_gradient_empty` | 渐变缺 `gradient` 结构或没有有效 stop | 跳过该层 |
 | `sketch_gradient_single_stop` | 渐变只有 1 个 stop | 跳过该层（无法构成渐变） |
@@ -524,6 +533,10 @@ detect(ZIP magic PK\x03\x04)
 - 克隆 id 只存在于 Project：补丁只分配原稿树 `sk_<oid>`/`sk_path_<path>`，
   克隆 id 不进入 `used_ids`，也不挤占定义点 id。
 - symbol 不建组件，因此没有 `symbol_` 组件 id。
+- **边界（v1）**：`NodeStyle` 没有 raw `sketch_oid` 字段；补丁只能靠
+  `sanitize_id("sk_" + do_objectID)` 反查。导入侧重复 node id 沿用既有 `_1`/`_2`
+  后缀规则；`sketch_duplicate_oid` 与“两轮导出/重导入 oid 多重集相等”的幂等
+  断言**未实现**。
 
 ### 7.4 识别（语义还原）
 
@@ -790,7 +803,7 @@ spec 与设备类 `text_floor` 的冲突由 `design_compliance` 平台维裁断�
 
 | 可回写（高保真） | 可回写（降级） | 不可回写 |
 |---|---|---|
-| 位置/尺寸/层级/顺序；`style.path`（shapePath/curvePoint 图层点集；含圆弧转三次） | 阴影（保留原稿，Project 档位不回写）；复合路径导出为 shapeGroup union | 布尔差集/交集/蒙版 |
+| 位置/尺寸/层级/顺序；`style.path`（shapePath/curvePoint 图层点集；含圆弧转三次） | 阴影（保留原稿，Project 档位不回写）；复合路径导出为 shapeGroup union | 布尔差集/交集；剪切蒙版的真实裁剪（只做 bbox 占位） |
 | 文本内容/字号/颜色/对齐（字重保留原稿；补丁、detach 与直接导出均按 `font_style` 回写斜体字体名） | 渐变/图案（按索引合并/追加；pattern image 需 data URL，disabled 原位保留） | Smart Layout/Flex 动态重排（静态几何可回写；detach 后 wrapper 自身 layout 可表达时回写 `groupLayout`） |
 | 实底填充/描边/圆角/透明度 | 符号子层（master 定义递归；展开实例仅在 detach 后以 group 子层回写，未编辑时保留 `symbolInstance`） | 多 run 富文本；组件识别替换 |
 | 显隐/旋转（模糊保留原稿）；既有 bitmap 换图（字节相同不重写、空 text 报 `sketch_patch_image_no_data`） | 约束（导出写 63，补丁保留原稿） | 实例展开内容的 symbol 元数据（未编辑时保留 `symbolInstance`；编辑（含 layout/flow）/增删子层后 detach 为 group） |
@@ -835,9 +848,10 @@ symbol swap 与嵌套路径 override 是**仅导入侧支持**：导入时按路
 | `ArtboardMeta` | `artboard` | frame、hasBackgroundColor/backgroundColor、isFlowHome（由 `entry_board` 决定）、layers |
 | `Frame`（非板根） | `group` | frame、layers、hasClickThrough=false；可表达时附 `groupLayout`（Inferred） |
 | `Group` | `group` | 同上 |
-| `Rect`（`style.path=""`） | `rectangle` | frame、fixedRadius、style |
-| `Rect`（`style.path` 单轮廓） | `shapePath` | frame、points、isClosed、pointRadiusBehaviour=1、style |
-| `Rect`（`style.path` 多子路径） | `shapeGroup` | 每子路径一个 `shapePath` 子层（booleanOperation=0 union）；组承载 style；点集按 frame 归一化 |
+| `Rect`（`style.path=""`，非正圆） | `rectangle` | frame、fixedRadius、style |
+| `Rect`（`style.path=""` 且 `w==h` + 满半径） | `oval` | `_class=oval`，**不写** `fixedRadius` |
+| `Rect`（`style.path` 单轮廓） | `shapePath` | frame、points、isClosed、pointRadiusBehaviour=1、style；退化（R5 控制多边形判据）回落 rectangle 并报 `sketch_path_export_unsupported` |
+| `Rect`（`style.path` 多子路径） | `shapeGroup` | 每子路径一个 `shapePath` 子层（booleanOperation=0 union）；组承载 style；点集按 frame 归一化；混合绕向报 `sketch_path_compound_union` |
 | `Text` | `text` | attributedString + style.textStyle + textBehaviour |
 | `Image` | `bitmap` | image ref、fillReplacesImage=false |
 | 组件实例 / Sketch symbol 实例 | `group` | 导入后实例就是普通 Group（克隆子层已展开）；不写 symbolID/overrideValues/scale，子层按各自节点类型（Text/Rect/Image/Group）发射 |
@@ -886,7 +900,7 @@ symbol swap 与嵌套路径 override 是**仅导入侧支持**：导入时按路
 | 容器/位图 opacity | ✅（节点 opacity 只取 `contextSettings.opacity`，fill alpha 留在 paint 栈） | ✅（`contextSettings.opacity`） | ✅（`contextSettings.opacity`） |
 | 阴影 | 忽略（lossy） | 不写（通用节点上报 `sketch_shadow_lossy`；Text 静默） | 保留原稿 |
 | 渐变/多填充/图片 | 完整 fills[]（N-stop、stop alpha、pattern image） | 完整 fills[]（solid/gradient/pattern、每层 alpha·blend、disabled；pattern image 需 data URL，否则跳过并报 `sketch_image_not_embedded`） | 按索引合并/追加；旧 disabled 原位保留，未知字段保留 |
-| 自由路径 | ✅ curvePoint → `style.path`（开放/闭合、直线/贝塞尔/圆弧转三次；点级圆角 lossy） | ✅ 单轮廓 `shapePath`；多子路径 `shapeGroup` union（差集不支持） | ✅ 按 `style.path` 重算 points/isClosed（多子路径保留原稿） |
+| 自由路径 | ✅ curvePoint → `style.path`（开放/闭合、直线/贝塞尔/圆弧转三次；点级圆角 lossy）；`w≠h` oval 落四段三次 path | ✅ 单轮廓 `shapePath`；多子路径 `shapeGroup` union（差集不支持；混合绕向报 `sketch_path_compound_union`）；`w==h` 正圆写 `_class=oval` | ✅ 按 `style.path` 重算 points/isClosed（多子路径保留原稿）；点级 `cornerRadius` 仅在 path 实质变化时重写，点数变化报 `sketch_patch_point_radius_lost` |
 | Smart Layout / Flex | 静态投影 `Frame`+`StackLayout`；不可表达回退 | 可表达时写 Inferred `groupLayout`，否则自由布局 | 布局可表达时回写（含 detach 后的实例 wrapper）；动态 resize 不迁移 |
 | 符号 | master 定义摊平 Group；实例按 master 展开（scale/路径感知 override（文本/图片/显隐/颜色/文本样式/图层样式/嵌套 swap）/背景）；签名在 spec 重着色后按后序 DFS 落定 | 普通 Group（不重建 symbol；italic 字体名随图层发射） | 未展开（无子层）或展开后子层签名未变 → 保留 `symbolInstance`；签名变化（编辑/增删子层，含 wrapper layout/flow）→ 扁平化 group + `sketch_symbol_detached` |
 | 位图 | 解包为 data URL；fill/border override 不支持（`unsupported`），opacity 生效 | 打包 data URL | ✅（含既有图换图；字节相同不重写） |
@@ -1020,7 +1034,12 @@ sketch-patch-b64 <base64(.sketch)> [board]  # 原稿 + 会话 Project 补丁回�
    flip 已映射并写回；阴影/模糊导入忽略或导出不写；角向/噪声/pattern
    transform 仍是 lossy；文本色渐变导出与画板根非单实色分别报
    `sketch_text_color_gradient` / `sketch_artboard_paint_unsupported`；
-4. 自由路径已建模为 `style.path`（curvePoint 互转；渲染/DSL/导出/补丁全链路）；剩余缺口是布尔差集/交集、剪切蒙版与 curvePoint 点级圆角；
+4. 自由路径已建模为 `style.path`（curvePoint 互转；渲染/DSL/导出/补丁全链路，
+   规范见 [15-vector-standard.md](15-vector-standard.md)）；`w≠h` oval 以四段三次
+   path 导入、`w==h` 保留正圆、剪切蒙版整组 bbox 占位、零维 frame 按 bbox 重建。
+   剩余缺口：布尔差集/交集（只报 `sketch_shape_unsupported`）、剪切蒙版真实裁剪、
+   curvePoint 点级圆角渲染、raw `sketch_oid`/`source_class` provenance 与两轮
+   oid 幂等；因此 `sketch_oval_as_shape_path` 不会发射（无来源标记）；
 5. Smart Layout（`MSImmutableInferredGroupLayout`）/ Flex（`MSImmutableFlexGroupLayout`）
    已做静态投影与可表达时的 Inferred 回写；动态 resize、Flex 换行与
    space-* 分布语义未映射；

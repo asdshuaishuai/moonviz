@@ -150,11 +150,23 @@ recursive layout audit and same-device-class artboard-size consistency ·
 `platform-variants <ab> platform_class=...` generates same-family variants ·
 `sketch-inspect-b64 <b64>` recognizes a .sketch without loading (device classes +
 `design_spec` draft + `spec_gaps` + `entry_board` + report-only component/state candidates) ·
-`sketch-import-b64 <b64>` imports a .sketch into the session (entry from `isFlowHome`) ·
+`sketch-import-b64 <b64>` imports a .sketch into the session (entry from `isFlowHome`;
+vector paths import as `style.path`, `w!=h` ovals become four-cubic Bezier paths,
+`w==h` ovals keep `corner_radius=w/2`, clipping-mask groups degrade to a bbox Rect
+with `sketch_clipping_mask_unsupported:<group>`, zero-dimension path frames are
+rebuilt from curvePoint bbox with `sketch_path_degenerate_frame`) ·
 `sketch-export-b64 [board]` exports the current project as a deterministic .sketch
-(optional board becomes `isFlowHome`) ·
+(single-subpath `style.path` → shapePath, multi-subpath → shapeGroup union,
+`w==h` full-radius Rect → `_class=oval`; mixed winding reports
+`sketch_path_compound_union`, degenerate paths fall back to rectangle with
+`sketch_path_export_unsupported`; v1 has no source_class/raw-oid provenance, so
+oval-derived paths are emitted as plain shapePath and `sketch_oval_as_shape_path`
+does not exist) ·
 `sketch-patch-b64 <b64> [board]` patches the original archive (unknown fields preserved;
-optional board rewrites `isFlowHome`, default keeps original) ·
+vector points are rewritten only when `style.path` actually changed, point
+`cornerRadius` is kept by index when the point count is stable and reported as
+`sketch_patch_point_radius_lost` otherwise, `sketch_patch_baseline_unknown` leaves
+points untouched, shapeGroup radius writes the unique rectangle child) ·
 MCP `import_sketch` / `export_sketch` / `patch_sketch` mirror the CLI (tool count 61) ·
 `theme <name>` (`light dark high_contrast sepia nord sunset apple apple_dark harmony harmony_dark vivid editorial playful`;
 aliases `ios`/`苹果` → apple, `鸿蒙`/`harmonyos` → harmony, plus a dark word → dark preset) ·
@@ -204,6 +216,22 @@ with `state_paint_unsupported`/`state_paint_multi_unsupported`.
 - `width_mode`/`height_mode` `hug|fill`; `w`/`h` also accept `fill`/`hug`
 - `x_mode`/`y_mode` `center|start`; `x=@decl.center`, `x=@decl.end(24)`
 - `name` renames a node (its carrier for interaction markers)
+
+Vector paths (`update <ab> <node> path=<d>`): `path` is SVG path data
+(`M L H V C S Q T A Z`, absolute or relative, implicit repeats) in node-local
+pixels; only `kind=Rect` accepts it (`path_requires_rect:<kind>` otherwise).
+Numbers are strict decimal (optional sign, fraction, exponent |e|<=308, finite;
+coordinate |v|<=1e6); `A` flags accept only 0/1 (compact `0110` is allowed),
+negative radii are rejected (not abs'd), rx/ry=0 degrades to a line. Empty or
+`none` clears. Validation is atomic: `path_invalid:<offset>`,
+`path_numeric_range:<offset>`, `path_degenerate:no_drawable_segment|zero_length`,
+`path_size_unsupported:hug`; a failed batch leaves the document unchanged.
+Canonical form is `M/L/C/Z` with 4-decimal numbers; closing straight segments are
+omitted. Filling is always nonzero; SVG/HTML/React render the same `d` through
+solid/gradient/image/tile paints, while PNG/terminal/RenderPlan fall back to the
+node bbox (no vector geometry). `place ... path=...` uses the same validation but
+is not transactional (a failed path can leave the inserted node). Full standard:
+`docs/15-vector-standard.md`.
 
 Interaction and state (mutating):
 `interact <ab> <node> <trigger> <action_spec>` ·
@@ -361,6 +389,8 @@ The render path is:
 ```
 
 Markdown is available as a source-reading view. It is never converted to HTML as the visual source of truth. SVG and RenderPlan are derived display outputs only.
+
+Vector `style.path` is rendered faithfully only by SVG/HTML/React. `RenderPlan` has no path command: path nodes still appear as a bbox `CmdRect`, and PNG/terminal also draw the node bbox (with the node's `corner_radius` still applied). `render_plan_report()`/`render_plan_unsupported` are not implemented in v1. Invalid or degenerate paths fall back to the node rectangle in SVG-like backends and are reported by the separate `vector_issues` diagnostics, not by `render_svg`.
 
 ## DDP
 

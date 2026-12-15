@@ -1097,3 +1097,119 @@ test "norms：选中态可辨识与选中色禁令（issue #23）" {
     msg="纯黑选中色必须被报：\{joined3}",
   )
 }
+
+///|
+/// R5：矢量诊断独立于 norm_issues（8 条上限、文本串）；rule/severity 固定，
+/// 空集合 envelope 为 []。
+test "R5: vector_issues 规则/严重度独立于 norm_issues" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="vec", width=200.0, height=200.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let bad = {
+        ..Node::make("v_bad", Rect),
+        width: Fixed(80.0),
+        height: Fixed(40.0),
+        style: { ..NodeStyle::default(), path: "M 0 0 L" },
+      }
+      let _ = a.doc.insert_node(bad, "root")
+      let deg = {
+        ..Node::make("v_deg", Rect),
+        width: Fixed(80.0),
+        height: Fixed(40.0),
+        style: { ..NodeStyle::default(), path: "M 0 0 Z" },
+      }
+      let _ = a.doc.insert_node(deg, "root")
+      let out = {
+        ..Node::make("v_out", Rect),
+        width: Fixed(60.0),
+        height: Fixed(40.0),
+        style: {
+          ..NodeStyle::default(),
+          path: "M -20 0 L 100 0 L 100 50 Z",
+        },
+      }
+      let _ = a.doc.insert_node(out, "root")
+      let comp = {
+        ..Node::make("v_comp", Rect),
+        width: Fixed(120.0),
+        height: Fixed(120.0),
+        style: {
+          ..NodeStyle::default(),
+          path: "M 0 0 L 100 0 L 100 100 L 0 100 Z M 20 20 L 80 20 L 80 80 L 20 80 Z",
+        },
+      }
+      let _ = a.doc.insert_node(comp, "root")
+      let hug = {
+        ..Node::make("v_hug", Rect),
+        width: Hug,
+        height: Fixed(40.0),
+        style: {
+          ..NodeStyle::default(),
+          path: "M 0 0 L 40 0 L 40 40 Z",
+        },
+      }
+      let _ = a.doc.insert_node(hug, "root")
+    }
+    None => assert_true(false)
+  }
+  let doc = p.artboards.get(ab).unwrap().doc
+  let layout = solve(doc)
+  let issues = vector_issues(doc, layout)
+  let rules : Map[String, String] = {}
+  for it in issues.iter() {
+    rules.set(it.rule, it.severity)
+  }
+  assert_eq(rules.get("vector_path_invalid"), Some("error"))
+  assert_eq(rules.get("vector_path_degenerate"), Some("debt"))
+  assert_eq(rules.get("vector_path_out_of_frame"), Some("warning"))
+  assert_eq(rules.get("vector_path_compound_same_winding"), Some("info"))
+  assert_eq(rules.get("vector_path_size_unsupported"), Some("debt"))
+  // path 不并入 norm_issues
+  for s in norm_issues(doc, layout).iter() {
+    assert_false(s.contains("vector_path"), msg=s)
+  }
+  let json = vector_issues_json(doc, layout)
+  assert_true(json.contains("\"rule\":\"vector_path_invalid\""), msg=json)
+  assert_true(json.contains("\"severity\":\"warning\""), msg=json)
+  // 空集合 envelope 合法：[] 而不是裸 join
+  let empty = Project::new()
+  let eid = empty.create_artboard(name="empty")
+  match empty.artboards.get(eid) {
+    Some(a) => {
+      let el = solve(a.doc)
+      assert_eq(vector_issues_json(a.doc, el), "[]")
+    }
+    None => assert_true(false)
+  }
+}
+
+///|
+/// R5：vector_issues 不受 norm_issues 8 条上限约束（独立数组/JSON）。
+test "R5: vector_issues 不截断到 8 条" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="vec8", width=200.0, height=400.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let mut i = 0
+      while i < 10 {
+        let id = "v8_" + i.to_string()
+        let n = {
+          ..Node::make(id, Rect),
+          width: Fixed(20.0),
+          height: Fixed(20.0),
+          y: Fixed(i.to_double() * 24.0),
+          style: { ..NodeStyle::default(), path: "M 0 0 L" },
+        }
+        let _ = a.doc.insert_node(n, "root")
+        i = i + 1
+      }
+    }
+    None => assert_true(false)
+  }
+  let doc = p.artboards.get(ab).unwrap().doc
+  let layout = solve(doc)
+  assert_eq(vector_issues(doc, layout).length(), 10)
+  let json = vector_issues_json(doc, layout)
+  assert_eq(count_needle(json, "vector_path_invalid"), 10)
+}

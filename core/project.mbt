@@ -981,9 +981,35 @@ pub fn Project::lint(
           None => ()
         }
       }
+      // R5：矢量路径诊断独立于 design lint，不受 norm_issues 8 条上限；
+      // rule 固定 vector_path_*，severity 见 docs/15 §6.2。只报不修。
+      for it in vector_issues(ab.doc, layout).iter() {
+        lints.push(vector_issue_lint_json(it))
+      }
       Ok("[\{join_str4(lints)}]")
     }
   }
+}
+
+///|
+/// R5：VectorIssue → lint/critique 同构 JSON（lint_json 的字段形状）。
+fn vector_issue_lint_json(it : VectorIssue) -> String {
+  let msg = match it.rule {
+    "vector_path_invalid" => "路径语法/数值非法（\{it.detail}）"
+    "vector_path_degenerate" => "路径无可绘制几何（\{it.detail}）"
+    "vector_path_out_of_frame" => "路径控制点越出节点框（\{it.detail}）"
+    "vector_path_compound_same_winding" => "复合路径子路径同向嵌套（洞可能被填实）"
+    "vector_path_frame_unknown" => "路径节点缺少 solved rect"
+    "vector_path_paint_invalid" => "路径节点的可见 paint 含非有限值"
+    "vector_path_size_unsupported" => "legacy Hug+path：路径尺寸语义未定义"
+    _ => it.rule
+  }
+  let suggestion = if it.rule == "vector_path_size_unsupported" {
+    "给节点固定 w/h 或清空 path（path=none）"
+  } else {
+    "修正 path 或清空（path=none）；诊断只报不修"
+  }
+  lint_json(it.rule, it.severity, it.node_id, msg, suggestion)
 }
 
 ///|

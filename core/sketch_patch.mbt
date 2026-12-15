@@ -1185,6 +1185,196 @@ fn sk_patch_group_child_target(
 }
 
 ///|
+/// 点级几何比较容差：resize 后 authored path 会被缩放/四位小数重排，
+/// 未编辑的 path 必须仍判为「未变」（R12(c)）。
+fn sk_patch_near(a : Double, b : Double) -> Bool {
+  let d = a - b
+  (if d < 0.0 { -d } else { d }) <= 1.0e-3
+}
+
+///|
+fn sk_patch_sub_equiv(a : VecSubpath, b : VecSubpath) -> Bool {
+  if a.closed != b.closed || a.segs.length() != b.segs.length() {
+    return false
+  }
+  if !sk_patch_near(a.start_x, b.start_x) ||
+    !sk_patch_near(a.start_y, b.start_y) {
+    return false
+  }
+  let mut i = 0
+  for seg in a.segs.iter() {
+    match (seg, b.segs[i]) {
+      (VecLine(x, y), VecLine(x2, y2)) =>
+        if !sk_patch_near(x, x2) || !sk_patch_near(y, y2) {
+          return false
+        }
+      (VecCubic(x1, y1, x2, y2, x3, y3), VecCubic(a1, b1, a2, b2, a3, b3)) =>
+        if !sk_patch_near(x1, a1) ||
+          !sk_patch_near(y1, b1) ||
+          !sk_patch_near(x2, a2) ||
+          !sk_patch_near(y2, b2) ||
+          !sk_patch_near(x3, a3) ||
+          !sk_patch_near(y3, b3) {
+          return false
+        }
+      _ => return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+///|
+fn sk_patch_scale_sub(sub : VecSubpath, sx : Double, sy : Double) -> VecSubpath {
+  let segs : Array[VecSeg] = []
+  for seg in sub.segs.iter() {
+    match seg {
+      VecLine(x, y) => segs.push(VecLine(x * sx, y * sy))
+      VecCubic(x1, y1, x2, y2, x, y) =>
+        segs.push(
+          VecCubic(x1 * sx, y1 * sy, x2 * sx, y2 * sy, x * sx, y * sy),
+        )
+    }
+  }
+  {
+    start_x: sub.start_x * sx,
+    start_y: sub.start_y * sy,
+    segs,
+    closed: sub.closed,
+  }
+}
+
+///|
+/// R12(c)：比较前统一 canonicalize（`d → parse`）。导入侧的 `style.path` 是
+/// canonical d：闭合子路径末点重复起点（points [A,B,A]）时，R3 会省略
+/// B→A 这段直线。baseline 若直接取 points 重算会多出一段，未编辑也判
+/// changed 并重写 points。canonicalize 两侧消除该差异。
+fn sk_patch_canon_sub(sub : VecSubpath) -> VecSubpath? {
+  match vec_path_parse(vec_subpaths_to_d([sub])) {
+    Some(subs) => if subs.length() == 1 { Some(subs[0]) } else { None }
+    None => None
+  }
+}
+
+///|
+/// baseline（原稿 points + 原稿 frame 重算，按 resize 比例映射）与当前
+/// authored path 是否等价。None = baseline 不可判定（frame 未知）。
+/// 两侧都先 canonicalize（R12(c)），再按几何容差比较。
+fn sk_patch_path_changed(
+  base : VecSubpath?,
+  sx : Double,
+  sy : Double,
+  current : VecSubpath,
+) -> Bool? {
+  match base {
+    None => None
+    Some(sub) => {
+      let scaled = sk_patch_canon_sub(sk_patch_scale_sub(sub, sx, sy))
+      let cur = sk_patch_canon_sub(current)
+      Some(
+        match (scaled, cur) {
+          (Some(b), Some(c)) => !sk_patch_sub_equiv(b, c)
+          (None, None) => false
+          _ => true
+        },
+      )
+    }
+  }
+}
+
+///|
+/// 点数不变时按索引保留原稿点级 cornerRadius；点数变化/无法映射写 0 并
+/// 上报 sketch_patch_point_radius_lost（R12(c)）。
+fn sk_patch_apply_points(
+  m : Map[String, @json.Json],
+  pts : Array[@json.Json],
+  closed : Bool,
+  orig : Array[@json.Json],
+  name : String,
+  lossy : Array[String],
+) -> Unit {
+  let same = pts.length() == orig.length()
+  let out : Array[@json.Json] = []
+  let mut i = 0
+  for p in pts.iter() {
+    let pm = sk_patch_obj_copy(Some(p))
+    let r = if same && i < orig.length() {
+      sk_jnum(orig[i], "cornerRadius", fallback=0.0)
+    } else {
+      0.0
+    }
+    pm.set("cornerRadius", @json.Json::number(r))
+    out.push(@json.Json::object(pm))
+    i = i + 1
+  }
+  if !same {
+    let mut lost = false
+    for p in orig.iter() {
+      if sk_jnum(p, "cornerRadius", fallback=0.0) > 0.0 {
+        lost = true
+      }
+    }
+    if lost {
+      lossy.push("sketch_patch_point_radius_lost: " + name)
+    }
+  }
+  m.set("points", @json.Json::array(out))
+  m.set("isClosed", @json.Json::boolean(closed))
+}
+
+///|
+/// 圆角回写：rectangle 写自身 fixedRadius；shapeGroup 只写唯一目标子层，
+/// 组层删除 fixedRadius；单 oval 的隐式半径 = w/2 为 no-op（R12(b)）。
+fn sk_patch_apply_radius(
+  m : Map[String, @json.Json],
+  layer : @json.Json,
+  n : Node,
+  lossy : Array[String],
+) -> Unit {
+  let cls = sk_jclass(layer)
+  let r = n.style.corner_radius
+  if cls == "rectangle" {
+    m.set("fixedRadius", @json.Json::number(r))
+  } else if cls == "oval" {
+    // 顶层 oval（w==h 导入为满半径圆角）：隐式半径 = min(w,h)/2 为 no-op；
+    // 其它半径 Sketch 的 oval 无法表达（完整导出会改为 rectangle），必须
+    // 显式上报而不是静默保留原稿满圆（R12(b)）。
+    // w≠h oval 导入为 path，几何已由 shapePath 承载，半径不参与渲染，
+    // 不做半径判定（否则未编辑的 path oval 会误报）。
+    if sk_path_cleared(n.style.path) {
+      let (_, _, ow, oh) = sk_frame(layer)
+      let implicit = (if ow < oh { ow } else { oh }) / 2.0
+      if !sk_near(r, implicit, eps=1.0e-6) {
+        lossy.push("sketch_patch_radius_unsupported: " + n.name)
+      }
+    }
+  } else if cls == "shapeGroup" {
+    m.remove("fixedRadius")
+    let kids = sk_jarr(layer, "layers")
+    if kids.length() == 1 {
+      let k = kids[0]
+      let kc = sk_jclass(k)
+      if kc == "rectangle" {
+        let child = sk_patch_obj_copy(Some(k))
+        child.set("fixedRadius", @json.Json::number(r))
+        m.set("layers", @json.Json::array([@json.Json::object(child)]))
+      } else if kc == "oval" {
+        let (_, _, kw, kh) = sk_frame(k)
+        let implicit = (if kw < kh { kw } else { kh }) / 2.0
+        if !sk_near(r, implicit, eps=1.0e-6) {
+          lossy.push("sketch_patch_radius_unsupported: " + n.name)
+        }
+      } else if r > 0.0 {
+        lossy.push("sketch_patch_radius_unsupported: " + n.name)
+      }
+    } else if r > 0.0 ||
+      sk_jnum(layer, "fixedRadius", fallback=0.0) > 0.0 {
+      lossy.push("sketch_patch_radius_unsupported: " + n.name)
+    }
+  }
+}
+
+///|
 fn sk_patch_layer(
   doc : Document,
   rects : Map[String, Rect],
@@ -1265,9 +1455,7 @@ fn sk_patch_layer(
       m.set("isVisible", @json.Json::boolean(n.style.visible))
       m.set("rotation", @json.Json::number(n.style.rotate))
       sk_patch_flip_fields(m, n.style.flip)
-      if sk_jclass(layer) == "rectangle" || sk_jclass(layer) == "shapeGroup" {
-        m.set("fixedRadius", @json.Json::number(n.style.corner_radius))
-      }
+      sk_patch_apply_radius(m, layer, n, lossy)
       m.set(
         "style",
         sk_patch_style(
@@ -1281,13 +1469,48 @@ fn sk_patch_layer(
       )
       // 自由路径回写：shapePath 等 curvePoint 层按节点 path 重算 points；
       // 单路径 shapeGroup 写回其唯一 shapePath 子层（样式仍归组）。
-      if n.style.path != "" {
+      if !sk_path_cleared(n.style.path) {
         let cls = sk_jclass(layer)
         if sk_is_path_class(cls) {
           match sk_patch_points_json(n, rw, rh, 0.0, 0.0) {
             Some((pts, closed)) => {
-              m.set("points", @json.Json::array(pts))
-              m.set("isClosed", @json.Json::boolean(closed))
+              let subs = match vec_path_parse(n.style.path) {
+                Some(v) => v
+                None => []
+              }
+              let (_, _, lfw, lfh) = sk_frame(layer)
+              let mut changed = true
+              if subs.length() == 1 {
+                if lfw > 0.0 && lfh > 0.0 {
+                  match
+                    sk_patch_path_changed(
+                      sk_layer_points_subpath(layer, lfw, lfh, 0.0, 0.0),
+                      rw / lfw,
+                      rh / lfh,
+                      subs[0],
+                    ) {
+                    Some(c) => changed = c
+                    None => {
+                      // 原稿 frame 不可判定：不重写 points，避免把点级圆角清零。
+                      lossy.push("sketch_patch_baseline_unknown: " + n.name)
+                      changed = false
+                    }
+                  }
+                } else {
+                  lossy.push("sketch_patch_baseline_unknown: " + n.name)
+                  changed = false
+                }
+              }
+              if changed {
+                sk_patch_apply_points(
+                  m,
+                  pts,
+                  closed,
+                  sk_jarr(layer, "points"),
+                  n.name,
+                  lossy,
+                )
+              }
             }
             None =>
               lossy.push("sketch_patch_path_unsupported: " + n.name)
@@ -1310,10 +1533,12 @@ fn sk_patch_layer(
             ok
           }
           if all_paths && kids.length() == subs.length() {
-            // 一子层一子路径：原位替换 points/isClosed，保留子层未知字段。
+            // 一子层一子路径：未编辑的 path 保留原 points（点级圆角不动）；
+            // 编辑过的才按当前 path 重写（R12(c)）。
             let out : Array[@json.Json] = []
             let mut ok = true
             let mut i = 0
+            let (_, _, gfw, gfh) = sk_frame(layer)
             for k in kids.iter() {
               let child = sk_patch_obj_copy(Some(k))
               let (kx, ky, kw, kh) = sk_frame(k)
@@ -1328,9 +1553,45 @@ fn sk_patch_layer(
               )
               match sk_patch_subpath_points_json(subs[i], gw, gh, gox, goy) {
                 Some((pts, closed)) => {
-                  child.set("points", @json.Json::array(pts))
-                  child.set("isClosed", @json.Json::boolean(closed))
-                  if gox == 0.0 && goy == 0.0 && (gw != kw || gh != kh) {
+                  let aligned = gox == 0.0 &&
+                    goy == 0.0 &&
+                    (gw != kw || gh != kh)
+                  let sx = if aligned && gfw > 0.0 { rw / gfw } else { 1.0 }
+                  let sy = if aligned && gfh > 0.0 { rh / gfh } else { 1.0 }
+                  let mut changed = true
+                  if kw > 0.0 && kh > 0.0 {
+                    match
+                      sk_patch_path_changed(
+                        sk_layer_points_subpath(k, kw, kh, kx, ky),
+                        sx,
+                        sy,
+                        subs[i],
+                      ) {
+                      Some(c) => changed = c
+                      None => {
+                        lossy.push(
+                          "sketch_patch_baseline_unknown: " + n.name,
+                        )
+                        changed = false
+                      }
+                    }
+                  } else {
+                    lossy.push("sketch_patch_baseline_unknown: " + n.name)
+                    changed = false
+                  }
+                  if changed {
+                    sk_patch_apply_points(
+                      child,
+                      pts,
+                      closed,
+                      sk_jarr(k, "points"),
+                      n.name,
+                      lossy,
+                    )
+                  }
+                  if aligned {
+                    // 组缩放后子层 frame 必须跟随；points 未编辑时保留归一化
+                    // 坐标即可得到正确的新尺寸（不误判为实质变化）。
                     child.set("frame", sk_patch_frame(None, 0.0, 0.0, gw, gh))
                   }
                   out.push(@json.Json::object(child))
@@ -1347,31 +1608,11 @@ fn sk_patch_layer(
             } else {
               lossy.push("sketch_patch_path_unsupported: " + n.name)
             }
-          } else if subs.length() > 0 {
-            // 子路径数量变化：重建 shapePath 子层（union），组样式保留。
-            let out : Array[@json.Json] = []
-            let child_frame = sk_frame_json(0.0, 0.0, rw, rh)
-            let mut i = 0
-            for sub in subs.iter() {
-              let raw = sk_shape_path_layer_json(
-                n,
-                sub,
-                sketch_uuid(n.id + ":patch:" + i.to_string()),
-                child_frame,
-                rw,
-                rh,
-                sk_empty_style_json(),
-                "",
-                0,
-              )
-              let j = @json.parse(raw) catch {
-                _ => @json.Json::null()
-              }
-              out.push(j)
-              i = i + 1
-            }
-            m.set("layers", @json.Json::array(out))
           } else {
+            // R12：子层不是 curvePoint（rectangle/oval）或子路径数与子层数
+            // 不等时**不得**重建 shapePath 子层——那会改写子层类型/oid/未知
+            // 字段，并覆盖 sk_patch_apply_radius 刚写入的子层 fixedRadius。
+            // 保留原稿 layers/points，只上报 lossy（docs/14:355）。
             lossy.push("sketch_patch_path_unsupported: " + n.name)
           }
         } else {

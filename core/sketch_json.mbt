@@ -915,3 +915,10 @@ fn sk_image_data_url(archive : SketchArchive, ref : String) -> String? {
     None => None
   }
 }
+
+///|
+/// R1：path 清除语义只有 trim 空或小写 none；其余非空串进入解析。
+fn sk_path_cleared(d : String) -> Bool {
+  let t = d.trim()
+  t == "" || t == "none"
+}

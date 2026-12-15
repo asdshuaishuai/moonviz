@@ -5264,7 +5264,15 @@ test "sketch: 嵌套缩放只乘一次（文本/oval 单次缩放）" {
   }
   assert_eq(node_w(oval_node), 80.0)
   assert_eq(node_h(oval_node), 40.0)
-  assert_eq(oval_node.style.corner_radius, 20.0)
+  // R11(a): w≠h oval 落四段贝塞尔 path，不再用 min(w,h)/2 胶囊圆角。
+  assert_eq(oval_node.style.corner_radius, 0.0)
+  let oval_subs = match vec_path_parse(oval_node.style.path) {
+    Some(v) => v
+    None => fail("oval 应导入为 path")
+  }
+  assert_eq(oval_subs.length(), 1)
+  assert_eq(oval_subs[0].segs.length(), 4)
+  assert_true(oval_subs[0].closed)
 }
 
 ///|
@@ -8811,4 +8819,779 @@ test "sketch: shapePath 导出不再重复 isVisible/isLocked" {
     page_s.contains("\"windingRule\":1,\"isVisible\":true,\"isLocked\":false,\"rotation\":"),
     msg=page_s,
   )
+}
+
+///|
+fn sk_test_oval_layer(id : String, name : String, w : Double, h : Double) -> String {
+  "{\"_class\":\"oval\",\"do_objectID\":\"" +
+  id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":10,\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "},\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+  sk_test_color(0.0, 0.8, 0.2) +
+  "}],\"borders\":[]}}"
+}
+
+///|
+fn sk_r12_rect_layer(
+  id : String,
+  name : String,
+  w : Double,
+  h : Double,
+  radius : Double,
+) -> String {
+  "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
+  id +
+  "\",\"name\":\"" +
+  name +
+  "\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":10,\"width\":" +
+  w.to_string() +
+  ",\"height\":" +
+  h.to_string() +
+  "},\"fixedRadius\":" +
+  radius.to_string() +
+  ",\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+  sk_test_color(0.0, 0.8, 0.2) +
+  "}],\"borders\":[]}}"
+}
+
+///|
+fn sk_test_find_layer_deep(j : @json.Json, name : String) -> @json.Json? {
+  if sk_jstr(j, "name") == name {
+    match j {
+      Object(_) => return Some(j)
+      _ => ()
+    }
+  }
+  for child in sk_jarr(j, "layers").iter() {
+    match sk_test_find_layer_deep(child, name) {
+      Some(v) => return Some(v)
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+fn sk_test_exported_layer(
+  bytes : Bytes,
+  name : String,
+) -> @json.Json? {
+  let arch = match SketchArchive::open(bytes) {
+    Ok(a) => a
+    Err(_) => return None
+  }
+  let mut page : @json.Json? = None
+  for entry in arch.names.iter() {
+    if entry.has_prefix("pages/") {
+      match arch.json(entry) {
+        Ok(j) => {
+          page = Some(j)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  match page {
+    Some(p) => sk_test_find_layer_deep(p, name)
+    None => None
+  }
+}
+
+///|
+/// R11(a)/R12(a)：w≠h oval 导入为四段贝塞尔闭合 path（无胶囊圆角），导出
+/// 走 shapePath；w==h 保留 radius 并导出 _class=oval；方形圆角矩形不误判。
+test "R11/R12: oval 导入 path 语义与导出 class" {
+  let layers = sk_test_oval_layer("OV1", "Pill", 200.0, 100.0) +
+    "," +
+    sk_test_oval_layer("OV2", "Dot", 100.0, 100.0) +
+    "," +
+    sk_r12_rect_layer("RC1", "Card", 100.0, 100.0, 12.0)
+  let archive = sk_test_archive_custom(layers, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let pill = match sk_find_node_by_name(doc, "Pill") {
+    Some(n) => n
+    None => fail("缺少 Pill")
+  }
+  assert_eq(pill.style.corner_radius, 0.0)
+  let subs = match vec_path_parse(pill.style.path) {
+    Some(v) => v
+    None => fail("Pill 应导入为 path")
+  }
+  assert_eq(subs.length(), 1)
+  assert_eq(subs[0].segs.length(), 4)
+  assert_true(subs[0].closed)
+  // kappa 曲线 bbox 与外接框误差 < 0.03%
+  match vec_path_control_bbox(pill.style.path) {
+    Some((x0, y0, x1, y1)) => {
+      assert_true(x0 >= -0.1 && y0 >= -0.1)
+      assert_true(x1 <= 200.1 && y1 <= 100.1)
+    }
+    None => fail("Pill bbox 解析失败")
+  }
+  let dot = match sk_find_node_by_name(doc, "Dot") {
+    Some(n) => n
+    None => fail("缺少 Dot")
+  }
+  assert_eq(dot.style.path, "")
+  assert_eq(dot.style.corner_radius, 50.0)
+  let card = match sk_find_node_by_name(doc, "Card") {
+    Some(n) => n
+    None => fail("缺少 Card")
+  }
+  assert_eq(card.style.path, "")
+  assert_eq(card.style.corner_radius, 12.0)
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let pill_layer = match sk_test_exported_layer(exported.bytes, "Pill") {
+    Some(j) => j
+    None => fail("导出缺少 Pill")
+  }
+  assert_eq(sk_jclass(pill_layer), "shapePath")
+  let dot_layer = match sk_test_exported_layer(exported.bytes, "Dot") {
+    Some(j) => j
+    None => fail("导出缺少 Dot")
+  }
+  assert_eq(sk_jclass(dot_layer), "oval")
+  match dot_layer.value("fixedRadius") {
+    Some(_) => fail("oval 不应写 fixedRadius")
+    None => ()
+  }
+  let card_layer = match sk_test_exported_layer(exported.bytes, "Card") {
+    Some(j) => j
+    None => fail("导出缺少 Card")
+  }
+  assert_eq(sk_jclass(card_layer), "rectangle")
+  assert_eq(sk_jnum(card_layer, "fixedRadius", fallback=0.0), 12.0)
+  // 再导入：shapePath 仍是四段贝塞尔；oval 仍是 w/2 半径、无 path。
+  let again = match sketch_import(exported.bytes) {
+    Ok(r) => r
+    Err(e) => fail("回读失败：" + e)
+  }
+  let doc2 = again.project.artboards.get("sk_board_0").unwrap().doc
+  let pill2 = match sk_find_node_by_name(doc2, "Pill") {
+    Some(n) => n
+    None => fail("回读缺少 Pill")
+  }
+  match vec_path_parse(pill2.style.path) {
+    Some(subs) => {
+      assert_eq(subs.length(), 1)
+      assert_eq(subs[0].segs.length(), 4)
+      assert_true(subs[0].closed)
+    }
+    None => fail("回读 Pill 应为 path")
+  }
+  let dot2 = match sk_find_node_by_name(doc2, "Dot") {
+    Some(n) => n
+    None => fail("回读缺少 Dot")
+  }
+  assert_eq(dot2.style.path, "")
+  assert_eq(dot2.style.corner_radius, 50.0)
+}
+
+///|
+/// R11(b)：hasClippingMask 的普通组整组降级为 Rect 占位（children=[]，
+/// 不导入蒙版层与内容层），key 使用组名。
+test "R11: hasClippingMask 整组降级为 Rect 占位" {
+  let mask = "{\"_class\":\"rectangle\",\"do_objectID\":\"MASK1\",\"name\":\"MaskShape\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":200,\"height\":100},\"hasClippingMask\":true,\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let content = "{\"_class\":\"rectangle\",\"do_objectID\":\"CONT1\",\"name\":\"Content\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":200,\"height\":100},\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let group = "{\"_class\":\"group\",\"do_objectID\":\"MG1\",\"name\":\"MaskedGroup\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":200,\"height\":100},\"layers\":[" +
+    mask +
+    "," +
+    content +
+    "]}"
+  let imported = match sketch_import(sk_test_archive_custom(group, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      imported.lossy,
+      "sketch_clipping_mask_unsupported: MaskedGroup",
+    ),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "MaskedGroup") {
+    Some(n) => n
+    None => fail("缺少 MaskedGroup")
+  }
+  match node.kind {
+    Rect => ()
+    _ => fail("蒙版组应为 Rect 占位")
+  }
+  assert_eq(node.children.length(), 0)
+  assert_eq(node.style.path, "")
+  assert_true(sk_find_node_by_name(doc, "Content") is None)
+}
+
+///|
+/// R11(b)：shapeGroup 含蒙版子层时降级为 bbox Rect 占位（无 path、无子层）。
+test "R11: shapeGroup 蒙版子层降级、key 用组名" {
+  let child = "{\"_class\":\"shapePath\",\"do_objectID\":\"SGC1\",\"name\":\"SGC1\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 1}\"}],\"hasClippingMask\":true,\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let g = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"SG1\",\"name\":\"MaskedSG\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"layers\":[" +
+    child +
+    "]}"
+  let imported = match sketch_import(sk_test_archive_custom(g, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_clipping_mask_unsupported: MaskedSG"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "MaskedSG") {
+    Some(n) => n
+    None => fail("缺少 MaskedSG")
+  }
+  assert_eq(node.children.length(), 0)
+  assert_eq(node.style.path, "")
+}
+
+///|
+/// R11(c)：200×0 水平线按真实 bbox 建 1px frame，path 保留且非退化；
+/// 单点路径丢 path 落 Rect，均上报 sketch_path_degenerate_frame。
+test "R11: 零维 frame 的 path 按 bbox 重建" {
+  let line = "{\"_class\":\"shapePath\",\"do_objectID\":\"LN1\",\"name\":\"Line\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":200,\"height\":0},\"isClosed\":false,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0.5}\"}],\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let dot = "{\"_class\":\"shapePath\",\"do_objectID\":\"DT1\",\"name\":\"DotPath\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":0,\"height\":0},\"isClosed\":false,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"}],\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let imported = match sketch_import(sk_test_archive_custom(line + "," + dot, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_path_degenerate_frame: Line"),
+  )
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_path_degenerate_frame: DotPath"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let lnode = match sk_find_node_by_name(doc, "Line") {
+    Some(n) => n
+    None => fail("缺少 Line")
+  }
+  assert_eq(node_w(lnode), 200.0)
+  assert_eq(node_h(lnode), 1.0)
+  match vec_path_parse(lnode.style.path) {
+    Some(subs) => {
+      assert_eq(subs.length(), 1)
+      assert_eq(subs[0].segs.length(), 1)
+      assert_true(vec_path_control_length(lnode.style.path).unwrap() > 1.0e-6)
+    }
+    None => fail("Line 的 path 应保留")
+  }
+  let dnode = match sk_find_node_by_name(doc, "DotPath") {
+    Some(n) => n
+    None => fail("缺少 DotPath")
+  }
+  assert_eq(dnode.style.path, "")
+}
+
+///|
+/// R11(c)：零维 frame 按 bbox 建 frame 时，节点原点必须随 bbox min 平移，
+/// 非零维 bbox min≠0 的线段不能整体左移。
+test "R11: 零维 frame 的 bbox 原点保留（非零 bbox min 不平移）" {
+  let line = "{\"_class\":\"shapePath\",\"do_objectID\":\"LN2\",\"name\":\"OffsetLine\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":20,\"width\":200,\"height\":0},\"isClosed\":false,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.25, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.75, 0.5}\"}],\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let imported = match sketch_import(sk_test_archive_custom(line, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_path_degenerate_frame: OffsetLine"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "OffsetLine") {
+    Some(v) => v
+    None => fail("缺少 OffsetLine")
+  }
+  // bbox 在原 frame 内 x∈[50,150]：节点原点 = 10+50，宽度 = 100
+  assert_eq(node_x(n), 60.0)
+  assert_eq(node_y(n), 20.0)
+  assert_eq(node_w(n), 100.0)
+  assert_eq(node_h(n), 1.0)
+  assert_eq(n.style.path, "M 0 0.5 L 100 0.5")
+}
+
+///|
+/// R12(c)：闭合路径末点重复起点（[A,B,A]）时，baseline 与 canonical path
+/// 比较前必须 canonicalize；未编辑不得误判 changed 并重写 points。
+test "R12: 闭合重复起点 baseline 不误判 changed" {
+  let points = "[" +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"}," +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0}\"}," +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"}" +
+    "]"
+  let layer = "{\"_class\":\"shapePath\",\"do_objectID\":\"DUP1\",\"name\":\"DupStart\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":" +
+    points +
+    ",\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(layer, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "DupStart") {
+    Some(n) => n
+    None => fail("缺少 DupStart")
+  }
+  // canonical 省略回到起点的直线段：M A L B Z
+  assert_eq(node.style.path, "M 0 0 L 100 0 Z")
+  let patched = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_patch_point_radius_lost"),
+  )
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut page : @json.Json? = None
+  for entry in arch.names.iter() {
+    if entry.has_prefix("pages/") {
+      match arch.json(entry) {
+        Ok(j) => {
+          page = Some(j)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let pg = match page {
+    Some(p) => p
+    None => fail("缺少 page")
+  }
+  let l1 = match sk_test_json_layer(pg, "DUP1") {
+    Some(j) => j
+    None => fail("补丁后缺少 DupStart")
+  }
+  // 未编辑：原稿 3 点（含重复起点）原样保留
+  assert_eq(sk_jarr(l1, "points").length(), 3)
+}
+
+///|
+/// R12：shapeGroup 子层不是 curvePoint 时不得重建 shapePath 子层；
+/// 保留原稿 layers/points 并报 sketch_patch_path_unsupported。
+test "R12: shapeGroup 非 curvePoint 子层不重建、保留原稿并上报" {
+  let child = "{\"_class\":\"oval\",\"do_objectID\":\"OVC1\",\"name\":\"OvalChild\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":120,\"height\":80},\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let group = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"OVG1\",\"name\":\"OvalCompound\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":120,\"height\":80},\"layers\":[" +
+    child +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(group, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "OvalCompound") {
+    Some(n) => n
+    None => fail("缺少 OvalCompound")
+  }
+  assert_true(node.style.path != "", msg="w≠h oval 应导入为 path")
+  let patched = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      patched.lossy,
+      "sketch_patch_path_unsupported: OvalCompound",
+    ),
+  )
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut page : @json.Json? = None
+  for entry in arch.names.iter() {
+    if entry.has_prefix("pages/") {
+      match arch.json(entry) {
+        Ok(j) => {
+          page = Some(j)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let pg = match page {
+    Some(p) => p
+    None => fail("缺少 page")
+  }
+  let g = match sk_test_json_layer(pg, "OVG1") {
+    Some(j) => j
+    None => fail("补丁后缺少 OvalCompound")
+  }
+  let kids = sk_jarr(g, "layers")
+  assert_eq(kids.length(), 1)
+  // 子层类型/oid 未被改写
+  assert_eq(sk_jclass(kids[0]), "oval")
+  assert_eq(sk_jstr(kids[0], "do_objectID"), "OVC1")
+}
+
+///|
+/// R12(b)：顶层 oval 的隐式半径 no-op；非隐式半径必须上报而不是静默
+/// 保留原稿满圆（patch/export 语义不得分叉）。
+test "R12: 顶层 oval 非隐式半径上报 sketch_patch_radius_unsupported" {
+  let oval = "{\"_class\":\"oval\",\"do_objectID\":\"OVT1\",\"name\":\"OvalTop\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(oval, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "OvalTop") {
+    Some(n) => n
+    None => fail("缺少 OvalTop")
+  }
+  assert_eq(node.style.corner_radius, 50.0)
+  // 隐式半径（=w/2）no-op
+  let patched0 = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched0.lossy, "sketch_patch_radius_unsupported"),
+  )
+  // 非隐式半径：显式上报
+  let _ = doc.update_node(node.id, fn(n) {
+    { ..n, style: { ..n.style, corner_radius: 20.0 } }
+  })
+  let patched = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      patched.lossy,
+      "sketch_patch_radius_unsupported: OvalTop",
+    ),
+  )
+}
+
+///|
+/// R11(d)/R8：shapeGroup 复合路径保留子路径顺序与绕向，点级 cornerRadius
+/// 上报；混合绕向导出继续报 sketch_path_compound_union。
+test "R8/R11: shapeGroup 复合路径保留绕向与点级圆角上报" {
+  let cw = "{\"_class\":\"shapePath\",\"do_objectID\":\"CW1\",\"name\":\"CW\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":5,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":5,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":5,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 1}\"}],\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let ccw = "{\"_class\":\"shapePath\",\"do_objectID\":\"CCW1\",\"name\":\"CCW\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 1}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0}\"}],\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let g = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"SG2\",\"name\":\"Winding\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"layers\":[" +
+    cw +
+    "," +
+    ccw +
+    "]}"
+  let imported = match sketch_import(sk_test_archive_custom(g, [])) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_path_corner_radius: Winding"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "Winding") {
+    Some(n) => n
+    None => fail("缺少 Winding")
+  }
+  let subs = match vec_path_parse(node.style.path) {
+    Some(v) => v
+    None => fail("复合路径解析失败")
+  }
+  assert_eq(subs.length(), 2)
+  // 顺序与绕向原样保留：一正一负，不做 union 归一化。
+  assert_true(vec_subpath_area(subs[0]) > 0.0)
+  assert_true(vec_subpath_area(subs[1]) < 0.0)
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(exported.lossy, "sketch_path_compound_union: Winding"),
+  )
+}
+
+///|
+/// R12(b)：shapeGroup 单 rectangle 子层的半径写子层、组层删除 fixedRadius。
+test "R12: shapeGroup 半径补丁写子层且组层无 fixedRadius" {
+  let child = "{\"_class\":\"rectangle\",\"do_objectID\":\"RGC1\",\"name\":\"RadiusChild\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"fixedRadius\":4,\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let group = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"RG1\",\"name\":\"RadiusGroup\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"layers\":[" +
+    child +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(group, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "RadiusGroup") {
+    Some(n) => n
+    None => fail("缺少 RadiusGroup")
+  }
+  assert_eq(node.style.corner_radius, 4.0)
+  let _ = doc.update_node(node.id, fn(n) {
+    { ..n, style: { ..n.style, corner_radius: 20.0 } }
+  })
+  let patched = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut page : @json.Json? = None
+  for entry in arch.names.iter() {
+    if entry.has_prefix("pages/") {
+      match arch.json(entry) {
+        Ok(j) => {
+          page = Some(j)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let pg = match page {
+    Some(p) => p
+    None => fail("缺少 page")
+  }
+  let g = match sk_test_json_layer(pg, "RG1") {
+    Some(j) => j
+    None => fail("补丁后缺少 RadiusGroup")
+  }
+  match g.value("fixedRadius") {
+    Some(_) => fail("shapeGroup 组层不应写 fixedRadius")
+    None => ()
+  }
+  let kids = sk_jarr(g, "layers")
+  assert_eq(kids.length(), 1)
+  assert_eq(sk_jnum(kids[0], "fixedRadius", fallback=0.0), 20.0)
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_patch_radius_unsupported"),
+  )
+}
+
+///|
+/// R12(c)：未改 path 的补丁保留点级 cornerRadius；改 path 且点数变化时
+/// 写 0 并报 sketch_patch_point_radius_lost。
+test "R12: 未改 path 保留点级圆角、改 path 无法映射报 lost" {
+  let points = "[" +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":5,\"curveFrom\":\"{0, 0}\",\"curveMode\":4,\"curveTo\":\"{0, 0}\",\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"}," +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":7,\"curveFrom\":\"{1, 1}\",\"curveMode\":4,\"curveTo\":\"{1, 1}\",\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 1}\"}" +
+    "]"
+  let layer = "{\"_class\":\"shapePath\",\"do_objectID\":\"RP1\",\"name\":\"RadiusPath\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":false,\"points\":" +
+    points +
+    ",\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(layer, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_path_corner_radius: RadiusPath"),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "RadiusPath") {
+    Some(n) => n
+    None => fail("缺少 RadiusPath")
+  }
+  // 未改 path：points 原样保留（包括点级 cornerRadius）。
+  let patched = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_patch_point_radius_lost"),
+  )
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut page : @json.Json? = None
+  for entry in arch.names.iter() {
+    if entry.has_prefix("pages/") {
+      match arch.json(entry) {
+        Ok(j) => {
+          page = Some(j)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let pg = match page {
+    Some(p) => p
+    None => fail("缺少 page")
+  }
+  let l1 = match sk_test_json_layer(pg, "RP1") {
+    Some(j) => j
+    None => fail("补丁后缺少 RadiusPath")
+  }
+  let pts1 = sk_jarr(l1, "points")
+  assert_eq(pts1.length(), 2)
+  assert_eq(sk_jnum(pts1[0], "cornerRadius", fallback=0.0), 5.0)
+  assert_eq(sk_jnum(pts1[1], "cornerRadius", fallback=0.0), 7.0)
+  // 改 path 且点数变化：无法按索引映射 → 写 0 并上报 lost。
+  let _ = doc.update_node(node.id, fn(n) {
+    { ..n, style: { ..n.style, path: "M 0 0 L 40 40 L 100 0" } }
+  })
+  let patched2 = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      patched2.lossy,
+      "sketch_patch_point_radius_lost: RadiusPath",
+    ),
+  )
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut page2 : @json.Json? = None
+  for entry in arch2.names.iter() {
+    if entry.has_prefix("pages/") {
+      match arch2.json(entry) {
+        Ok(j) => {
+          page2 = Some(j)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let pg2 = match page2 {
+    Some(p) => p
+    None => fail("缺少 page")
+  }
+  let l2 = match sk_test_json_layer(pg2, "RP1") {
+    Some(j) => j
+    None => fail("补丁后缺少 RadiusPath")
+  }
+  let pts2 = sk_jarr(l2, "points")
+  assert_eq(pts2.length(), 3)
+  for p in pts2.iter() {
+    assert_eq(sk_jnum(p, "cornerRadius", fallback=1.0), 0.0)
+  }
+}
+
+///|
+/// R12(a)：退化 path 导出回退矩形占位并上报 sketch_path_export_unsupported。
+test "R12: 退化 path 导出矩形占位并上报" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="deg", width=200.0, height=120.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("degnode", Rect),
+        name: "Degenerate",
+        width: Fixed(80.0),
+        height: Fixed(40.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FF0000",
+          path: "M 0 0 L 0 0",
+        },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => assert_true(false)
+  }
+  let exported = match sketch_export(p) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(
+      exported.lossy,
+      "sketch_path_export_unsupported: Degenerate",
+    ),
+  )
+  let layer = match sk_test_exported_layer(exported.bytes, "Degenerate") {
+    Some(j) => j
+    None => fail("导出缺少 Degenerate")
+  }
+  assert_eq(sk_jclass(layer), "rectangle")
+}
+
+///|
+/// R12(b)：shapeGroup 单 oval 子层的隐式半径 = w/2 是 no-op，不报 lossy，
+/// 组层也不写 fixedRadius。
+test "R12: 单 oval shapeGroup 隐式半径 no-op" {
+  let child = "{\"_class\":\"oval\",\"do_objectID\":\"OG1\",\"name\":\"OvalChild\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let group = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"OG0\",\"name\":\"OvalGroup\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"layers\":[" +
+    child +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(group, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "OvalGroup") {
+    Some(n) => n
+    None => fail("缺少 OvalGroup")
+  }
+  assert_eq(node.style.corner_radius, 50.0)
+  let patched = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_patch_radius_unsupported"),
+  )
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut page : @json.Json? = None
+  for entry in arch.names.iter() {
+    if entry.has_prefix("pages/") {
+      match arch.json(entry) {
+        Ok(j) => {
+          page = Some(j)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let pg = match page {
+    Some(p) => p
+    None => fail("缺少 page")
+  }
+  let g = match sk_test_json_layer(pg, "OG0") {
+    Some(j) => j
+    None => fail("补丁后缺少 OvalGroup")
+  }
+  match g.value("fixedRadius") {
+    Some(_) => fail("oval shapeGroup 组层不应写 fixedRadius")
+    None => ()
+  }
+  let kids = sk_jarr(g, "layers")
+  assert_eq(kids.length(), 1)
+  assert_eq(sk_jclass(kids[0]), "oval")
 }

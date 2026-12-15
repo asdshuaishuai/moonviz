@@ -553,6 +553,37 @@ fn sk_export_group_layout(
 }
 
 ///|
+/// 子路径可绘制判据（R5）：与 vec_path_control_length 同一判据。替换旧的
+/// 「点数 <2」——端点相同但控制点不同的三次曲线不是退化。
+fn sk_subpath_drawable(sub : VecSubpath) -> Bool {
+  match vec_path_control_length(vec_subpaths_to_d([sub])) {
+    Some(total) => total > 1.0e-6
+    None => false
+  }
+}
+
+///|
+/// 正圆导出：`_class=oval`，不写 fixedRadius（R12(a)）。
+fn sk_oval_layer_json(
+  node : Node,
+  uuid : String,
+  frame : String,
+  style_json : String,
+  tail : String,
+) -> String {
+  "{\"_class\":\"oval\",\"do_objectID\":\"" +
+  uuid +
+  "\",\"name\":\"" +
+  json_escape(node.name) +
+  "\",\"frame\":" +
+  frame +
+  ",\"style\":" +
+  style_json +
+  tail +
+  "}"
+}
+
+///|
 /// VecPoint → Sketch curvePoint JSON（坐标按 frame 尺寸归一化）。
 fn sk_path_point_json(p : VecPoint, w : Double, h : Double) -> String {
   let nw = if w > 0.0 { w } else { 1.0 }
@@ -783,14 +814,25 @@ fn sk_export_node(
         style_json +
         tail +
         "}"
-      if node.style.path == "" {
+      let min_side = if fw < fh { fw } else { fh }
+      let path_cleared = sk_path_cleared(node.style.path)
+      let is_circle = path_cleared &&
+        fw > 0.0 &&
+        fh > 0.0 &&
+        sk_near(fw, fh, eps=0.01) &&
+        node.style.corner_radius > 0.0 &&
+        node.style.corner_radius >= min_side / 2.0 - 1.0e-6
+      if is_circle {
+        // w==h + 满半径 = 正圆；导出 _class=oval（不写 fixedRadius）。
+        sk_oval_layer_json(node, uuid, frame, style_json, tail)
+      } else if path_cleared {
         rect_json
       } else {
         match vec_path_parse(node.style.path) {
           Some(subs) =>
             if subs.length() == 1 {
-              let pts = vec_subpath_points(subs[0])
-              if pts.length() < 2 {
+              if !sk_subpath_drawable(subs[0]) {
+                // 退化几何（单点/零长）不发射 shapePath，矩形占位并上报。
                 lossy.push("sketch_path_export_unsupported: " + node.name)
                 rect_json
               } else {

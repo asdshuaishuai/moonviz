@@ -72,123 +72,265 @@ fn normalize_axis(ch : String, fallback : String) -> String {
 }
 
 ///|
+/// 错误键里的尺寸文本：非有限值必须可辨识（不能折成 0 误导排查）。
+fn resize_key_num(v : Double) -> String {
+  if v.is_nan() {
+    "nan"
+  } else if v.is_inf() {
+    if v < 0.0 { "-inf" } else { "inf" }
+  } else {
+    vec_fmt_num(v)
+  }
+}
+
+///|
+/// R7：resize 后的 Fixed 尺寸必须有限、非负且不超过 sanity 上限。
+fn resize_size_ok(v : Double) -> Bool {
+  !v.is_nan() && !v.is_inf() && v >= 0.0 && v <= SIZE_SANITY_LIMIT
+}
+
+///|
+/// R7：path 节点在 solve 后的解析尺寸必须 > 0（缩放因子恒正）。
+fn resize_path_solved_ok(r : Rect) -> Bool {
+  !r.width.is_nan() &&
+  !r.width.is_inf() &&
+  r.width > 0.0 &&
+  !r.height.is_nan() &&
+  !r.height.is_inf() &&
+  r.height > 0.0
+}
+
+///|
+/// 单节点约束重排（纯函数，staged resize 用；不改文档）。
+fn resize_node(
+  n : Node,
+  d_w : Double,
+  d_h : Double,
+  old_w : Double,
+  old_h : Double,
+  width : Double,
+  height : Double,
+) -> Result[Node, String] {
+  let (h_c, v_c) = parse_constraint(n.constraint)
+  let mut out = n
+  // 水平
+  match h_c {
+    "r" => {
+      let off = pos_offset(out.x)
+      out = { ..out, x: Fixed(off + d_w), }
+    }
+    "c" => {
+      let off = pos_offset(out.x)
+      out = { ..out, x: Fixed(off + d_w / 2.0), }
+    }
+    "stretch" => {
+      let off = pos_offset(out.x)
+      let w = size_val(out.width)
+      if w > 0.0 {
+        out = { ..out, x: Fixed(off), width: Fixed(w + d_w), }
+      }
+    }
+    "hscale" => {
+      let off = pos_offset(out.x)
+      let w = size_val(out.width)
+      if w > 0.0 && old_w > 0.0 {
+        let k = width / old_w
+        out = { ..out, x: Fixed(off * k), width: Fixed(w * k), }
+      }
+    }
+    _ => ()
+  }
+  // 垂直
+  match v_c {
+    "r" => {
+      let off = pos_offset(out.y)
+      out = { ..out, y: Fixed(off + d_h), }
+    }
+    "c" => {
+      let off = pos_offset(out.y)
+      out = { ..out, y: Fixed(off + d_h / 2.0), }
+    }
+    "stretch" => {
+      let off = pos_offset(out.y)
+      let h = size_val(out.height)
+      if h > 0.0 {
+        out = { ..out, y: Fixed(off), height: Fixed(h + d_h), }
+      }
+    }
+    "hscale" => {
+      let off = pos_offset(out.y)
+      let h = size_val(out.height)
+      if h > 0.0 && old_h > 0.0 {
+        let k = height / old_h
+        out = { ..out, y: Fixed(off * k), height: Fixed(h * k), }
+      }
+    }
+    _ => ()
+  }
+  // 矢量节点随框缩放：路径坐标是节点局部像素，宽高被约束改变后
+  // 必须同步缩放，否则 resize 后 path 与 frame 脱节。
+  // R2：缩放走 strict 入口；非法 legacy path 保持原样（由债面报告），
+  // R7：因子只在 nw/nh > 0 时使用。
+  let ow = match n.width {
+    Fixed(v) => v
+    _ => 0.0
+  }
+  let oh = match n.height {
+    Fixed(v) => v
+    _ => 0.0
+  }
+  let nw = match out.width {
+    Fixed(v) => v
+    _ => ow
+  }
+  let nh = match out.height {
+    Fixed(v) => v
+    _ => oh
+  }
+  if out.style.path != "" &&
+    ow > 0.0 &&
+    oh > 0.0 &&
+    nw > 0.0 &&
+    nh > 0.0 &&
+    (nw != ow || nh != oh) {
+    // R2/R7：合法 path 缩放后越界 → 本次 resize 原子失败；legacy 非法
+    // path 保持原样（由 vector_issues 债面报告）。
+    let valid = match vec_path_validate(out.style.path) {
+      Ok(_) => true
+      Err(_) => false
+    }
+    match vec_scale_path_strict(out.style.path, nw / ow, nh / oh) {
+      Ok(p) => out = { ..out, style: { ..out.style, path: p } }
+      Err(e) => if valid { return Err(e) }
+    }
+  }
+  Ok(out)
+}
+
+///|
 /// 画板尺寸变更：按约束重排所有节点的 PosSpec / SizeSpec。
 /// 逐节点处理（父先于子不敏感——PosSpec 均相对父内容盒，dW/dH 逐层传递比例）。
+///
+/// R7 原子性：新尺寸必须有限且 > 0；全部节点先在 pending 表上计算并校验
+/// （Fixed 尺寸 finite/≥0、path 节点 solved 尺寸 > 0），任一违反整次失败、
+/// 原文档不变。__free__ 的 Fixed(0) 与非 path 节点的 0 合法。
 pub fn Project::resize_canvas(
   self : Project,
   artboard~ : String,
   width~ : Double,
   height~ : Double,
 ) -> Result[String, String] {
+  if width.is_nan() ||
+    width.is_inf() ||
+    height.is_nan() ||
+    height.is_inf() ||
+    width <= 0.0 ||
+    height <= 0.0 ||
+    width > SIZE_SANITY_LIMIT ||
+    height > SIZE_SANITY_LIMIT {
+    return Err(
+      "invalid_resize_size:" +
+      resize_key_num(width) +
+      "x" +
+      resize_key_num(height),
+    )
+  }
   match self.artboards.get(artboard) {
     None => Err("unknown_artboard: \{artboard}")
     Some(ab) => {
       let old_w = ab.width
       let old_h = ab.height
-      if old_w <= 0.0 || old_h <= 0.0 {
+      if old_w.is_nan() ||
+        old_w.is_inf() ||
+        old_h.is_nan() ||
+        old_h.is_inf() ||
+        old_w <= 0.0 ||
+        old_h <= 0.0 {
         return Err("invalid_old_size")
       }
       let d_w = width - old_w
       let d_h = height - old_h
-      // 根节点尺寸
-      let _ = ab.doc.update_node(ab.doc.root_id, fn(n) {
-        { ..n, width: Fixed(width), height: Fixed(height), }
-      })
-      // 非根节点按 constraint 调整（相对其父内容盒的尺寸变化近似 = 画板变化，
-      // 对嵌套栈布局，栈主轴由布局决定不受影响；cross 轴与绝对定位节点按约束适配）
+      // 1) 计算 pending（不写文档）
+      let pending : Map[String, Node] = Map([])
+      match ab.doc.nodes.get(ab.doc.root_id) {
+        Some(root) =>
+          pending.set(ab.doc.root_id, {
+            ..root,
+            width: Fixed(width),
+            height: Fixed(height),
+          })
+        None => return Err("invalid_resize_size:" + ab.doc.root_id)
+      }
       for id in ab.doc.nodes.keys() {
         if id == ab.doc.root_id {
           continue
         }
-        let _ = ab.doc.update_node(id, fn(n) {
-          let (h_c, v_c) = parse_constraint(n.constraint)
-          let mut out = n
-          // 水平
-          match h_c {
-            "r" => {
-              let off = pos_offset(out.x)
-              out = { ..out, x: Fixed(off + d_w), }
+        let n = match ab.doc.nodes.get(id) {
+          Some(v) => v
+          None => continue
+        }
+        let next = match resize_node(n, d_w, d_h, old_w, old_h, width, height) {
+          Ok(v) => v
+          Err(_) => return Err("invalid_resize_size:" + id)
+        }
+        match next.width {
+          Fixed(v) =>
+            if !resize_size_ok(v) {
+              return Err("invalid_resize_size:" + id)
             }
-            "c" => {
-              let off = pos_offset(out.x)
-              out = { ..out, x: Fixed(off + d_w / 2.0), }
+          _ => ()
+        }
+        match next.height {
+          Fixed(v) =>
+            if !resize_size_ok(v) {
+              return Err("invalid_resize_size:" + id)
             }
-            "stretch" => {
-              let off = pos_offset(out.x)
-              let w = size_val(out.width)
-              if w > 0.0 {
-                out = { ..out, x: Fixed(off), width: Fixed(w + d_w), }
+          _ => ()
+        }
+        pending.set(id, next)
+      }
+      // 2) staged Document 上 solve，校验 path 节点解析尺寸
+      let staged_nodes : Map[String, Node] = Map([])
+      for id in ab.doc.nodes.keys() {
+        match pending.get(id) {
+          Some(n) => staged_nodes.set(id, n)
+          None =>
+            match ab.doc.nodes.get(id) {
+              Some(n) => staged_nodes.set(id, n)
+              None => ()
+            }
+        }
+      }
+      let staged_doc : Document = {
+        root_id: ab.doc.root_id,
+        nodes: staged_nodes,
+        revision: ab.doc.revision,
+        journal: [],
+        content_seq: ab.doc.content_seq,
+      }
+      let solved = solve(staged_doc)
+      for id in pending.keys() {
+        let next = match pending.get(id) {
+          Some(n) => n
+          None => continue
+        }
+        let p = next.style.path.trim()
+        if p != "" && p != "none" {
+          match solved.rect_of(id) {
+            Some(r) =>
+              if !resize_path_solved_ok(r) {
+                return Err("invalid_resize_size:" + id)
               }
-            }
-            "hscale" => {
-              let off = pos_offset(out.x)
-              let w = size_val(out.width)
-              if w > 0.0 && old_w > 0.0 {
-                let k = width / old_w
-                out = { ..out, x: Fixed(off * k), width: Fixed(w * k), }
-              }
-            }
-            _ => ()
+            None => return Err("invalid_resize_size:" + id)
           }
-          // 垂直
-          match v_c {
-            "r" => {
-              let off = pos_offset(out.y)
-              out = { ..out, y: Fixed(off + d_h), }
-            }
-            "c" => {
-              let off = pos_offset(out.y)
-              out = { ..out, y: Fixed(off + d_h / 2.0), }
-            }
-            "stretch" => {
-              let off = pos_offset(out.y)
-              let h = size_val(out.height)
-              if h > 0.0 {
-                out = { ..out, y: Fixed(off), height: Fixed(h + d_h), }
-              }
-            }
-            "hscale" => {
-              let off = pos_offset(out.y)
-              let h = size_val(out.height)
-              if h > 0.0 && old_h > 0.0 {
-                let k = height / old_h
-                out = { ..out, y: Fixed(off * k), height: Fixed(h * k), }
-              }
-            }
-            _ => ()
-          }
-          // 矢量节点随框缩放：路径坐标是节点局部像素，宽高被约束改变后
-          // 必须同步缩放，否则 resize 后 path 与 frame 脱节。
-          let ow = match n.width {
-            Fixed(v) => v
-            _ => 0.0
-          }
-          let oh = match n.height {
-            Fixed(v) => v
-            _ => 0.0
-          }
-          let nw = match out.width {
-            Fixed(v) => v
-            _ => ow
-          }
-          let nh = match out.height {
-            Fixed(v) => v
-            _ => oh
-          }
-          if out.style.path != "" &&
-            ow > 0.0 &&
-            oh > 0.0 &&
-            (nw != ow || nh != oh) {
-            out = {
-              ..out,
-              style: {
-                ..out.style,
-                path: vec_scale_path(out.style.path, nw / ow, nh / oh),
-              },
-            }
-          }
-          out
-        })
+        }
+      }
+      // 3) 提交
+      for id in pending.keys() {
+        match pending.get(id) {
+          Some(n) => ab.doc.nodes.set(id, n)
+          None => ()
+        }
       }
       // 更新画板元数据
       let meta = self.artboards.get(artboard)

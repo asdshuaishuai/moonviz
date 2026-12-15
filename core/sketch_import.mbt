@@ -766,9 +766,9 @@ fn sk_layer_points_d(
 }
 
 ///|
-/// shapeGroup → 复合路径：全部子层都是 curvePoint 轮廓且布尔运算为
-/// union（-1/0）时，把各子层轮廓拼成多子路径。单子层按原样提取；
-/// 多子层按 nonzero 填充近似 union（与 Sketch 的并集语义一致）。
+/// shapeGroup → 复合路径：全部子层都是可轮廓化的 curvePoint/rectangle/oval
+/// 且布尔运算为 union（-1/0）时，把各子层轮廓按原顺序拼成多子路径。
+/// 子路径顺序与绕向原样保留（nonzero 填洞依赖绕向），不做布尔归一化（R8）。
 fn sk_shape_group_path(
   layer : @json.Json,
   scale : Double,
@@ -779,9 +779,6 @@ fn sk_shape_group_path(
   }
   let subs : Array[VecSubpath] = []
   for k in kids.iter() {
-    if !sk_is_path_class(sk_jclass(k)) {
-      return None
-    }
     let bo = sk_jnum(k, "booleanOperation", fallback=0.0).to_int()
     if bo != 0 && bo != -1 {
       return None
@@ -790,34 +787,42 @@ fn sk_shape_group_path(
     if kw <= 0.0 || kh <= 0.0 {
       return None
     }
-    match sk_layer_points_subpath(k, kw * scale, kh * scale, kx * scale, ky * scale) {
-      Some(sub) => subs.push(sub)
-      None => return None
+    let kc = sk_jclass(k)
+    if sk_is_path_class(kc) {
+      match sk_layer_points_subpath(k, kw * scale, kh * scale, kx * scale, ky * scale) {
+        // 单点/空轮廓子路径无法序列化（vec_subpaths_to_d 会静默丢弃），
+        // 整组降级为 Rect 占位并上报，而不是丢掉一个洞/一层（§11.3）。
+        Some(sub) => if sub.segs.length() == 0 { return None } else { subs.push(sub) }
+        None => return None
+      }
+    } else if kc == "rectangle" &&
+      sk_jnum(k, "fixedRadius", fallback=0.0) <= 0.0 {
+      subs.push(
+        sk_rect_subpath(
+          kx * scale,
+          ky * scale,
+          kw * scale,
+          kh * scale,
+        ),
+      )
+    } else if kc == "oval" {
+      subs.push(
+        sk_ellipse_subpath(
+          kx * scale,
+          ky * scale,
+          kw * scale,
+          kh * scale,
+        ),
+      )
+    } else {
+      return None
     }
   }
   if subs.length() == 0 {
-    return None
+    None
+  } else {
+    Some(vec_subpaths_to_d(subs))
   }
-  // 复合路径按 nonzero 填充：子层轮廓方向不一致会在并集里挖洞，
-  // 统一到首个非零面积子路径的方向。
-  let mut target = 0.0
-  for sub in subs.iter() {
-    let a = vec_subpath_area(sub)
-    if target == 0.0 && (a > 0.01 || a < -0.01) {
-      target = if a > 0.0 { 1.0 } else { -1.0 }
-    }
-  }
-  if target != 0.0 {
-    let mut i = 0
-    for sub in subs.iter() {
-      let a = vec_subpath_area(sub)
-      if (a > 0.01 && target < 0.0) || (a < -0.01 && target > 0.0) {
-        subs[i] = vec_subpath_reverse(sub)
-      }
-      i = i + 1
-    }
-  }
-  Some(vec_subpaths_to_d(subs))
 }
 
 ///|
@@ -828,6 +833,242 @@ fn sk_points_have_corner_radius(layer : @json.Json) -> Bool {
     }
   }
   false
+}
+
+///|
+/// 图层/组是否带裁剪蒙版：Sketch 把 `hasClippingMask` 放在蒙版子层，
+/// `clippingMaskMode` 放在组上。任一命中即整组降级（R11(b)）。
+fn sk_has_clipping_mask(layer : @json.Json) -> Bool {
+  if sk_jnum(layer, "clippingMaskMode", fallback=0.0) != 0.0 {
+    return true
+  }
+  for child in sk_jarr(layer, "layers").iter() {
+    if sk_jbool(child, "hasClippingMask", fallback=false) {
+      return true
+    }
+    if sk_jnum(child, "clippingMaskMode", fallback=0.0) != 0.0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// 椭圆四段三次贝塞尔（kappa 0.5522847498）：frame 即外接框，误差 <0.03%。
+fn sk_ellipse_subpath(
+  kx : Double,
+  ky : Double,
+  kw : Double,
+  kh : Double,
+) -> VecSubpath {
+  let k = 0.5522847498
+  let cx = kx + kw / 2.0
+  let cy = ky + kh / 2.0
+  let rx = kw / 2.0
+  let ry = kh / 2.0
+  let pts : Array[VecPoint] = [
+    {
+      x: cx,
+      y: cy - ry,
+      in_x: cx - rx * k,
+      in_y: cy - ry,
+      has_in: true,
+      out_x: cx + rx * k,
+      out_y: cy - ry,
+      has_out: true,
+    },
+    {
+      x: cx + rx,
+      y: cy,
+      in_x: cx + rx,
+      in_y: cy - ry * k,
+      has_in: true,
+      out_x: cx + rx,
+      out_y: cy + ry * k,
+      has_out: true,
+    },
+    {
+      x: cx,
+      y: cy + ry,
+      in_x: cx + rx * k,
+      in_y: cy + ry,
+      has_in: true,
+      out_x: cx - rx * k,
+      out_y: cy + ry,
+      has_out: true,
+    },
+    {
+      x: cx - rx,
+      y: cy,
+      in_x: cx - rx,
+      in_y: cy + ry * k,
+      has_in: true,
+      out_x: cx - rx,
+      out_y: cy - ry * k,
+      has_out: true,
+    },
+  ]
+  match vec_subpath_from_points(pts, true) {
+    Some(sub) => sub
+    None => { start_x: kx, start_y: ky, segs: [], closed: true }
+  }
+}
+
+///|
+fn sk_ellipse_d(
+  kx : Double,
+  ky : Double,
+  kw : Double,
+  kh : Double,
+) -> String {
+  vec_subpaths_to_d([sk_ellipse_subpath(kx, ky, kw, kh)])
+}
+
+///|
+/// 矩形轮廓（无圆角）→ 子路径；供 shapeGroup 复合路径把 rectangle 子层
+/// 转成子路径（保留绕向，不做布尔 union）。
+fn sk_rect_subpath(
+  kx : Double,
+  ky : Double,
+  kw : Double,
+  kh : Double,
+) -> VecSubpath {
+  { start_x: kx, start_y: ky, segs: [VecLine(kx + kw, ky), VecLine(kx + kw, ky + kh), VecLine(kx, ky + kh)], closed: true }
+}
+
+///|
+/// curvePoint 轮廓的局部 bbox（端点 + 实际使用的进出控制柄）。
+fn sk_points_bbox(
+  layer : @json.Json,
+  rw : Double,
+  rh : Double,
+) -> (Double, Double, Double, Double)? {
+  let pts_json = sk_jarr(layer, "points")
+  if pts_json.length() == 0 {
+    return None
+  }
+  let mut min_x = 1.0e18
+  let mut min_y = 1.0e18
+  let mut max_x = -1.0e18
+  let mut max_y = -1.0e18
+  let mut any = false
+  for p in pts_json.iter() {
+    let xy = match sk_point_xy(sk_jstr(p, "point")) {
+      Some(v) => v
+      None => return None
+    }
+    let xs : Array[Double] = [xy.0 * rw]
+    let ys : Array[Double] = [xy.1 * rh]
+    if sk_jbool(p, "hasCurveFrom", fallback=false) {
+      match sk_point_xy(sk_jstr(p, "curveFrom")) {
+        Some(v) => {
+          xs.push(v.0 * rw)
+          ys.push(v.1 * rh)
+        }
+        None => ()
+      }
+    }
+    if sk_jbool(p, "hasCurveTo", fallback=false) {
+      match sk_point_xy(sk_jstr(p, "curveTo")) {
+        Some(v) => {
+          xs.push(v.0 * rw)
+          ys.push(v.1 * rh)
+        }
+        None => ()
+      }
+    }
+    for x in xs.iter() {
+      if x < min_x {
+        min_x = x
+      }
+      if x > max_x {
+        max_x = x
+      }
+    }
+    for y in ys.iter() {
+      if y < min_y {
+        min_y = y
+      }
+      if y > max_y {
+        max_y = y
+      }
+    }
+    any = true
+  }
+  if !any {
+    None
+  } else {
+    Some((min_x, min_y, max_x - min_x, max_y - min_y))
+  }
+}
+
+///|
+/// frame 任一维为 0 的 path：按 bbox 建 1px 轴并映射到 0.5（R11(c)）。
+fn sk_axis_map(
+  v : Double,
+  frame : Double,
+  bmin : Double,
+  bsize : Double,
+) -> Double {
+  if bsize > 1.0e-9 {
+    v * frame - bmin
+  } else {
+    0.5
+  }
+}
+
+///|
+/// 零维 frame 的 path 映射：输出坐标已乘 gs，原点保持在 bbox 左上（0,0）。
+fn sk_layer_points_mapped_d(
+  layer : @json.Json,
+  rw : Double,
+  rh : Double,
+  bx : Double,
+  by : Double,
+  bw : Double,
+  bh : Double,
+  gs : Double,
+) -> String? {
+  let pts_json = sk_jarr(layer, "points")
+  if pts_json.length() == 0 {
+    return None
+  }
+  let pts : Array[VecPoint] = []
+  let tx = fn(v : Double) -> Double {
+    sk_axis_map(v, rw, bx, bw) * gs
+  }
+  let ty = fn(v : Double) -> Double {
+    sk_axis_map(v, rh, by, bh) * gs
+  }
+  for p in pts_json.iter() {
+    let xy = match sk_point_xy(sk_jstr(p, "point")) {
+      Some(v) => v
+      None => return None
+    }
+    let from = match sk_point_xy(sk_jstr(p, "curveFrom")) {
+      Some(v) => v
+      None => xy
+    }
+    let to = match sk_point_xy(sk_jstr(p, "curveTo")) {
+      Some(v) => v
+      None => xy
+    }
+    pts.push({
+      x: tx(xy.0),
+      y: ty(xy.1),
+      in_x: tx(to.0),
+      in_y: ty(to.1),
+      has_in: sk_jbool(p, "hasCurveTo", fallback=false),
+      out_x: tx(from.0),
+      out_y: ty(from.1),
+      has_out: sk_jbool(p, "hasCurveFrom", fallback=false),
+    })
+  }
+  let closed = sk_jbool(layer, "isClosed", fallback=false)
+  match vec_subpath_from_points(pts, closed) {
+    Some(sub) => Some(vec_subpaths_to_d([sub]))
+    None => None
+  }
 }
 
 ///|
@@ -853,11 +1094,23 @@ fn sk_import_layer(
   // w/h 再推导半径/字号（否则嵌套缩放会被反复放大，见 docs/14 §7.2.5）。
   let (rx, ry, rw, rh) = sk_frame(layer)
   let gs = sym.scale
-  let x = rx * gs
-  let y = ry * gs
-  let w = (if rw > 0.0 { rw } else { 100.0 }) * gs
-  let h = (if rh > 0.0 { rh } else { 100.0 }) * gs
+  // R11(c)：零维 frame 用 curvePoint 真实 bbox 建 frame 时，节点原点必须
+  // 同步平移到「原 frame 原点 + bbox min」，否则路径整体左移/上移 bmin。
+  let mut x = rx * gs
+  let mut y = ry * gs
   let name = sk_layer_name(layer, cls)
+  let is_path_cls = sk_is_path_class(cls)
+  // path 类图层的零维 frame 不能兜底 100：改由 curvePoint 真实 bbox 建 frame
+  // （R11(c)）。非 path 形状保持既有 100 兜底。
+  let mut w = (if rw > 0.0 || is_path_cls { rw } else { 100.0 }) * gs
+  let mut h = (if rh > 0.0 || is_path_cls { rh } else { 100.0 }) * gs
+  // 裁剪蒙版：普通组/ shapeGroup 整组降级为 Rect 占位，不导入任何子层
+  // （含蒙版层），key 用组名（R11(b)）。
+  let clipped = (cls == "group" || cls == "shapeGroup") &&
+    sk_has_clipping_mask(layer)
+  if clipped {
+    lossy.push("sketch_clipping_mask_unsupported: " + name)
+  }
   // 克隆子树共享节点预算：整次导入 20000 个，耗尽只报一次并停止插入。
   if sym.ns != "" && !sk_symbol_take_budget(sym, name, lossy) {
     return None
@@ -933,7 +1186,11 @@ fn sk_import_layer(
     "polygon" | "star" => Rect
     _ => Group
   }
-  let shape_primitive = if cls == "shapeGroup" {
+  if clipped {
+    // 蒙版组不保留任何子层 / 复合路径语义：bbox Rect 占位。
+    kind = Rect
+  }
+  let shape_primitive = if cls == "shapeGroup" && !clipped {
     sk_shape_group_primitive(layer, rw, rh)
   } else {
     None
@@ -942,19 +1199,115 @@ fn sk_import_layer(
     Some(k) => sk_jclass(k) == "oval"
     None => false
   }
-  // 自由路径：shapePath 等 curvePoint 图层直接取轮廓；shapeGroup 只有单个
-  // curvePoint 子层时同样可表达（多子层布尔运算仍按不支持上报）。
-  let shape_path_d = if cls == "shapeGroup" {
-    sk_shape_group_path(layer, gs)
-  } else {
-    None
+  let (pkw, pkh) = match shape_primitive {
+    Some(k) => {
+      let (_, _, a, b) = sk_frame(k)
+      (a, b)
+    }
+    None => (rw, rh)
   }
-  let path_d = match shape_path_d {
-    Some(d) => Some(d)
-    None => if sk_is_path_class(cls) {
-      sk_layer_points_d(layer, w, h, 0.0, 0.0)
-    } else {
-      None
+  let primitive_oval_square = primitive_is_oval && sk_near(pkw, pkh, eps=0.01)
+  // 自由路径：shapePath 等 curvePoint 图层直接取轮廓；shapeGroup 单 primitive
+  // 按 oval/rectangle 语义处理，多子层拼复合路径（保留顺序/绕向）。零维 frame
+  // 的 path 按 curvePoint bbox 重建 frame（R11(c)），不用 100 兜底。
+  let mut path_d : String? = None
+  if !clipped {
+    if is_path_cls {
+      if rw > 0.0 && rh > 0.0 {
+        // R5/§11.3：正 frame 也要校验几何；单点/零长 path 渲染会回退矩形，
+        // 必须进 lossy，不能静默写成退化 style.path。
+        match sk_layer_points_d(layer, w, h, 0.0, 0.0) {
+          Some(d) =>
+            if path_geometry_ok(d) {
+              path_d = Some(d)
+            } else {
+              lossy.push("sketch_path_degenerate_frame: " + name)
+            }
+          None => lossy.push("sketch_path_degenerate_frame: " + name)
+        }
+      } else {
+        match sk_points_bbox(layer, rw, rh) {
+          Some((bx, by, bw, bh)) =>
+            match
+              sk_layer_points_mapped_d(
+                layer,
+                rw,
+                rh,
+                bx,
+                by,
+                bw,
+                bh,
+                gs,
+              ) {
+              Some(d) =>
+                if path_geometry_ok(d) {
+                  path_d = Some(d)
+                  w = (if bw > 1.0e-9 { bw } else { 1.0 }) * gs
+                  h = (if bh > 1.0e-9 { bh } else { 1.0 }) * gs
+                  // 路径坐标已减去 bbox min（局部原点 = bbox 左上），节点
+                  // 原点随之平移，保持原稿绝对位置（R11(c)）。
+                  x = x + bx * gs
+                  y = y + by * gs
+                  lossy.push("sketch_path_degenerate_frame: " + name)
+                } else {
+                  // 单点/零长：丢弃 path，落 Rect 占位。
+                  lossy.push("sketch_path_degenerate_frame: " + name)
+                }
+              None => lossy.push("sketch_path_degenerate_frame: " + name)
+            }
+          None => lossy.push("sketch_path_degenerate_frame: " + name)
+        }
+      }
+    } else if cls == "shapeGroup" {
+      if primitive_is_oval {
+        if primitive_oval_square {
+          // w==h 的 oval 保留圆角语义（corner_radius=w/2），不合成 path。
+          path_d = None
+        } else {
+          let (pkx, pky) = match shape_primitive {
+            Some(k) => {
+              let (a, b, _, _) = sk_frame(k)
+              (a, b)
+            }
+            None => (0.0, 0.0)
+          }
+          path_d = Some(
+            sk_ellipse_d(pkx * gs, pky * gs, pkw * gs, pkh * gs),
+          )
+        }
+      } else {
+        // 单 rectangle/oval primitive 走原生形状语义；多子层才拼复合路径。
+        path_d = if shape_primitive is Some(_) {
+          None
+        } else {
+          match sk_shape_group_path(layer, gs) {
+            Some(d) =>
+              // 复合路径同样要过几何校验：全部子路径退化时渲染回退矩形，
+              // 必须进 lossy（§11.3）。
+              if path_geometry_ok(d) {
+                Some(d)
+              } else {
+                lossy.push("sketch_path_degenerate_frame: " + name)
+                None
+              }
+            None => None
+          }
+        }
+      }
+      // 复合路径的点级圆角无法在 style.path 中表达（R11(d)）。
+      if path_d is Some(_) {
+        for k in sk_jarr(layer, "layers").iter() {
+          if sk_points_have_corner_radius(k) {
+            lossy.push("sketch_path_corner_radius: " + name)
+            break
+          }
+        }
+      }
+    } else if cls == "oval" {
+      if !sk_near(rw, rh, eps=0.01) {
+        // w≠h：四段三次贝塞尔闭合 path；矩形/胶囊圆角都是错的近似（R11(a)）。
+        path_d = Some(sk_ellipse_d(0.0, 0.0, w, h))
+      }
     }
   }
   // 只有本应成为 Group 的容器才尝试栈投影；shapeGroup 等已是 Rect 降级。
@@ -1060,12 +1413,29 @@ fn sk_import_layer(
     }
     counters[1] = counters[1] + 1
   } else if cls == "oval" || (cls == "shapeGroup" && primitive_is_oval) {
-    let r = if rw < rh { rw / 2.0 } else { rh / 2.0 }
-    style = { ..style, corner_radius: r, }
+    match path_d {
+      Some(d) => style = { ..style, path: d, }
+      None => {
+        // w==h：正圆，corner_radius=w/2；禁止 min(w,h)/2 胶囊近似。
+        let base = if cls == "oval" {
+          if rw < rh { rw } else { rh }
+        } else if pkw < pkh {
+          pkw
+        } else {
+          pkh
+        }
+        style = { ..style, corner_radius: base / 2.0, }
+      }
+    }
   } else if cls == "rectangle" || cls == "shapeGroup" {
     let radius = match shape_primitive {
       Some(k) => sk_jnum(k, "fixedRadius", fallback=0.0)
-      None => sk_jnum(layer, "fixedRadius", fallback=0.0)
+      None =>
+        if path_d is None {
+          sk_jnum(layer, "fixedRadius", fallback=0.0)
+        } else {
+          0.0
+        }
     }
     if radius > 0.0 {
       style = { ..style, corner_radius: radius, }
@@ -1074,15 +1444,19 @@ fn sk_import_layer(
       match path_d {
         Some(d) => style = { ..style, path: d, }
         None =>
-          if sk_jarr(layer, "layers").length() > 0 {
+          if !clipped && sk_jarr(layer, "layers").length() > 0 {
             lossy.push("sketch_shape_unsupported: " + name)
           }
       }
     }
-  } else if sk_is_path_class(cls) {
+  } else if is_path_cls {
     match path_d {
       Some(d) => style = { ..style, path: d, }
-      None => lossy.push("sketch_shape_unsupported: " + name)
+      None =>
+        // 零维 frame 且无可绘制段已由 sketch_path_degenerate_frame 上报。
+        if rw > 0.0 && rh > 0.0 {
+          lossy.push("sketch_shape_unsupported: " + name)
+        }
     }
     if sk_points_have_corner_radius(layer) {
       lossy.push("sketch_path_corner_radius: " + name)
@@ -1267,6 +1641,10 @@ fn sk_import_layer(
     cls != "page" &&
     !sk_is_path_class(cls) {
     lossy.push("sketch_unknown_layer: " + cls + " " + name)
+  }
+  // 蒙版组降级为纯 bbox Rect 占位：不保留圆角/path 语义。
+  if clipped {
+    style = { ..style, corner_radius: 0.0, path: "" }
   }
   // 路径感知 override：style_* → textStyle → 显式字段；text/image/visible
   // 在各自分支/这里落位。缩放块之前应用，保证字号/描边只被 gs 乘一次。

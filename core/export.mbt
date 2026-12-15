@@ -819,10 +819,10 @@ fn react_paint_list(n : Node, tokens : DesignTokens) -> PaintList {
 ///|
 fn react_needs_layers(n : Node, tokens : DesignTokens) -> Bool {
   let vis = react_paint_list(n, tokens).visible()
-  // 自由路径的 fill 必须逐层裁剪：clipPath 若挂在外层 div 会把描边
-  // 覆盖层也裁掉；改为每个 paint 层各自携带同一 clip。
+  // 自由路径的 fill 由内联 SVG 的 path/clipPath 承载（R8）；这里只判断
+  // 是否需要走多层分支。
   let is_path = match n.kind {
-    Rect => n.style.path != ""
+    Rect => path_geometry_ok(n.style.path)
     _ => false
   }
   if is_path && vis.length() > 0 {
@@ -846,18 +846,12 @@ fn react_needs_layers(n : Node, tokens : DesignTokens) -> Bool {
 fn react_paint_layer_style(
   p : Paint,
   radius : Double,
-  clip_path~ : String = "",
 ) -> String {
   let parts : Array[String] = [
     "position:'absolute'", "left:0", "top:0", "right:0", "bottom:0",
   ]
   if radius > 0.0 {
     parts.push("borderRadius:\{radius.to_int()}")
-  }
-  if clip_path != "" {
-    parts.push(
-      "clipPath:'path(\"" + react_prop_escape(clip_path) + "\")'",
-    )
   }
   match p.kind {
     PaintSolid =>
@@ -904,25 +898,215 @@ fn write_react_paint_layers(
   indent : Int32,
 ) -> Unit {
   let pad = repeat_str("  ", indent)
-  let clip = match n.kind {
-    Rect =>
-      if n.style.path != "" {
-        n.style.path
-      } else {
-        ""
-      }
-    _ => ""
-  }
   for p in react_paint_list(n, tokens).visible().iter() {
     sb.write_string(
-      "\{pad}<div style={{\{react_paint_layer_style(p, n.style.corner_radius, clip_path=clip)}}} />\n",
+      "\{pad}<div style={{\{react_paint_layer_style(p, n.style.corner_radius)}}} />\n",
     )
   }
 }
 
 ///|
-/// 自由路径描边：CSS border 不随轮廓走，用内联 SVG 覆盖层画 stroke。
-fn write_react_path_stroke(
+/// React 内联 SVG 的 paint def id（节点命名空间内稳定）。
+fn react_svg_def_id(prefix : String, n : Node, index : Int32) -> String {
+  prefix + "_" + svg_ns_tag(n.id) + "_" + index.to_string()
+}
+
+///|
+/// path 节点的单层 paint → 内联 SVG 元素（fill 全部复用同一 d）。
+fn write_react_svg_paint(
+  sb : StringBuilder,
+  p : Paint,
+  n : Node,
+  w : Double,
+  h : Double,
+  index : Int32,
+  pad : String,
+) -> Unit {
+  let d = react_prop_escape(n.style.path)
+  let alpha = if p.alpha != 1.0 {
+    " opacity=\"" + paint_num(p.alpha) + "\""
+  } else {
+    ""
+  }
+  let blend = if p.blend == "normal" {
+    ""
+  } else {
+    " style={{mixBlendMode:'" + react_prop_escape(p.blend) + "'}}"
+  }
+  match p.kind {
+    PaintSolid =>
+      sb.write_string(
+        "\{pad}<path d=\"" +
+        d +
+        "\" fill=\"" +
+        react_prop_escape(p.color) +
+        "\" fillRule=\"nonzero\"" +
+        alpha +
+        blend +
+        " />\n",
+      )
+    PaintLinear | PaintRadial => {
+      let id = react_svg_def_id("rg", n, index)
+      sb.write_string(
+        "\{pad}<path d=\"" +
+        d +
+        "\" fill=\"url(#" +
+        id +
+        ")\" fillRule=\"nonzero\"" +
+        alpha +
+        blend +
+        " />\n",
+      )
+    }
+    PaintImage =>
+      if p.fit == "tile" {
+        let id = react_svg_def_id("rpat", n, index)
+        sb.write_string(
+          "\{pad}<path d=\"" +
+          d +
+          "\" fill=\"url(#" +
+          id +
+          ")\" fillRule=\"nonzero\"" +
+          alpha +
+          blend +
+          " />\n",
+        )
+      } else {
+        let id = react_svg_def_id("rclip", n, index)
+        let par = match p.fit {
+          "fill" => "xMidYMid slice"
+          "fit" => "xMidYMid meet"
+          "stretch" => "none"
+          _ => "xMidYMid slice"
+        }
+        sb.write_string(
+          "\{pad}<image href=\"" +
+          react_prop_escape(p.src) +
+          "\" x=\"0\" y=\"0\" width=\"" +
+          paint_num(w) +
+          "\" height=\"" +
+          paint_num(h) +
+          "\" preserveAspectRatio=\"" +
+          par +
+          "\" clipPath=\"url(#" +
+          id +
+          ")\"" +
+          alpha +
+          blend +
+          " />\n",
+        )
+      }
+  }
+}
+
+///|
+/// path 节点的渐变/图案/裁剪 defs（局部 0..w/0..h，userSpaceOnUse）。
+fn write_react_svg_path_defs(
+  sb : StringBuilder,
+  n : Node,
+  w : Double,
+  h : Double,
+  vis : Array[Paint],
+  tokens : DesignTokens,
+  pad : String,
+) -> Unit {
+  let inner = StringBuilder()
+  for i in 0..<vis.length() {
+    let p = vis[i]
+    match p.kind {
+      PaintLinear => {
+        let id = react_svg_def_id("rg", n, i)
+        let rad = p.angle * 3.14159265 / 180.0
+        inner.write_string(
+          "<linearGradient id=\"" +
+          id +
+          "\" gradientUnits=\"userSpaceOnUse\" x1=\"" +
+          paint_num((0.5 - 0.5 * rad_cos(rad)) * w) +
+          "\" y1=\"" +
+          paint_num((0.5 - 0.5 * rad_sin(rad)) * h) +
+          "\" x2=\"" +
+          paint_num((0.5 + 0.5 * rad_cos(rad)) * w) +
+          "\" y2=\"" +
+          paint_num((0.5 + 0.5 * rad_sin(rad)) * h) +
+          "\">",
+        )
+        for st in p.stops.iter() {
+          inner.write_string(
+            "<stop offset=\"" +
+            paint_num(st.offset) +
+            "\" stopColor=\"" +
+            react_prop_escape(tokens.resolve_color(st.color)) +
+            "\"",
+          )
+          if st.alpha != 1.0 {
+            inner.write_string(" stopOpacity=\"" + paint_num(st.alpha) + "\"")
+          }
+          inner.write_string(" />")
+        }
+        inner.write_string("</linearGradient>")
+      }
+      PaintRadial => {
+        let id = react_svg_def_id("rg", n, i)
+        let dim = if w < h { w } else { h }
+        inner.write_string(
+          "<radialGradient id=\"" +
+          id +
+          "\" gradientUnits=\"userSpaceOnUse\" cx=\"" +
+          paint_num(p.cx * w) +
+          "\" cy=\"" +
+          paint_num(p.cy * h) +
+          "\" r=\"" +
+          paint_num(p.radius * dim) +
+          "\">",
+        )
+        for st in p.stops.iter() {
+          inner.write_string(
+            "<stop offset=\"" +
+            paint_num(st.offset) +
+            "\" stopColor=\"" +
+            react_prop_escape(tokens.resolve_color(st.color)) +
+            "\"",
+          )
+          if st.alpha != 1.0 {
+            inner.write_string(" stopOpacity=\"" + paint_num(st.alpha) + "\"")
+          }
+          inner.write_string(" />")
+        }
+        inner.write_string("</radialGradient>")
+      }
+      PaintImage =>
+        if p.fit == "tile" {
+          let id = react_svg_def_id("rpat", n, i)
+          inner.write_string(
+            "<pattern id=\"" +
+            id +
+            "\" patternUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\"><image href=\"" +
+            react_prop_escape(p.src) +
+            "\" x=\"0\" y=\"0\" width=\"32\" height=\"32\" preserveAspectRatio=\"xMidYMid slice\" /></pattern>",
+          )
+        } else {
+          let id = react_svg_def_id("rclip", n, i)
+          inner.write_string(
+            "<clipPath id=\"" +
+            id +
+            "\" clipPathUnits=\"userSpaceOnUse\"><path d=\"" +
+            react_prop_escape(n.style.path) +
+            "\" clipRule=\"nonzero\" /></clipPath>",
+          )
+        }
+      PaintSolid => ()
+    }
+  }
+  let defs = inner.to_string()
+  if defs != "" {
+    sb.write_string("\{pad}<defs>\{defs}</defs>\n")
+  }
+}
+
+///|
+/// 自由路径节点：所有可见 paint 层用同一 d 走内联 SVG（fillRule/clipRule
+/// 显式为 nonzero），不用 CSS clip-path:path()；圆角不参与 path（R8/R9）。
+fn write_react_svg_path(
   sb : StringBuilder,
   n : Node,
   r : Rect,
@@ -930,30 +1114,41 @@ fn write_react_path_stroke(
   indent : Int32,
 ) -> Unit {
   let pad = repeat_str("  ", indent)
-  let w = r.width.to_int()
-  let h = r.height.to_int()
-  let sw = if n.style.stroke_width > 0.0 {
-    n.style.stroke_width
-  } else {
-    1.0
-  }
+  let inner = pad + "  "
+  let w = r.width
+  let h = r.height
+  let d = react_prop_escape(n.style.path)
+  let paints = react_paint_list(n, tokens)
+  let vis = paints.visible()
   sb.write_string(
-    "\{pad}<svg viewBox=\"0 0 \{w} \{h}\" preserveAspectRatio=\"none\" style={{position:'absolute',left:0,top:0,width:'100%',height:'100%',overflow:'visible',pointerEvents:'none'}}>\n",
+    "\{pad}<svg viewBox=\"0 0 \{paint_num(w)} \{paint_num(h)}\" preserveAspectRatio=\"none\" style={{position:'absolute',left:0,top:0,width:'100%',height:'100%',overflow:'visible'}}>\n",
   )
-  sb.write_string(
-    "\{pad}  <path d=\"" +
-    react_prop_escape(n.style.path) +
-    "\" fill=\"none\" stroke=\"" +
-    react_prop_escape(tokens.resolve_color(n.style.stroke)) +
-    "\" strokeWidth=\"" +
-    paint_num(sw) +
-    "\"",
-  )
-  match dash_array(n.style.stroke_dash) {
-    Some(da) => sb.write_string(" strokeDasharray=\"" + da + "\"")
-    None => ()
+  write_react_svg_path_defs(sb, n, w, h, vis, tokens, inner)
+  for i in 0..<vis.length() {
+    write_react_svg_paint(sb, vis[i], n, w, h, i, inner)
   }
-  sb.write_string(" />\n\{pad}</svg>\n")
+  if n.style.stroke != "none" {
+    let sw = if n.style.stroke_width > 0.0 {
+      n.style.stroke_width
+    } else {
+      1.0
+    }
+    sb.write_string(
+      "\{inner}<path d=\"" +
+      d +
+      "\" fill=\"none\" stroke=\"" +
+      react_prop_escape(tokens.resolve_color(n.style.stroke)) +
+      "\" strokeWidth=\"" +
+      paint_num(sw) +
+      "\"",
+    )
+    match dash_array(n.style.stroke_dash) {
+      Some(da) => sb.write_string(" strokeDasharray=\"" + da + "\"")
+      None => ()
+    }
+    sb.write_string(" />\n")
+  }
+  sb.write_string("\{pad}</svg>\n")
 }
 
 ///|
@@ -1019,20 +1214,34 @@ fn write_react_node(
   match (doc.nodes.get(id), layout.rect_of(id)) {
     (Some(n), Some(r)) => {
       let style = "position:'absolute',left:\{r.x.to_int()},top:\{r.y.to_int()},width:\{r.width.to_int()},height:\{r.height.to_int()}"
-      let layers = react_needs_layers(n, tokens)
       let has_path = match n.kind {
-        Rect => n.style.path != ""
+        Rect => path_geometry_ok(n.style.path)
         _ => false
+      }
+      // path 节点的 fill/描边全部由内联 SVG 承载，不再拆层 div；非法/退化
+      // path 与 SVG 一样回退节点矩形（R1/R8）。
+      let layers = if has_path {
+        false
+      } else {
+        react_needs_layers(n, tokens)
       }
       // 多层时外层不承载 fill，但 border/文字样式/radius/opacity 仍必须保留；
       // 否则 React 与 SVG/HTML 在同节点上不一致。
       let mut extra_style = react_style(
         n,
         tokens,
-        include_fill=!layers,
+        include_fill=!layers && !has_path,
         path_shape=has_path,
       )
       if layers {
+        extra_style = if extra_style == "" {
+          "isolation:'isolate'"
+        } else {
+          extra_style + ",isolation:'isolate'"
+        }
+      }
+      if has_path && react_paint_list(n, tokens).needs_blend() {
+        // 与 SVG 的 path 合成组同规则：层间混合必须隔离求值（R9）。
         extra_style = if extra_style == "" {
           "isolation:'isolate'"
         } else {
@@ -1083,8 +1292,9 @@ fn write_react_node(
             if layers {
               write_react_paint_layers(sb, n, tokens, indent + 1)
             }
-            if has_path && n.style.stroke != "none" {
-              write_react_path_stroke(sb, n, r, tokens, indent + 1)
+            if has_path {
+              // 同一 d 承载 solid/gradient/image/tile 与描边（R8/R9）。
+              write_react_svg_path(sb, n, r, tokens, indent + 1)
             }
             if n.text != "" {
               let is_image = match n.kind {

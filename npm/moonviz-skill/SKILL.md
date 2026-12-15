@@ -152,7 +152,7 @@ is flagged under the norms dimension.
 Node properties (`update <ab> <node> k=v ...`):
 `w h text fill text_color stroke stroke_width radius opacity font_size weight
 shadow rotate blur blend line tracking constraint align italic dash visible
-layout gap justify padding width_mode height_mode x_mode y_mode name`
+layout gap justify padding width_mode height_mode x_mode y_mode name path`
 
 `fill` is a canonical paint-list: `paint (';' paint)*` (bottom→top), with
 `none | #hex['*'alpha]['~'blend] | linear:stop(:stop)+['@'angle] | radial:stop(:stop)+['@'cx':'cy':'radius] | image:tile|fill|fit|stretch:<url>`;
@@ -167,6 +167,17 @@ fill/text_color only accepts one solid and rejects multi/gradient/image.
 - `width_mode`/`height_mode` `hug|fill`; `w`/`h` also accept `fill`/`hug`
 - `x_mode`/`y_mode` `center|start`; `x=@decl.center`, `x=@decl.end(24)`
 - `name` renames a node (its carrier for interaction markers)
+- `path` is SVG path data (`M L H V C S Q T A Z`, absolute/relative, implicit
+  repeats) in node-local pixels; only `kind=Rect` accepts it
+  (`path_requires_rect:<kind>` otherwise). Numbers are strict decimal (finite;
+  coordinate `|v|<=1e6`); `A` flags accept only 0/1, negative radii are
+  rejected, rx/ry=0 degrades to a line. Empty/`none` clears. Validation is
+  atomic: `path_invalid:<offset>`, `path_numeric_range:<offset>`,
+  `path_degenerate:no_drawable_segment|zero_length`, `path_size_unsupported:hug`;
+  a failed batch leaves the document unchanged. Canonical form is `M/L/C/Z`
+  with 4-decimal numbers. v1 vector geometry is guaranteed only on
+  SVG/HTML/React; PNG/terminal/RenderPlan fall back to the node bbox. Full
+  standard: `docs/15-vector-standard.md`.
 
 Interaction and state (mutating):
 `interact <ab> <node> <trigger> <action_spec>` ·

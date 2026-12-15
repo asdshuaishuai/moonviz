@@ -1206,3 +1206,377 @@ test "export_react：默认文字样式必须显式写出" {
   assert_true(tsx.contains("color:'#111111'"), msg=tsx)
   assert_true(tsx.contains("lineHeight:1.5"), msg=tsx)
 }
+
+///|
+/// R1：非法/退化 path 是 lenient ingest 的合法状态。渲染回退节点矩形，
+/// render_svg 仍是 String（不新增诊断返回通道）。
+test "R1: 非法/退化 path 渲染回退矩形且 render_svg 不新增返回通道" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="pv", width=200.0, height=120.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let bad = {
+        ..Node::make("bad", Rect),
+        width: Fixed(80.0),
+        height: Fixed(40.0),
+        x: Fixed(10.0),
+        y: Fixed(10.0),
+        style: { ..NodeStyle::default(), fill: "#FF0000", path: "M 0 0 L" },
+      }
+      let _ = a.doc.insert_node(bad, "root")
+      let deg = {
+        ..Node::make("deg", Rect),
+        width: Fixed(60.0),
+        height: Fixed(30.0),
+        x: Fixed(100.0),
+        y: Fixed(20.0),
+        style: { ..NodeStyle::default(), fill: "#00FF00", path: "M 0 0 Z" },
+      }
+      let _ = a.doc.insert_node(deg, "root")
+    }
+    None => assert_true(false)
+  }
+  let svg : String = match p.export_svg(artboard=ab) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(svg.contains("<g id=\"n_bad\" data-kind=\"rect\">"), msg=svg)
+  assert_true(svg.contains("<g id=\"n_deg\" data-kind=\"rect\">"), msg=svg)
+  assert_false(svg.contains("d=\"M 0 0 L\""), msg=svg)
+  assert_true(
+    svg.contains("<rect x=\"10\" y=\"10\" width=\"80\" height=\"40\""),
+    msg=svg,
+  )
+  // React 同口径回退：非法 path 不进入内联 svg，走节点矩形 div。
+  let tsx = p.export_react()
+  assert_false(tsx.contains("fillRule=\"nonzero\""), msg=tsx)
+  assert_false(tsx.contains("<svg viewBox=\"0 0 80 40\""), msg=tsx)
+  assert_true(tsx.contains("width:80,height:40"), msg=tsx)
+}
+
+///|
+/// R8/R9：path 的每个可见 paint 层复用同一 d；solid/gradient 显式
+/// fill-rule=nonzero，图片填充用 path clipPath 且 clip-rule=nonzero。
+test "R8/R9: svg path 各 paint 层同一 d、fill-rule/clip-rule=nonzero" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="pp", width=200.0, height=120.0)
+  let d = "M 0 0 L 100 0 L 100 50 Z"
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let solid = {
+        ..Node::make("solid", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        x: Fixed(10.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FF0000",
+          stroke: "#000000",
+          stroke_width: 2.0,
+          stroke_dash: "dashed",
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(solid, "root")
+      let img = {
+        ..Node::make("imgp", Rect),
+        width: Fixed(60.0),
+        height: Fixed(40.0),
+        x: Fixed(120.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "image:fill:https://x/a.png",
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(img, "root")
+      let grad = {
+        ..Node::make("gradp", Rect),
+        width: Fixed(60.0),
+        height: Fixed(40.0),
+        x: Fixed(120.0),
+        y: Fixed(60.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "linear:#FF0000:#0000FF@0",
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(grad, "root")
+      let tile = {
+        ..Node::make("tilep", Rect),
+        width: Fixed(60.0),
+        height: Fixed(40.0),
+        x: Fixed(10.0),
+        y: Fixed(60.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "image:tile:https://x/t.png",
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(tile, "root")
+    }
+    None => assert_true(false)
+  }
+  let svg = match p.export_svg(artboard=ab) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  // solid：同一 d + fill-rule=nonzero + 描边 attributes
+  assert_true(
+    svg.contains(
+      "<path d=\"" + d + "\" fill=\"#FF0000\" fill-rule=\"nonzero\"",
+    ),
+    msg=svg,
+  )
+  assert_true(
+    svg.contains(
+      "stroke=\"#000000\" stroke-width=\"2\" stroke-dasharray=\"6 4\"",
+    ),
+    msg=svg,
+  )
+  // image：path clipPath，裁剪内 path 写 clip-rule=nonzero
+  assert_true(svg.contains("<clipPath id=\"imgfill_imgp_0\">"), msg=svg)
+  assert_true(svg.contains("clip-rule=\"nonzero\""), msg=svg)
+  assert_true(
+    svg.contains("clip-path=\"url(#imgfill_imgp_0)\""),
+    msg=svg,
+  )
+  // gradient：path 层引用同一 d，fill 走 url(#g_gradp_0)
+  assert_true(
+    svg.contains(
+      "<path d=\"" + d + "\" fill=\"url(#g_gradp_0)\" fill-rule=\"nonzero\"",
+    ),
+    msg=svg,
+  )
+  // tile：pattern 定义 + path 自身承载（不是节点外框 rect）
+  assert_true(svg.contains("<pattern id=\"pat_tilep_0\""), msg=svg)
+  assert_true(
+    svg.contains(
+      "<path d=\"" + d + "\" fill=\"url(#pat_tilep_0)\" fill-rule=\"nonzero\"",
+    ),
+    msg=svg,
+  )
+  // HTML 继承 SVG 的同一渲染结果。
+  let html = p.export_html()
+  assert_true(html.contains("fill-rule=\"nonzero\""), msg=html)
+}
+
+///|
+/// R9：path 渐变 defs 用 userSpaceOnUse（节点局部坐标），rect/text 仍
+/// objectBoundingBox，且 rect 的输出不带 gradientUnits 属性（字节不变）。
+test "R9: path 渐变 userSpaceOnUse，rect 渐变保持 objectBoundingBox" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="pg", width=200.0, height=120.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let pathn = {
+        ..Node::make("pgrad", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        x: Fixed(10.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "linear:#FF0000:#0000FF@0",
+          path: "M 0 0 L 100 0 L 100 50 Z",
+        },
+      }
+      let _ = a.doc.insert_node(pathn, "root")
+      let rect = {
+        ..Node::make("rgrad", Rect),
+        width: Fixed(80.0),
+        height: Fixed(40.0),
+        x: Fixed(120.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "linear:#FF0000:#0000FF@0",
+        },
+      }
+      let _ = a.doc.insert_node(rect, "root")
+    }
+    None => assert_true(false)
+  }
+  let svg = match p.export_svg(artboard=ab) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(
+    svg.contains(
+      "<linearGradient id=\"g_pgrad_0\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" y1=\"25\" x2=\"100\" y2=\"25\">",
+    ),
+    msg=svg,
+  )
+  // rect 沿用 legacy 单渐变 id 与 objectBoundingBox 坐标（无 gradientUnits）
+  assert_true(
+    svg.contains(
+      "<linearGradient id=\"g_rgrad\" x1=\"0\" y1=\"0.5\" x2=\"1\" y2=\"0.5\">",
+    ),
+    msg=svg,
+  )
+  assert_true(svg.contains("<rect x=\"120\" y=\"10\" width=\"80\" height=\"40\" rx=\"0\" ry=\"0\" fill=\"url(#g_rgrad)\""), msg=svg)
+}
+
+///|
+/// R8/R9：React path 全部 paint 走内联 svg（viewBox=0 0 w h），fillRule/
+/// clipRule 显式 nonzero，不得出现 CSS clip-path:path()，path 不吃圆角。
+test "R8/R9: react path 走内联 svg、fillRule/clipRule=nonzero、无 CSS path()" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="pr", width=200.0, height=120.0)
+  let d = "M 0 0 L 100 0 L 100 50 Z"
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let solid = {
+        ..Node::make("rsolid", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        x: Fixed(10.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FF0000",
+          stroke: "#000000",
+          stroke_width: 2.0,
+          stroke_dash: "dashed",
+          corner_radius: 12.0,
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(solid, "root")
+      let img = {
+        ..Node::make("rimg", Rect),
+        width: Fixed(60.0),
+        height: Fixed(40.0),
+        x: Fixed(120.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "image:fill:https://x/a.png",
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(img, "root")
+      let grad = {
+        ..Node::make("rgradp", Rect),
+        width: Fixed(60.0),
+        height: Fixed(40.0),
+        x: Fixed(120.0),
+        y: Fixed(60.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "linear:#FF0000:#0000FF@0",
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(grad, "root")
+      let tile = {
+        ..Node::make("rtile", Rect),
+        width: Fixed(60.0),
+        height: Fixed(40.0),
+        x: Fixed(10.0),
+        y: Fixed(60.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "image:tile:https://x/t.png",
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(tile, "root")
+    }
+    None => assert_true(false)
+  }
+  let tsx = p.export_react()
+  assert_true(tsx.contains("<svg viewBox=\"0 0 100 50\""), msg=tsx)
+  assert_true(
+    tsx.contains(
+      "<path d=\"" + d + "\" fill=\"#FF0000\" fillRule=\"nonzero\"",
+    ),
+    msg=tsx,
+  )
+  assert_true(tsx.contains("strokeWidth=\"2\""), msg=tsx)
+  assert_true(tsx.contains("strokeDasharray=\"6 4\""), msg=tsx)
+  assert_false(tsx.contains("clipPath:'path("), msg=tsx)
+  // path 忽略圆角（三端不得输出 borderRadius/rx/ry）
+  assert_false(tsx.contains("borderRadius:12"), msg=tsx)
+  // image：clipPath + path clipRule=nonzero
+  assert_true(tsx.contains("<clipPath id=\"rclip_rimg_0\""), msg=tsx)
+  assert_true(tsx.contains("clipPathUnits=\"userSpaceOnUse\""), msg=tsx)
+  assert_true(tsx.contains("clipRule=\"nonzero\""), msg=tsx)
+  assert_true(tsx.contains("clipPath=\"url(#rclip_rimg_0)\""), msg=tsx)
+  // gradient：内联 def 与 path 同一 d
+  assert_true(
+    tsx.contains(
+      "<linearGradient id=\"rg_rgradp_0\" gradientUnits=\"userSpaceOnUse\"",
+    ),
+    msg=tsx,
+  )
+  assert_true(tsx.contains("<path d=\"" + d + "\" fill=\"url(#rg_rgradp_0)\" fillRule=\"nonzero\""), msg=tsx)
+  // tile：pattern 定义 + path 自身承载（不是节点外框 rect）
+  assert_true(tsx.contains("<pattern id=\"rpat_rtile_0\""), msg=tsx)
+  assert_true(
+    tsx.contains(
+      "<path d=\"" + d + "\" fill=\"url(#rpat_rtile_0)\" fillRule=\"nonzero\"",
+    ),
+    msg=tsx,
+  )
+}
+
+///|
+/// R9：path 的混合模式走隔离组（与 rect 栈同规则）；stroke=none 不输出
+/// 描边，stroke≠none 且 width≤0 按 1.0。
+test "R9: path 混合模式 isolation 与描边默认宽度一致" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="pb", width=200.0, height=120.0)
+  let d = "M 0 0 L 100 0 L 100 50 Z"
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let blend = {
+        ..Node::make("pblend", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        x: Fixed(10.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FF0000*0.5~multiply",
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(blend, "root")
+      let stroke = {
+        ..Node::make("pstroke", Rect),
+        width: Fixed(60.0),
+        height: Fixed(40.0),
+        x: Fixed(120.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "none",
+          stroke: "#000000",
+          stroke_width: 0.0,
+          path: d,
+        },
+      }
+      let _ = a.doc.insert_node(stroke, "root")
+    }
+    None => assert_true(false)
+  }
+  let svg = match p.export_svg(artboard=ab) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(svg.contains("style=\"isolation:isolate\""), msg=svg)
+  assert_true(
+    svg.contains(
+      "<path d=\"" + d + "\" fill=\"none\" stroke=\"#000000\" stroke-width=\"1\"",
+    ),
+    msg=svg,
+  )
+  let tsx = p.export_react()
+  assert_true(tsx.contains("isolation:'isolate'"), msg=tsx)
+  assert_true(tsx.contains("strokeWidth=\"1\""), msg=tsx)
+}

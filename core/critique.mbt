@@ -514,8 +514,16 @@ pub fn Project::critique(
         ),
       )
 
+      // R5：矢量路径诊断是独立数组，不并入 results，也不受 norm_issues
+      // 8 条上限；空集输出 []。
+      let vj : Array[String] = []
+      for it in vector_issues(doc, layout).iter() {
+        vj.push(vector_issue_lint_json(it))
+      }
       let j = jstr19(results)
-      Ok("{\"principles\":10,\"results\":[\{j}]}")
+      Ok(
+        "{\"principles\":10,\"results\":[\{j}],\"vector_issues\":[\{join_str4(vj)}]}",
+      )
     }
   }
 }
