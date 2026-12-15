@@ -1102,15 +1102,18 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       let mut text : String? = None
       let mut radius : Double? = None
       let mut font_size : Double? = None
-      let mut gap : Double? = None
-      let mut name : String? = None
+      let mut bad_token = ""
+      let mut unknown_key = ""
       for part_view in @core.split_cmd(raw).iter() {
         let part = part_view
         if part == "" {
           continue
         }
         match part.find("=") {
-          None => ()
+          None =>
+            if bad_token == "" {
+              bad_token = part
+            }
           Some(pos) => {
             let k = part[0:pos].to_owned()
             let v = @decl.unescape_value(part[pos + 1:].to_owned())
@@ -1122,12 +1125,19 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
               "text" => text = Some(v)
               "radius" => radius = Some(d)
               "font_size" => font_size = Some(d)
-              "gap" => gap = Some(d)
-              "name" => name = Some(v)
-              _ => ()
+              _ =>
+                if unknown_key == "" {
+                  unknown_key = k
+                }
             }
           }
         }
+      }
+      if bad_token != "" {
+        return err_json("invalid_kv: " + bad_token)
+      }
+      if unknown_key != "" {
+        return err_json("unknown_key: " + unknown_key)
       }
       let patch : @core.NodePatch = {
         ..@core.NodePatch::empty(),
@@ -1135,8 +1145,6 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
         text_color,
         stroke,
         text,
-        name,
-        layout_gap: gap,
         corner_radius: radius,
         font_size,
       }
@@ -1150,7 +1158,7 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
         return err_json("missing node_id/state_name")
       }
       let toggle = extract_arg_string(request_line, "toggle") == "true"
-      match p.set_node_state(node_id~, state_name~, toggle~) {
+      match p.set_node_state(node_id~, state_name~, artboard~, toggle~) {
         Ok(json) => json
         Err(e) => err_json(e)
       }

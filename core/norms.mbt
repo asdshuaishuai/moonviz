@@ -1175,7 +1175,7 @@ pub fn Project::norm_selected_state_issues(
     None => ()
     Some(ab) =>
       for node_id in ab.doc.nodes.keys() {
-        match self.node_states.get(node_id) {
+        match self.node_states.get(state_key(artboard, node_id)) {
           None => ()
           Some(def) =>
             for state_name in ["selected", "checked", "active"].iter() {

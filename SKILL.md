@@ -209,8 +209,9 @@ Interaction and state (mutating):
 `interact <ab> <node> <trigger> <action_spec>` ·
 `uninteract <ab> <node>` ·
 `state <ab> <node> <state_name> k=v ...` ·
-`set-state <node> <state_name> [toggle]` — define the state via `state`
-BEFORE `set-state` can target it (otherwise `no_states`)
+`set-state <node> <state_name> [toggle] [artboard]` — define the state via `state`
+BEFORE `set-state` can target it (otherwise `no_states`); pass `artboard` when
+the node id repeats across boards (otherwise `ambiguous_state_node`)
 
 - triggers: `tap long_press swipe_left swipe_right swipe_up swipe_down
   scroll_end key_enter focus blur`

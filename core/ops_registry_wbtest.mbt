@@ -110,7 +110,7 @@ test "state：未知 key 与漏 = token 显式报错" {
     Err(e) => assert_false(true, msg=e)
   }
   // state 定义真实落表（apply_operation 的 Ok 无载荷，断言落到状态表）
-  match p.node_states.get("b") {
+  match p.node_states.get(state_key("s", "b")) {
     Some(def) => assert_true(def.states.contains("pressed"))
     None => assert_true(false)
   }

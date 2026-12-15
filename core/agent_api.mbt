@@ -388,6 +388,7 @@ pub fn list_tools() -> Array[AgentTool] {
     [
       s("node_id", "node id"),
       s("state_name", "state name from define_state"),
+      so("artboard", "artboard id; required when node ids repeat across boards"),
       so("toggle", "\"true\" to toggle between default and the state"),
     ],
   )
@@ -600,7 +601,7 @@ pub fn op_entries() -> Array[OpEntry] {
     "state", "state <artboard> <node> <state_name> k=v [k=v ...]", "state", "Define a state patch (fill/text_color/stroke/text/radius/font_size). State fill/text_color only accepts none or one solid (#hex/token); multi/gradient/image returns state_paint_unsupported (base multi-paint returns state_paint_multi_unsupported).",
   )
   add(
-    "set-state", "set-state <node> <state_name> [toggle]", "state", "Set the current state; [cur:<name>] marker persists it in the document.",
+    "set-state", "set-state <node> <state_name> [toggle] [artboard]", "state", "Set the current state; [cur:<name>] marker persists it in the document.",
   )
   // ---- 导航 / 主题 / 令牌 / 债 ----
   add(

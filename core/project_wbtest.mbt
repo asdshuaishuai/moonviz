@@ -385,9 +385,206 @@ test "project_json：全量项目状态 save/load 往返" {
       }
     None => assert_true(false, msg="画板未往返")
   }
-  match q.node_states.get("pc") {
+  match q.node_states.get(state_key(a, "pc")) {
     Some(def) => assert_true(def.states.contains("pressed"), msg="状态未重建")
     None => assert_true(false, msg="node_states 未重建")
+  }
+}
+
+///|
+/// 回归：node_states 曾只用 node id 作键，多个画板都有 "cta" 时后定义
+/// 的状态覆盖前一个，save/load 还会串板。复合键后必须各板独立。
+test "project_json：跨画板同名节点状态互不覆盖" {
+  let p = Project::new()
+  let ab1 = p.create_artboard(name="st1")
+  let ab2 = p.create_artboard(name="st2")
+  let _ = p.place_component(
+    artboard=ab1,
+    component_id="button",
+    instance_id="cta",
+  )
+  let _ = p.place_component(
+    artboard=ab2,
+    component_id="button",
+    instance_id="cta",
+  )
+  let _ = p.define_component_state(
+    artboard=ab1,
+    node_id="cta",
+    state_name="default",
+    patch={ ..NodePatch::empty(), fill: Some("#111111") },
+  )
+  let _ = p.define_component_state(
+    artboard=ab1,
+    node_id="cta",
+    state_name="pressed",
+    patch={ ..NodePatch::empty(), fill: Some("#AA0000") },
+  )
+  let _ = p.define_component_state(
+    artboard=ab2,
+    node_id="cta",
+    state_name="default",
+    patch={ ..NodePatch::empty(), fill: Some("#222222") },
+  )
+  let _ = p.define_component_state(
+    artboard=ab2,
+    node_id="cta",
+    state_name="pressed",
+    patch={ ..NodePatch::empty(), fill: Some("#BB0000") },
+  )
+  // 无 artboard 的同名反查必须报歧义，而不是猜一块板
+  match p.set_node_state(node_id="cta", state_name="pressed") {
+    Ok(_) => assert_true(false, msg="跨板同名应报歧义")
+    Err(e) => assert_true(e.contains("ambiguous_state_node"), msg=e)
+  }
+  match
+    p.set_node_state(node_id="cta", state_name="pressed", artboard=ab1) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.active_state_patch("cta", artboard=ab1) {
+    Some(patch) =>
+      match patch.fill {
+        Some(f) => assert_eq(f, "#AA0000")
+        None => assert_true(false, msg="ab1 fill 缺失")
+      }
+    None => assert_true(false, msg="ab1 状态缺失")
+  }
+  match p.active_state_patch("cta", artboard=ab2) {
+    Some(patch) =>
+      match patch.fill {
+        Some(f) => assert_eq(f, "#222222")
+        None => assert_true(false, msg="ab2 fill 缺失")
+      }
+    None => assert_true(false, msg="ab2 状态缺失")
+  }
+  // 导出面：两块板的状态 CSS 都必须出现（此前按 node id 查首个板会漏）
+  let html = p.export_html()
+  assert_true(html.contains("#AA0000"), msg="导出缺 ab1 状态色")
+  assert_true(html.contains("#BB0000"), msg="导出缺 ab2 状态色")
+  // save/load 后两块板的当前状态与补丁都还在
+  let q = Project::new()
+  match q.from_project_json(p.to_project_json()) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match q.active_state_patch("cta", artboard=ab1) {
+    Some(patch) =>
+      match patch.fill {
+        Some(f) => assert_eq(f, "#AA0000")
+        None => assert_true(false, msg="重载后 ab1 fill 丢失")
+      }
+    None => assert_true(false, msg="重载后 ab1 状态丢失")
+  }
+  match q.active_state_patch("cta", artboard=ab2) {
+    Some(patch) =>
+      match patch.fill {
+        Some(f) => assert_eq(f, "#222222")
+        None => assert_true(false, msg="重载后 ab2 fill 丢失")
+      }
+    None => assert_true(false, msg="重载后 ab2 状态丢失")
+  }
+  // 复制画板：节点名里的状态标记要在新复合键下重建（当前激活态一并带过）
+  match p.duplicate_artboard(src=ab1, new_name="st1_copy") {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  let dup = "st1_copy"
+  match p.active_state_patch("cta", artboard=dup) {
+    Some(patch) =>
+      match patch.fill {
+        Some(f) => assert_eq(f, "#AA0000")
+        None => assert_true(false, msg="复制板状态缺失")
+      }
+    None => assert_true(false, msg="复制板状态未重建")
+  }
+  // 删除画板：其状态键必须清理，不能留幽灵条目
+  match p.delete_artboard(id=ab2) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  for k in p.node_states.keys() {
+    assert_true(
+      state_key_artboard(k) != ab2,
+      msg="删除画板后状态键残留: " + k,
+    )
+  }
+}
+
+///|
+/// 回归：用户组件只存在内存会让 save/load 后 place/list-components 静默失效。
+test "project_json：user_components 结构与源码往返" {
+  let cdoc = Document::new({ width: 80.0, height: 32.0, })
+  let bg = {
+    ..Node::make("bg", Rect),
+    width: Fixed(80.0),
+    height: Fixed(32.0),
+    x: AlignStart(0.0),
+    y: AlignStart(0.0),
+  }
+  let label = {
+    ..Node::make("label", Text),
+    width: Fixed(80.0),
+    height: Fixed(20.0),
+    x: AlignStart(0.0),
+    y: AlignStart(6.0),
+    text: "${label}",
+  }
+  let _ = cdoc.insert_node(bg, "root")
+  let _ = cdoc.insert_node(label, "bg")
+  let variants : Map[String, Map[String, String]] = Map([])
+  variants.set("compact", Map([("label", "C")]))
+  let def : UserComponentDef = {
+    id: "badge",
+    description: "status badge",
+    category: "project",
+    params: [{ name: "label", kind: "text", default_value: "NEW", }],
+    variants,
+    default_variant: "compact",
+    width: 80.0,
+    height: 32.0,
+    doc: cdoc,
+    source: "# Badge\n",
+  }
+  let p = Project::new()
+  let _ = p.create_artboard(name="uc")
+  p.user_components.set("badge", def)
+  let saved = p.to_project_json()
+  let _ = @json.parse(saved) catch {
+    _ => {
+      assert_true(false, msg="to_project_json 非合法 JSON")
+      @json.Json::null()
+    }
+  }
+  let q = Project::new()
+  match q.from_project_json(saved) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match q.user_components.get("badge") {
+    Some(d) => {
+      assert_eq(d.id, "badge")
+      assert_eq(d.description, "status badge")
+      assert_eq(d.category, "project")
+      assert_eq(d.default_variant, "compact")
+      assert_eq(d.source, "# Badge\n")
+      assert_eq(d.params.length(), 1)
+      assert_eq(d.params[0].name, "label")
+      assert_eq(d.params[0].default_value, "NEW")
+      match d.variants.get("compact") {
+        Some(v) => match v.get("label") {
+          Some(x) => assert_eq(x, "C")
+          None => assert_true(false, msg="variant 参数丢失")
+        }
+        None => assert_true(false, msg="variant 丢失")
+      }
+      assert_true(d.doc.has("bg"), msg="组件 doc 未往返")
+      match d.doc.get("label") {
+        Some(n) => assert_eq(n.text, "${label}")
+        None => assert_true(false, msg="组件节点未往返")
+      }
+    }
+    None => assert_true(false, msg="user_components 未往返")
   }
 }
 

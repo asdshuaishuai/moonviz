@@ -495,6 +495,7 @@ pub fn Project::delete_artboard(
     None => Err("unknown_artboard: \{id}")
     Some(_) => {
       self.artboards.remove(id)
+      self.purge_artboard_states(artboard=id)
       if self.entry_board == id {
         self.entry_board = ""
       }

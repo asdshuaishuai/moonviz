@@ -231,6 +231,65 @@ test "state: 多 paint 基底拒绝定义状态" {
 }
 
 ///|
+/// 基底多 paint 只影响状态改写 fill 的场景；只改 text_color/stroke 时
+/// 不存在压扁风险，不应被误拒。
+test "state: 多 paint 基底允许仅改文字色" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="s2", width=390.0, height=200.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("cta", Rect),
+        width: Fixed(80.0),
+        height: Fixed(40.0),
+        style: { ..NodeStyle::default(), fill: "#FFFFFF;linear:#FF0000:#0000FF@45" },
+      }
+      let _ = a.doc.insert_node(n, a.doc.root_id)
+    }
+    None => ()
+  }
+  match
+    p.define_component_state(
+      artboard=ab,
+      node_id="cta",
+      state_name="pressed",
+      patch={ ..NodePatch::empty(), text_color: Some("#FFFFFF") },
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+}
+
+///|
+/// 状态补丁必须能随 [state:...] 标记往返；name/几何/布局字段无法编码，
+/// 接受会 save/load 后静默丢失。
+test "state: 不可序列化字段明确拒绝" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="s3", width=390.0, height=200.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("cta", Rect),
+        width: Fixed(80.0),
+        height: Fixed(40.0),
+      }
+      let _ = a.doc.insert_node(n, a.doc.root_id)
+    }
+    None => ()
+  }
+  let r = p.define_component_state(
+    artboard=ab,
+    node_id="cta",
+    state_name="pressed",
+    patch={ ..NodePatch::empty(), name: Some("renamed") },
+  )
+  match r {
+    Ok(_) => abort("state name patch should be rejected")
+    Err(e) => assert_true(e.contains("state_field_unsupported: name"), msg=e)
+  }
+}
+
+///|
 test "paint: image URL 的 ~ 编码/解析幂等且 SVG 走 image" {
   let raw = "image:fill:https://x/%7Euser/a.png"
   let list = pl(raw)

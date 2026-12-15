@@ -82,6 +82,28 @@ test "MCP：update/place args 支持引号内空格" {
 }
 
 ///|
+/// define_state 的 k=v 曾用 `_ => ()` 静默吞掉未知键：Agent 收到
+/// `{"ok":true}` 却没定义任何字段。未知键与缺 "=" 的 token 都必须报错。
+test "MCP：define_state 拒绝未知键与坏 token" {
+  let _ = g_project.create_artboard(name="mcp_state")
+  let _ = g_project.place_component(
+    artboard="mcp_state",
+    component_id="button",
+    instance_id="st1",
+  )
+  let unknown = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"define_state\",\"arguments\":{\"artboard\":\"mcp_state\",\"node_id\":\"st1\",\"state_name\":\"pressed\",\"args\":\"fill=#111111 bogus=1\"}}}",
+    "define_state",
+  )
+  assert_true(unknown.contains("unknown_key: bogus"), msg=unknown)
+  let bad = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"define_state\",\"arguments\":{\"artboard\":\"mcp_state\",\"node_id\":\"st1\",\"state_name\":\"pressed\",\"args\":\"fill=#111111 oops\"}}}",
+    "define_state",
+  )
+  assert_true(bad.contains("invalid_kv: oops"), msg=bad)
+}
+
+///|
 /// 回归：JSON 对象键序无约束，arguments 里也可能出现 "method"/"name"。
 /// 此前 handle_request 用全行 find("\"method\":")/find("\"name\":")，
 /// 反序请求会把 arguments 的同名键当顶层字段（unknown_tool: not_a_tool）。

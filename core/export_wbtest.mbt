@@ -43,6 +43,62 @@ test "export_html：节点级交互与状态变体导出" {
 }
 
 ///|
+/// 状态覆盖必须按字段拆选择器：fill 与 text_color 合成一条会互相覆盖；
+/// stroke/radius/font-size/text 此前完全没有导出。
+test "export_html：状态 CSS 分字段与文本切换" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="states")
+  match p.artboards.get(ab) {
+    Some(board) => {
+      let chip = {
+        ..Node::make("chip", Rect),
+        width: Fixed(120.0),
+        height: Fixed(40.0),
+        x: AlignStart(10.0),
+        y: AlignStart(10.0),
+        text: "Idle",
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FFFFFF",
+          stroke: "#CCCCCC",
+          stroke_width: 1.0,
+          text_color: "#111111",
+          corner_radius: 4.0,
+        },
+      }
+      let _ = board.doc.insert_node(chip, "root")
+    }
+    None => assert_true(false, msg="画板未创建")
+  }
+  match
+    p.define_component_state(
+      artboard=ab,
+      node_id="chip",
+      state_name="pressed",
+      patch={
+        ..NodePatch::empty(),
+        fill: Some("#000000"),
+        text_color: Some("#FFFFFF"),
+        stroke: Some("#FF0000"),
+        corner_radius: Some(12.0),
+        font_size: Some(16.0),
+        text: Some("Pressed"),
+      },
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  let html = p.export_html()
+  assert_true(html.contains("path{fill:#000000}"))
+  assert_true(html.contains("st-pressed text{fill:#FFFFFF}"))
+  assert_true(html.contains("st-pressed text{font-size:16px}"))
+  assert_true(html.contains("stroke:#FF0000"))
+  assert_true(html.contains("rx:12px;ry:12px"))
+  assert_true(html.contains("\"chip|pressed\":\"Pressed\""))
+  assert_true(html.contains("data-mv-text"))
+}
+
+///|
 /// 动效系统：令牌单一来源（引擎曲线，不手写贝塞尔）+ 方向感知转场 +
 /// 按压反馈 + 阶梯入场 + reduced-motion + ESC 返回——精致感导出面的硬门。
 test "export_html：动效令牌与交互流畅性" {

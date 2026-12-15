@@ -414,24 +414,33 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
         }
     }
   }
-  // 状态多态 CSS：每个非 default 状态生成一份视觉覆盖（fill/text_color/
-  // font_size）。SVG 表现属性可被 CSS 覆盖，g[#n_x] 挂 .st-<state> 类切换。
-  for node_id in self.node_states.keys() {
-    let def = match self.node_states.get(node_id) {
+  // 状态多态 CSS：每个非 default 状态生成视觉覆盖。fill 与 text_color
+  // 必须分开选择器——合成一条会让 text_color 覆盖形状 fill（反之亦然）。
+  // 描边走 rect/path，圆角用 SVG geometry property rx/ry，字号只作用于 text。
+  // SVG 表现属性可被 CSS 覆盖，g[#n_x] 挂 .st-<state> 类切换。
+  for key in self.node_states.keys() {
+    let def = match self.node_states.get(key) {
       Some(d) => d
       None => continue
     }
+    let node_id = state_key_node(key)
+    let ab_id = state_key_artboard(key)
+    let dom = dom_id_in(dom_ids.get(ab_id), node_id)
+    let sel = "g#n_" + css_ident_escape(dom)
     for state_name in def.states.keys() {
       if state_name == "default" {
         continue
       }
       match def.states.get(state_name) {
         Some(patch) => {
-          let rules : Array[String] = []
+          let st_sel = sel + ".st-" + css_ident_escape(state_name)
           match patch.fill {
             Some(f) =>
               match PaintList::parse_load(f).state_css_color(self.tokens) {
-                Some(c) => rules.push("fill:" + c)
+                Some(c) =>
+                  sb.write_string(
+                    "  \{st_sel} rect,\{st_sel} path{fill:\{c}}\n",
+                  )
                 None => ()
               }
             None => ()
@@ -439,29 +448,33 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
           match patch.text_color {
             Some(c) =>
               match PaintList::parse_load(c).state_css_color(self.tokens) {
-                Some(v) => rules.push("fill:" + v)
+                Some(v) => sb.write_string("  \{st_sel} text{fill:\{v}}\n")
+                None => ()
+              }
+            None => ()
+          }
+          match patch.stroke {
+            Some(s) =>
+              match PaintList::parse_load(s).state_css_color(self.tokens) {
+                Some(c) =>
+                  sb.write_string(
+                    "  \{st_sel} rect,\{st_sel} path,\{st_sel} text{stroke:\{c}}\n",
+                  )
                 None => ()
               }
             None => ()
           }
           match patch.font_size {
-            Some(fs) => rules.push("font-size:\{fs}px")
+            Some(fs) =>
+              sb.write_string("  \{st_sel} text{font-size:\{fs}px}\n")
             None => ()
           }
-          if rules.length() > 0 {
-            let decl = rules.join(";")
-            // 状态变体选择器跟随节点 DOM id（重复板后缀）；dom 与状态名
-            // 都过 CSS 标识符转义——类名字面（JS classList.add）保持原文，
-            // 转义只在选择器面，两侧匹配
-            let dom = match self.find_node_artboard(node_id) {
-              Some(aid) => dom_id_in(dom_ids.get(aid), node_id)
-              None => node_id
-            }
-            let sel = "g#n_" +
-              css_ident_escape(dom) +
-              ".st-" +
-              css_ident_escape(state_name)
-            sb.write_string("  \{sel} rect,\{sel} path,\{sel} text{\{decl}}\n")
+          match patch.corner_radius {
+            Some(r) =>
+              sb.write_string(
+                "  \{st_sel} rect{rx:\{r}px;ry:\{r}px}\n",
+              )
+            None => ()
           }
         }
         None => ()
@@ -645,11 +658,17 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
         }
     }
   }
-  // 状态名清单：toggle 恢复到第一个非 default 状态
+  // 状态名清单：toggle 恢复到第一个非 default 状态；状态 text 覆盖
+  // 单独生成 MV_STATE_TEXT（CSS 无法改文本，由 setState 写回/恢复）。
   let state_defs : Array[String] = []
-  for node_id in self.node_states.keys() {
-    match self.node_states.get(node_id) {
+  let state_text_defs : Array[String] = []
+  for key in self.node_states.keys() {
+    match self.node_states.get(key) {
       Some(def) => {
+        // 键用节点 DOM id（重复板后缀），与映射后的 toggle_state 参数一致
+        let node_id = state_key_node(key)
+        let ab_id = state_key_artboard(key)
+        let dom = dom_id_in(dom_ids.get(ab_id), node_id)
         // 状态名逐个过 js_string_escape（MV_STATES 内嵌 <script>，含
         // </script> 的合法状态名会提前闭合脚本、整页 JS 解析失败）；
         // 逗号不转义——JS 侧 split(',') 按逗号拆状态清单，语义不变
@@ -657,15 +676,21 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
         for st in def.states.keys() {
           if st != "default" {
             names.push(js_string_escape(st))
+            match def.states.get(st) {
+              Some(patch) =>
+                match patch.text {
+                  Some(t) =>
+                    state_text_defs.push(
+                      "\"\{js_string_escape(dom)}|\{js_string_escape(st)}\":\"\{js_string_escape(t)}\"",
+                    )
+                  None => ()
+                }
+              None => ()
+            }
           }
         }
         if names.length() > 0 {
           let joined = names.join(",")
-          // 键用节点 DOM id（重复板后缀），与映射后的 toggle_state 参数一致
-          let dom = match self.find_node_artboard(node_id) {
-            Some(aid) => dom_id_in(dom_ids.get(aid), node_id)
-            None => node_id
-          }
           state_defs.push("\"\{js_string_escape(dom)}\":\"\{joined}\"")
         }
       }
@@ -674,6 +699,8 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
   }
   let states_js = state_defs.join(",")
   sb.write_string("const MV_STATES={\{states_js}};\n")
+  let states_text_js = state_text_defs.join(",")
+  sb.write_string("const MV_STATE_TEXT={\{states_text_js}};\n")
   // 无障碍标签表：交互节点挂 role=button 时补 aria-label（无文字节点
   // 由组件名兜底并去标记）；键与 MV_ACT 的 <画板>|<DOM id> 一致。
   let label_defs : Array[String] = []
@@ -723,7 +750,7 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
     "let mvTimer;function toast(m){const t=document.getElementById('mv-toast');t.textContent=m;t.classList.add('show');clearTimeout(mvTimer);mvTimer=setTimeout(()=>t.classList.remove('show'),1800)}\n",
   )
   sb.write_string(
-    "function setState(b,n,st,on=true){const el=document.querySelector('#board-'+cssEsc(b)+' #n_'+cssEsc(n));if(!el)return;[...el.classList].filter(c=>c.startsWith('st-')).forEach(c=>el.classList.remove(c));if(on&&st)el.classList.add('st-'+st);el.classList.remove('mv-pop');void el.getBoundingClientRect();el.classList.add('mv-pop');el.addEventListener('animationend',()=>el.classList.remove('mv-pop'),{once:true})}\n",
+    "function setState(b,n,st,on=true){const el=document.querySelector('#board-'+cssEsc(b)+' #n_'+cssEsc(n));if(!el)return;const t=el.querySelector('text');if(t){let base=el.getAttribute('data-mv-text');if(base===null){base=t.textContent||'';el.setAttribute('data-mv-text',base)}const key=n+'|'+st;const tx=(on&&st&&MV_STATE_TEXT[key]!==undefined)?MV_STATE_TEXT[key]:base;if(t.textContent!==tx)t.textContent=tx}[...el.classList].filter(c=>c.startsWith('st-')).forEach(c=>el.classList.remove(c));if(on&&st)el.classList.add('st-'+st);el.classList.remove('mv-pop');void el.getBoundingClientRect();el.classList.add('mv-pop');el.addEventListener('animationend',()=>el.classList.remove('mv-pop'),{once:true})}\n",
   )
   sb.write_string(
     "MV_ACT.forEach(([b,n,k,v,tr])=>{const el=document.querySelector('#board-'+cssEsc(b)+' #n_'+cssEsc(n));if(!el)return;if(!el.classList.contains('mv-live')){el.classList.add('mv-live');el.setAttribute('tabindex','0');el.setAttribute('role','button');const lbl=MV_LABELS[b+'|'+n];if(lbl)el.setAttribute('aria-label',lbl);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.dispatchEvent(new MouseEvent('click',{bubbles:true}))}})}el.addEventListener('click',ev=>{ev.stopPropagation();if(k==='navigate')show(v,true,1,tr);else if(k==='back')back();else if(k==='toast')toast(v);else if(k==='haptic'){if(navigator.vibrate)navigator.vibrate(12);toast('📳 触觉反馈')}else if(k==='play_sound')toast('🔊 '+v);else if(k==='set_state'){const i=v.substring(0,v.indexOf(':')),s=v.substring(v.indexOf(':')+1);setState(b,i,s)}else if(k==='toggle_state'){const el2=document.querySelector('#board-'+cssEsc(b)+' #n_'+cssEsc(v));const on=el2&&[...el2.classList].some(c=>c.startsWith('st-'));setState(b,v,'',false);if(!on&&MV_STATES[v])setState(b,v,MV_STATES[v].split(',')[0])}else if(k==='set_text'){const i=v.substring(0,v.indexOf(':')),s=v.substring(v.indexOf(':')+1);const t=document.querySelector('#board-'+cssEsc(b)+' #n_'+cssEsc(i)+' text');if(t){t.textContent=s;t.classList.remove('mv-tick');void t.getBoundingClientRect();t.classList.add('mv-tick');t.addEventListener('animationend',()=>t.classList.remove('mv-tick'),{once:true})}}else if(k==='submit_form'){const ids=v?v.split(','):[];toast('📨 已提交 '+ids.length+' 项')}})});\n",

@@ -624,7 +624,7 @@ test "组件状态：text 含逗号/方括号经名字标记往返保真" {
     None => assert_true(false)
   }
   // 内存表同值（会话内为真值）
-  match p.node_states.get("cta") {
+  match p.node_states.get(state_key(ab, "cta")) {
     Some(def) =>
       match def.states.get("pressed") {
         Some(patch) =>
@@ -1084,7 +1084,7 @@ test "手势事件矩阵：long_press/focus/blur/scroll_end/keyboard_enter 驱�
     changes_have_node(ch2, "fo"),
     msg="focus 标记应触发 set_state",
   )
-  match p.node_states.get("fo") {
+  match p.node_states.get(state_key("g", "fo")) {
     Some(def) => assert_eq(def.current, "pressed")
     None => assert_true(false)
   }

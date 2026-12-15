@@ -1046,7 +1046,7 @@ test "norms：选中态可辨识与选中色禁令（issue #23）" {
   let states : Map[String, NodePatch] = Map([])
   states.set("default", NodePatch::empty())
   states.set("selected", NodePatch::empty())
-  p.node_states.set("chip_a", { node_id: "chip_a", states, current: "default", })
+  p.node_states.set(state_key("sel", "chip_a"), { node_id: "chip_a", states, current: "default", })
   let issues = p.norm_selected_state_issues(artboard="sel")
   let mut joined = ""
   for s in issues.iter() {
@@ -1060,7 +1060,7 @@ test "norms：选中态可辨识与选中色禁令（issue #23）" {
   let states2 : Map[String, NodePatch] = Map([])
   states2.set("default", NodePatch::empty())
   states2.set("selected", { ..NodePatch::empty(), fill: Some("#4B6BFB"), })
-  p.node_states.set("chip_a", {
+  p.node_states.set(state_key("sel", "chip_a"), {
     node_id: "chip_a",
     states: states2,
     current: "default",
@@ -1082,7 +1082,7 @@ test "norms：选中态可辨识与选中色禁令（issue #23）" {
   let states3 : Map[String, NodePatch] = Map([])
   states3.set("default", NodePatch::empty())
   states3.set("selected", { ..NodePatch::empty(), fill: Some("#111111"), })
-  p.node_states.set("chip_a", {
+  p.node_states.set(state_key("sel", "chip_a"), {
     node_id: "chip_a",
     states: states3,
     current: "default",

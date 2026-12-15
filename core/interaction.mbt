@@ -196,6 +196,52 @@ pub(all) struct ComponentStateDef {
   mut current : String
 }
 
+///|
+/// 状态表键：画板 + 节点。节点 id 只在画板内唯一（多个画板都可有 "cta"），
+/// 只用 node id 会让后定义的状态覆盖前一个画板，save/load 后按标记重建
+/// 时同样串板。分隔符取 C0 \u0001（id 由 Agent 控制，不能假设不含 ':'）。
+pub fn state_key(artboard : String, node_id : String) -> String {
+  artboard + "\u{0001}" + node_id
+}
+
+///|
+pub fn state_key_artboard(key : String) -> String {
+  match key.find("\u{0001}") {
+    Some(i) => key[0:i].to_owned()
+    None => key
+  }
+}
+
+///|
+pub fn state_key_node(key : String) -> String {
+  match key.find("\u{0001}") {
+    Some(i) => key[i + 1:key.length()].to_owned()
+    None => key
+  }
+}
+
+///|
+/// 无 artboard 的调用（CLI set-state / MCP set_state）按节点 id 反查；
+/// 只有唯一匹配才允许，跨板同名必须显式给 artboard，不猜。
+fn Project::state_key_unique(self : Project, node_id : String) -> Result[String, String] {
+  let matches : Array[String] = []
+  for k in self.node_states.keys() {
+    if state_key_node(k) == node_id {
+      matches.push(k)
+    }
+  }
+  match matches.length() {
+    1 => Ok(matches[0])
+    0 => Err("no_states: " + node_id)
+    _ =>
+      Err(
+        "ambiguous_state_node: " +
+        node_id +
+        "（多个画板存在同名节点，请显式传 artboard）",
+      )
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 交互注册与管理
 // ---------------------------------------------------------------------------
@@ -255,28 +301,65 @@ pub fn Project::define_component_state(
   if !ab.doc.has(node_id) {
     return Err("unknown_node: \{node_id}")
   }
+  // 状态补丁要随 [state:...] 标记往返，只接受可序列化的视觉字段。
+  // name/width/height/x/y/layout_dir/justify/padding 无法编码进标记，
+  // 接受会导致 save/load 后静默丢失，明确拒绝而不是假装成功。
+  let unsupported = if patch.name is Some(_) {
+    "name"
+  } else if patch.width is Some(_) {
+    "width"
+  } else if patch.height is Some(_) {
+    "height"
+  } else if patch.x is Some(_) {
+    "x"
+  } else if patch.y is Some(_) {
+    "y"
+  } else if patch.layout_dir is Some(_) {
+    "layout_dir"
+  } else if patch.layout_gap is Some(_) {
+    "layout_gap"
+  } else if patch.layout_justify is Some(_) {
+    "layout_justify"
+  } else if patch.layout_padding is Some(_) {
+    "layout_padding"
+  } else {
+    ""
+  }
+  if unsupported != "" {
+    return Err("state_field_unsupported: " + unsupported)
+  }
   // state CSS 只有单条 fill 声明：基底多 paint/渐变/image 会把所有层压成
-  // 一色，明确拒绝而不是静默失真。
-  let base_fill = match ab.doc.nodes.get(node_id) {
-    Some(n) => n.style.fill
-    None => "none"
-  }
-  let base = PaintList::parse_load(base_fill)
-  let base_vis = base.visible()
-  let base_paint_ok = base_vis.length() <= 1 &&
-    (base_vis.length() == 0 ||
-      (paint_kind_eq(base_vis[0].kind, PaintSolid) && base_vis[0].legacy == ""))
-  if !base_paint_ok {
-    return Err(
-      "state_paint_multi_unsupported: 基底 fill 为多 paint/渐变/图片，状态 CSS 无法表达",
-    )
-  }
+  // 一色，明确拒绝而不是静默失真。仅当状态真的改写 fill 时才检查基底——
+  // 基底多 paint 但状态只改 text_color/stroke 时没有压扁风险。
   if patch.fill is Some(f) {
+    let base_fill = match ab.doc.nodes.get(node_id) {
+      Some(n) => n.style.fill
+      None => "none"
+    }
+    let base = PaintList::parse_load(base_fill)
+    let base_vis = base.visible()
+    let base_paint_ok = base_vis.length() <= 1 &&
+      (base_vis.length() == 0 ||
+        (paint_kind_eq(base_vis[0].kind, PaintSolid) && base_vis[0].legacy == ""))
+    if !base_paint_ok {
+      return Err(
+        "state_paint_multi_unsupported: 基底 fill 为多 paint/渐变/图片，状态 CSS 无法表达",
+      )
+    }
     match PaintList::parse_load(f).state_css_color(self.tokens) {
       Some(_) => ()
       None =>
         return Err(
           "state_paint_unsupported: 状态 fill 仅允许 none 或单层实色",
+        )
+    }
+  }
+  if patch.stroke is Some(s) {
+    match PaintList::parse_load(s).state_css_color(self.tokens) {
+      Some(_) => ()
+      None =>
+        return Err(
+          "state_paint_unsupported: 状态 stroke 仅允许 none 或单层实色",
         )
     }
   }
@@ -289,12 +372,12 @@ pub fn Project::define_component_state(
         )
     }
   }
-  let def = match self.node_states.get(node_id) {
+  let def = match self.node_states.get(state_key(artboard, node_id)) {
     Some(d) => d
     None => { node_id, states: Map([]), current: "default", }
   }
   def.states.set(state_name, patch)
-  self.node_states.set(node_id, def)
+  self.node_states.set(state_key(artboard, node_id), def)
   // 状态定义必须随 canonical MBT 往返：序列化到节点名标记（[state:...]）。
   // 仅存内存会在每次 load-mbt-b64 重建 Project 时静默丢失。
   let count = def.states.length().to_string()
@@ -474,6 +557,21 @@ pub fn strip_all_markers(name : String) -> String {
 }
 
 ///|
+/// 删除画板时清掉其状态表条目（按复合键前缀）；否则内存里会残留
+/// 指向已删除画板的幽灵状态，导出循环还会遍历到。
+pub fn Project::purge_artboard_states(self : Project, artboard~ : String) -> Unit {
+  let doomed : Array[String] = []
+  for k in self.node_states.keys() {
+    if state_key_artboard(k) == artboard {
+      doomed.push(k)
+    }
+  }
+  for k in doomed.iter() {
+    self.node_states.remove(k)
+  }
+}
+
+///|
 /// 扫描节点名标记，重建 Project 的状态表（load 后调用）。
 /// 状态定义随名字往返，但内存表需在重建 Project 后重新填充。
 pub fn Project::rebuild_node_states(self : Project, artboard~ : String) -> Unit {
@@ -486,7 +584,8 @@ pub fn Project::rebuild_node_states(self : Project, artboard~ : String) -> Unit 
       Some(n) =>
         match parse_state_markers(n.name) {
           Some(states) => {
-            let def = match self.node_states.get(id) {
+            let key = state_key(artboard, id)
+            let def = match self.node_states.get(key) {
               Some(d) => d
               None => { node_id: id, states: Map([]), current: "default", }
             }
@@ -511,7 +610,7 @@ pub fn Project::rebuild_node_states(self : Project, artboard~ : String) -> Unit 
               }
               None => ()
             }
-            self.node_states.set(id, def)
+            self.node_states.set(key, def)
           }
           None => ()
         }
@@ -678,9 +777,18 @@ pub fn Project::set_node_state(
   self : Project,
   node_id~ : String,
   state_name~ : String,
+  artboard~ : String = "",
   toggle~ : Bool = false,
 ) -> Result[String, String] {
-  let def = match self.node_states.get(node_id) {
+  let key = if artboard != "" {
+    state_key(artboard, node_id)
+  } else {
+    match self.state_key_unique(node_id) {
+      Ok(k) => k
+      Err(e) => return Err(e)
+    }
+  }
+  let def = match self.node_states.get(key) {
     Some(d) => d
     None => return Err("no_states: \{node_id}")
   }
@@ -693,24 +801,24 @@ pub fn Project::set_node_state(
     state_name
   }
   def.current = next
-  self.node_states.set(node_id, def)
+  self.node_states.set(key, def)
   // current 写回节点名标记：[cur:<name>]，随 canonical MBT 往返。
   // 此前仅改内存，重载后永远回 default。
-  let artboard_id = self.find_node_artboard(node_id)
-  match artboard_id {
-    Some(aid) =>
-      match self.artboards.get(aid) {
-        Some(ab) => {
-          let markers = states_to_markers(def)
-          if next != "default" {
-            markers.push("[cur:" + next + "]")
-          }
-          let _ = ab.doc.update_node(node_id, fn(n) {
-            { ..n, name: rebuild_name(n.name, markers), }
-          })
-        }
-        None => ()
+  let artboard_id = if artboard != "" {
+    artboard
+  } else {
+    state_key_artboard(key)
+  }
+  match self.artboards.get(artboard_id) {
+    Some(ab) => {
+      let markers = states_to_markers(def)
+      if next != "default" {
+        markers.push("[cur:" + next + "]")
       }
+      let _ = ab.doc.update_node(node_id, fn(n) {
+        { ..n, name: rebuild_name(n.name, markers), }
+      })
+    }
     None => ()
   }
   self.revision = self.revision + 1
@@ -734,8 +842,17 @@ fn Project::find_node_artboard(self : Project, node_id : String) -> String? {
 pub fn Project::active_state_patch(
   self : Project,
   node_id : String,
+  artboard~ : String = "",
 ) -> NodePatch? {
-  match self.node_states.get(node_id) {
+  let key = if artboard != "" {
+    state_key(artboard, node_id)
+  } else {
+    match self.state_key_unique(node_id) {
+      Ok(k) => k
+      Err(_) => return None
+    }
+  }
+  match self.node_states.get(key) {
     None => None
     Some(def) =>
       match def.states.get(def.current) {
@@ -757,10 +874,14 @@ pub fn Project::node_states_json(
 ) -> Result[String, String] {
   match self.artboards.get(artboard) {
     None => Err("unknown_artboard: \{artboard}")
-    Some(ab) => {
+    Some(_) => {
       let items : Array[String] = []
-      for id in ab.doc.nodes.keys() {
-        match self.node_states.get(id) {
+      for key in self.node_states.keys() {
+        if state_key_artboard(key) != artboard {
+          continue
+        }
+        let id = state_key_node(key)
+        match self.node_states.get(key) {
           Some(def) => {
             let names : Array[String] = []
             for s in def.states.keys() {

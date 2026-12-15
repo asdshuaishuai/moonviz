@@ -642,11 +642,25 @@ pub fn apply_operation(
       }
     "set-state" =>
       if parts.length() < 3 {
-        Err("mbt_operation_usage:set-state <node> <state_name> [toggle]")
+        Err("mbt_operation_usage:set-state <node> <state_name> [toggle] [artboard]")
       } else {
         let toggle = parts.length() >= 4 && parts[3] == "toggle"
+        // 第 4 位不是 toggle 时按 artboard 解释；第 5 位恒为 artboard。
+        // 节点 id 跨板同名时必须给 artboard，否则 set_node_state 报歧义。
+        let artboard_id = if parts.length() >= 5 {
+          parts[4]
+        } else if parts.length() == 4 && !toggle {
+          parts[3]
+        } else {
+          ""
+        }
         match
-          project.set_node_state(node_id=parts[1], state_name=parts[2], toggle~) {
+          project.set_node_state(
+            node_id=parts[1],
+            state_name=parts[2],
+            artboard=artboard_id,
+            toggle~,
+          ) {
           Ok(_) => Ok(())
           Err(error) => Err(error)
         }

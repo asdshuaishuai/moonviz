@@ -7,7 +7,7 @@
 /// 整个项目序列化为 JSON（save 用）
 pub fn Project::to_project_json(self : Project) -> String {
   let sb = StringBuilder()
-  sb.write_string("{\"moonviz\":\"studio\",\"version\":3,\"artboards\":[")
+  sb.write_string("{\"moonviz\":\"studio\",\"version\":4,\"artboards\":[")
   let mut first = true
   for id in self.artboards.keys() {
     match self.artboards.get(id) {
@@ -80,6 +80,65 @@ pub fn Project::to_project_json(self : Project) -> String {
     }
     sb.write_string("\"\{json_escape(self.extra_front_matter[i])}\"")
   }
+  sb.write_string("],\"user_components\":[")
+  let mut first_uc = true
+  for uid in self.user_components.keys() {
+    match self.user_components.get(uid) {
+      Some(def) => {
+        if !first_uc {
+          sb.write_string(",")
+        }
+        first_uc = false
+        sb.write_string(
+          "{\"id\":\"\{json_escape(def.id)}\",\"description\":\"\{json_escape(def.description)}\",\"category\":\"\{json_escape(def.category)}\",\"params\":[",
+        )
+        for i in 0..<def.params.length() {
+          if i > 0 {
+            sb.write_string(",")
+          }
+          let p = def.params[i]
+          sb.write_string(
+            "{\"name\":\"\{json_escape(p.name)}\",\"kind\":\"\{json_escape(p.kind)}\",\"default_value\":\"\{json_escape(p.default_value)}\"}",
+          )
+        }
+        sb.write_string("],\"variants\":{")
+        let mut first_var = true
+        for vk in def.variants.keys() {
+          match def.variants.get(vk) {
+            Some(vmap) => {
+              if !first_var {
+                sb.write_string(",")
+              }
+              first_var = false
+              sb.write_string("\"\{json_escape(vk)}\":{")
+              let mut first_param = true
+              for pk in vmap.keys() {
+                match vmap.get(pk) {
+                  Some(pv) => {
+                    if !first_param {
+                      sb.write_string(",")
+                    }
+                    first_param = false
+                    sb.write_string(
+                      "\"\{json_escape(pk)}\":\"\{json_escape(pv)}\"",
+                    )
+                  }
+                  None => ()
+                }
+              }
+              sb.write_string("}")
+            }
+            None => ()
+          }
+        }
+        sb.write_string("},\"default_variant\":\"\{json_escape(def.default_variant)}\",")
+        sb.write_string("\"width\":\{def.width},\"height\":\{def.height},")
+        sb.write_string("\"source\":\"\{json_escape(def.source)}\",")
+        sb.write_string("\"doc\":" + def.doc.to_json() + "}")
+      }
+      None => ()
+    }
+  }
   sb.write_string("]}")
   sb.to_string()
 }
@@ -142,6 +201,10 @@ pub fn Project::from_project_json(
   let entries = parse_project_strings(root)
   let comments = parse_project_comments(root)
   let extras = parse_project_extra_front_matter(root)
+  let user_comps = match parse_project_user_components(root) {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
   // 全部成功：原子替换
   let ids : Array[String] = []
   for k in self.artboards.keys() {
@@ -202,6 +265,7 @@ pub fn Project::from_project_json(
   }
   self.doc_comments = comments
   self.extra_front_matter = extras
+  self.user_components = user_comps
   // 状态定义存于节点名标记：文档载入后由标记重建（此前 save/load 后
   // node_states 为空，运行时光态失效）。
   self.node_states = Map([])
@@ -631,6 +695,130 @@ fn parse_project_extra_front_matter(root : @json.Json) -> Array[String] {
 }
 
 ///|
+/// 用户组件表：完整结构 + 声明源码一起往返。用户组件是项目内容的一部分，
+/// 只存在内存会让 save/load 后 place/list-components 静默失效。
+fn parse_project_user_components(
+  root : @json.Json,
+) -> Result[Map[String, UserComponentDef], String] {
+  let out : Map[String, UserComponentDef] = Map([])
+  match root.value("user_components") {
+    None => Ok(out)
+    Some(v) =>
+      match v.as_array() {
+        None => Err("user_components_not_array")
+        Some(arr) => {
+          for item in arr.iter() {
+            let id = proj_json_str(item, "id")
+            if id == "" {
+              return Err("user_component_missing_id")
+            }
+            let params : Array[UserParam] = []
+            match item.value("params") {
+              Some(pv) =>
+                match pv.as_array() {
+                  Some(parr) =>
+                    for p in parr.iter() {
+                      let name = proj_json_str(p, "name")
+                      if name == "" {
+                        return Err("user_component_param_missing_name: " + id)
+                      }
+                      params.push({
+                        name,
+                        kind: proj_json_str(p, "kind"),
+                        default_value: proj_json_str(p, "default_value"),
+                      })
+                    }
+                  None => return Err("user_component_params_not_array: " + id)
+                }
+              None => ()
+            }
+            let variants : Map[String, Map[String, String]] = Map([])
+            match item.value("variants") {
+              Some(vv) =>
+                match vv.as_object() {
+                  Some(vobj) =>
+                    for vk in vobj.keys() {
+                      let vmap : Map[String, String] = Map([])
+                      match vobj.get(vk) {
+                        Some(vo) =>
+                          match vo.as_object() {
+                            Some(pobj) =>
+                              for pk in pobj.keys() {
+                                match pobj.get(pk) {
+                                  Some(x) =>
+                                    match x.as_string() {
+                                      Some(s) => vmap.set(pk, s)
+                                      None => ()
+                                    }
+                                  None => ()
+                                }
+                              }
+                            None =>
+                              return Err(
+                                "user_component_variant_not_object: " + id + "/" + vk,
+                              )
+                          }
+                        None => ()
+                      }
+                      variants.set(vk, vmap)
+                    }
+                  None => return Err("user_component_variants_not_object: " + id)
+                }
+              None => ()
+            }
+            let width = match item.value("width") {
+              Some(x) =>
+                match x.as_number() {
+                  Some(n) => n
+                  None => 0.0
+                }
+              None => 0.0
+            }
+            let height = match item.value("height") {
+              Some(x) =>
+                match x.as_number() {
+                  Some(n) => n
+                  None => 0.0
+                }
+              None => 0.0
+            }
+            let doc = match item.value("doc") {
+              Some(dv) =>
+                match dv.as_object() {
+                  Some(_) =>
+                    match Document::from_json(dv.stringify()) {
+                      Ok(d) => d
+                      Err(e) => return Err("user_component_doc_failed: " + id + ": " + e)
+                    }
+                  None => return Err("user_component_doc_not_object: " + id)
+                }
+              None => return Err("user_component_missing_doc: " + id)
+            }
+            let default_variant = proj_json_str(item, "default_variant")
+            out.set(id, {
+              id,
+              description: proj_json_str(item, "description"),
+              category: proj_json_str(item, "category"),
+              params,
+              variants,
+              default_variant: if default_variant == "" {
+                "default"
+              } else {
+                default_variant
+              },
+              width,
+              height,
+              doc,
+              source: proj_json_str(item, "source"),
+            })
+          }
+          Ok(out)
+        }
+      }
+  }
+}
+
+///|
 /// 画板复制（Studio 的 ⌘D）：深拷贝文档并重命名
 pub fn Project::duplicate_artboard(
   self : Project,
@@ -652,6 +840,9 @@ pub fn Project::duplicate_artboard(
         doc: copied,
       }
       self.artboards.set(new_name, copy)
+      // 复制画板的节点名里带着 [state:...] 标记；状态表按画板复合键，
+      // 必须从标记重建，否则复制板在内存/导出里没有状态。
+      self.rebuild_node_states(artboard=new_name)
       self.revision = self.revision + 1
       Ok("{\"ok\":true,\"artboard\":\"\{new_name}\",\"from\":\"\{src}\"}")
     }

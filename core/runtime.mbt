@@ -375,7 +375,7 @@ fn MoonVizRT::find_flow_target(self : MoonVizRT, node_id : String) -> String? {
 /// 把节点当前状态的补丁应用到文档（渲染/命中前调用）。
 /// 状态补丁是渲染期变换：不改写 canonical MBT，只在当前会话视图上生效。
 fn MoonVizRT::apply_active_state(self : MoonVizRT, node_id : String) -> Unit {
-  match self.project.active_state_patch(node_id) {
+  match self.project.active_state_patch(node_id, artboard=self.nav.current) {
     None => ()
     Some(p) =>
       match self.project.artboards.get(self.nav.current) {
@@ -459,7 +459,12 @@ fn MoonVizRT::run_marker(
             None => false
           }
         SetState(id, state) =>
-          match self.project.set_node_state(node_id=id, state_name=state) {
+          match
+            self.project.set_node_state(
+              node_id=id,
+              state_name=state,
+              artboard=self.nav.current,
+            ) {
             Ok(_) => {
               self.apply_active_state(id)
               changes.push(NodeUpdated(id))
@@ -469,7 +474,8 @@ fn MoonVizRT::run_marker(
           }
         ToggleState(id, _) =>
           // 在 default 与最近定义的非 default 状态间切换
-          match self.project.node_states.get(id) {
+          match
+            self.project.node_states.get(state_key(self.nav.current, id)) {
             None => false
             Some(def) => {
               let mut target = ""
@@ -486,6 +492,7 @@ fn MoonVizRT::run_marker(
                 self.project.set_node_state(
                   node_id=id,
                   state_name=target,
+                  artboard=self.nav.current,
                   toggle=true,
                 ) {
                 Ok(_) => {
