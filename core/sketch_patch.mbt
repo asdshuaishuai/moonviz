@@ -1857,28 +1857,32 @@ pub fn sketch_patch_export(
           artboard_index = artboard_index + 1
           if !symbols_only && !has_master {
             match project.artboards.get(bid) {
-              Some(ab) => {
-                let flow_map = sk_patch_flow_map(
-                  project,
-                  bid,
-                  board_object_ids,
-                  lossy,
-                )
-                let layers = sk_patch_root_layers(
-                  project,
-                  ab,
-                  bid,
-                  page,
-                  flow_map,
-                  images,
-                  image_order,
-                  counters,
-                  warnings,
-                  lossy,
-                )
-                m.set("layers", @json.Json::array(layers))
-                counters[0] = counters[0] + 1
-              }
+              Some(ab) =>
+                if !ab.doc.nodes.contains(ab.doc.root_id) {
+                  warnings.push(
+                    "sketch_patch_page_without_artboard: " + page_name,
+                  )
+                } else {
+                  let flow_map = sk_patch_flow_map(
+                    project,
+                    bid,
+                    board_object_ids,
+                    lossy,
+                  )
+                  let layers = sk_patch_root_layers(
+                    project,
+                    ab,
+                    bid,
+                    page,
+                    flow_map,
+                    images,
+                    image_order,
+                    counters,
+                    warnings,
+                    lossy,
+                  )
+                  m.set("layers", @json.Json::array(layers))
+                }
               None =>
                 warnings.push("sketch_patch_page_without_artboard: " + page_name)
             }

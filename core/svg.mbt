@@ -174,7 +174,11 @@ fn render_node(
               }
             }
             _ => {
-              if n.style.path != "" {
+              let is_rect = match n.kind {
+                Rect => true
+                _ => false
+              }
+              if is_rect && n.style.path != "" {
                 render_path_shape(sb, n, r, ns, tok)
               } else {
               // Frame / Group / Rect
