@@ -101,7 +101,7 @@
 | `artboard` | `ArtboardMeta`（一板一 `Document`） | 高 | frame→宽高；背景色→板底；`isFlowHome`→`entry_board`（导出/补丁可回写） |
 | `group` | `Group` / `Frame` | 高 | `layers` 递归；`groupLayout` 可表达时升为 `Frame` + `StackLayout`（静态），否则保持 `Group` 绝对定位 |
 | `rectangle` / `oval` / `polygon` / `star` | `Rect` | 中 | 矩形+圆角精确；多边形/星形取外接框 |
-| `shapeGroup` / `shapePath` | `Rect` | 中 | 自由路径/布尔运算降级外接框；`shapeGroup` 带子路径上报 `sketch_shape_unsupported`（`shapePath` 不单独报） |
+| `shapeGroup` / `shapePath` | `Rect` | 中 | 单 rectangle/oval 子图元且与组 frame 对齐时按该图元落 Rect（不报 lossy）；多子路径/布尔/自由路径降级外接框并上报 `sketch_shape_unsupported`（`shapePath` 不单独报） |
 | `text` | `Text` | 高 | 见 7.2.3 |
 | `bitmap` | `Image` | 中 | 解包位图；`Image.text` = base64 data URL |
 | `symbolMaster` | `Group` / `Frame`（定义点摊平） | 低 | 定义点子层递归导入；仅定义点上报 `sketch_symbol_flattened`，不建组件；`symbolID` 同时进全局索引 |
@@ -131,7 +131,7 @@ Sketch `style` → `NodeStyle`：
 | `contextSettings.blendMode`（节点级） | — | 节点无 blend 字段，不映射（`blend` 保持 normal），非 0 上报 `sketch_blend_not_imported`；fill 层 blend 按上一行映射 |
 | `rotation` | `rotate` | 数值直传；方向以 fixture 实测校准（§7.8.5） |
 | `isVisible=false` | `visible=false` | 保留节点，不渲染 |
-| `windingRule` / `booleanOperation` / `clippingMask` | — | 无对应，忽略；`shapeGroup` 带子路径时计入 `sketch_shape_unsupported` |
+| `windingRule` / `booleanOperation` / `clippingMask` | — | 无对应，忽略；`shapeGroup` 多子路径/布尔/蒙版时计入 `sketch_shape_unsupported`（单 rectangle/oval 子图元不报） |
 
 颜色统一走 `#RRGGBB`（实底、渐变 stop、文本色同理），不写 8 位 hex（norms 与
 spec 只认 `#RRGGBB`）。填充层 alpha 留在 paint 栈内：solid 的 `color.alpha` ×
@@ -339,7 +339,7 @@ Symbols 页）的 master。
 
 | key | 触发 | v1 处理 |
 |---|---|---|
-| `sketch_shape_unsupported` | 自由路径/布尔/剪切蒙版 | 外接框 Rect |
+| `sketch_shape_unsupported` | 多子路径/布尔/剪切蒙版/自由路径 shapeGroup（单 rectangle/oval 子图元不报） | 外接框 Rect |
 | ~~`sketch_gradient`~~ / ~~`sketch_pattern_fill`~~ / ~~`sketch_multi_fill`~~ | 已支持（N-stop 渐变 / 图案 image / 多 paint 栈） | paint 栈落地后不再触发（旧 helper `sk_note_fill_lossy` 已无调用点）。等价降级改报 `sketch_gradient_empty` / `sketch_gradient_single_stop` / `sketch_pattern_image_missing` / `sketch_pattern_transform` / `sketch_noise_fill` / `sketch_fill_unknown` |
 | `sketch_gradient_empty` | 渐变缺 `gradient` 结构或没有有效 stop | 跳过该层 |
 | `sketch_gradient_single_stop` | 渐变只有 1 个 stop | 跳过该层（无法构成渐变） |

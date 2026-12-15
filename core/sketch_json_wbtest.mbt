@@ -1260,6 +1260,39 @@ test "sketch: fill=none 清空已建模渐变 fill" {
 }
 
 ///|
+test "sketch: 单图元 shapeGroup 落 Rect，不再误报自由路径降级" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let child = sk_test_rect_layer("SG_CHILD", "Rectangle", 0.0, 0.0, 100.0, 100.0)
+  let style = ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    red +
+    "}]}"
+  let group = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"SG1\",\"name\":\"Compound\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100}" +
+    style +
+    ",\"layers\":[" +
+    child +
+    "]}"
+  let data = sk_test_archive_custom(group, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_shape_unsupported"),
+    msg=imported.lossy.join("; "),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Compound") {
+    Some(v) => v
+    None => fail("缺少 Compound")
+  }
+  match n.kind {
+    Rect => ()
+    _ => fail("shapeGroup 单图元应为 Rect")
+  }
+  assert_eq(n.style.fill, "#ff0000")
+}
+
+///|
 fn sk_test_has_lossy(lossy : Array[String], needle : String) -> Bool {
   for l in lossy.iter() {
     if l.contains(needle) {

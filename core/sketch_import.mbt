@@ -629,6 +629,34 @@ fn sk_symbol_scale(
 }
 
 ///|
+/// shapeGroup 只含一个与自身 frame 对齐的 rectangle/oval 时，视觉上等价于
+/// 单形状；用外层 style 落成 Rect，不再把它误报成“自由路径降级”。
+fn sk_shape_group_primitive(
+  layer : @json.Json,
+  rw : Double,
+  rh : Double,
+) -> @json.Json? {
+  let kids = sk_jarr(layer, "layers")
+  if kids.length() != 1 {
+    return None
+  }
+  let k = kids[0]
+  let kc = sk_jclass(k)
+  if kc != "rectangle" && kc != "oval" {
+    return None
+  }
+  let (kx, ky, kw, kh) = sk_frame(k)
+  if sk_near(kx, 0.0, eps=0.5) &&
+    sk_near(ky, 0.0, eps=0.5) &&
+    sk_near(kw, rw, eps=0.5) &&
+    sk_near(kh, rh, eps=0.5) {
+    Some(k)
+  } else {
+    None
+  }
+}
+
+///|
 fn sk_import_layer(
   archive : SketchArchive,
   doc : Document,
@@ -730,6 +758,15 @@ fn sk_import_layer(
     "rectangle" | "oval" | "shapeGroup" | "shapePath" | "line" | "triangle" |
     "polygon" | "star" => Rect
     _ => Group
+  }
+  let shape_primitive = if cls == "shapeGroup" {
+    sk_shape_group_primitive(layer, rw, rh)
+  } else {
+    None
+  }
+  let primitive_is_oval = match shape_primitive {
+    Some(k) => sk_jclass(k) == "oval"
+    None => false
   }
   // 只有本应成为 Group 的容器才尝试栈投影；shapeGroup 等已是 Rect 降级。
   // symbolInstance 自身与克隆子树禁止投影：实例的布局语义在 master，
@@ -833,15 +870,20 @@ fn sk_import_layer(
       opacity,
     }
     counters[1] = counters[1] + 1
-  } else if cls == "oval" {
+  } else if cls == "oval" || (cls == "shapeGroup" && primitive_is_oval) {
     let r = if rw < rh { rw / 2.0 } else { rh / 2.0 }
     style = { ..style, corner_radius: r, }
   } else if cls == "rectangle" || cls == "shapeGroup" {
-    let radius = sk_jnum(layer, "fixedRadius", fallback=0.0)
+    let radius = match shape_primitive {
+      Some(k) => sk_jnum(k, "fixedRadius", fallback=0.0)
+      None => sk_jnum(layer, "fixedRadius", fallback=0.0)
+    }
     if radius > 0.0 {
       style = { ..style, corner_radius: radius, }
     }
-    if cls == "shapeGroup" && sk_jarr(layer, "layers").length() > 0 {
+    if cls == "shapeGroup" &&
+      sk_jarr(layer, "layers").length() > 0 &&
+      shape_primitive is None {
       lossy.push("sketch_shape_unsupported: " + name)
     }
   } else if cls == "bitmap" {
