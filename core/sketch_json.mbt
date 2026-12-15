@@ -451,6 +451,52 @@ fn sk_border(style : @json.Json) -> (String, Double) {
 }
 
 ///|
+/// 首个启用 border 的 dashPattern → 引擎三态线型。
+/// dashPattern 的具体间距不保留（导出写回规范 [6,4]/[1.5,3]）。
+fn sk_dash_of_border(b : @json.Json) -> String {
+  let arr = sk_jarr(b, "dashPattern")
+  if arr.length() == 0 {
+    return "solid"
+  }
+  let first = match arr[0].as_number() {
+    Some(v) => v
+    None => 0.0
+  }
+  if first <= 1.5 {
+    "dotted"
+  } else {
+    "dashed"
+  }
+}
+
+///|
+fn sk_border_dash(style : @json.Json) -> String {
+  for b in sk_jarr(style, "borders").iter() {
+    if !sk_jbool(b, "isEnabled", fallback=true) {
+      continue
+    }
+    return sk_dash_of_border(b)
+  }
+  "solid"
+}
+
+///|
+/// Sketch 水平/垂直翻转 → NodeStyle.flip 单字段。
+fn sk_flip_of(layer : @json.Json) -> String {
+  let h = sk_jbool(layer, "isFlippedHorizontal", fallback=false)
+  let v = sk_jbool(layer, "isFlippedVertical", fallback=false)
+  if h && v {
+    "both"
+  } else if h {
+    "h"
+  } else if v {
+    "v"
+  } else {
+    "none"
+  }
+}
+
+///|
 fn sk_layer_style(
   layer : @json.Json,
   archive : SketchArchive,
@@ -479,6 +525,12 @@ fn sk_layer_style(
   }
   let visible = sk_jbool(layer, "isVisible", fallback=true)
   let rotation = sk_jnum(layer, "rotation", fallback=0.0)
+  let flip = sk_flip_of(layer)
+  let stroke_dash = sk_border_dash(style)
+  let blend = match sk_blend_name(sk_jnum(ctx, "blendMode", fallback=0.0)) {
+    Some(b) => b
+    None => "normal"
+  }
   {
     ..NodeStyle::default(),
     fill,
@@ -487,6 +539,9 @@ fn sk_layer_style(
     opacity,
     visible,
     rotate: rotation,
+    flip,
+    stroke_dash,
+    blend,
   }
 }
 

@@ -21,6 +21,16 @@ fn sk_num(v : Double) -> String {
 }
 
 ///|
+fn sk_flip_fields(flip : String) -> String {
+  let h = flip == "h" || flip == "both"
+  let v = flip == "v" || flip == "both"
+  ",\"isFlippedHorizontal\":" +
+  (if h { "true" } else { "false" }) +
+  ",\"isFlippedVertical\":" +
+  (if v { "true" } else { "false" })
+}
+
+///|
 fn sk_color_json(hex : String) -> String {
   sk_color_json_a(hex, 1.0)
 }
@@ -286,11 +296,17 @@ fn sk_style_json(
   if style.stroke != "none" && style.stroke_width > 0.0 {
     let stroke = tok.resolve_color(style.stroke)
     if sk_hex_rgb(stroke) is Some(_) {
+      let dash_json = match style.stroke_dash {
+        "dashed" => ",\"dashPattern\":[6,4]"
+        "dotted" => ",\"dashPattern\":[1.5,3]"
+        _ => ""
+      }
       borders.push(
         "{\"_class\":\"border\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
         sk_color_json(stroke) +
         ",\"thickness\":" +
         sk_num(style.stroke_width) +
+        dash_json +
         ",\"position\":1}",
       )
     } else {
@@ -307,7 +323,9 @@ fn sk_style_json(
   fills.join(",") +
   "],\"borders\":[" +
   borders.join(",") +
-  "],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":" +
+  "],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":" +
+  sk_blend_mode_of(style.blend).to_string() +
+  ",\"opacity\":" +
   sk_num(style.opacity) +
   "}}"
 }
@@ -409,7 +427,9 @@ fn sk_text_layer_json(
   frame +
   ",\"style\":{\"_class\":\"style\",\"textStyle\":{\"_class\":\"textStyle\",\"encodedAttributes\":" +
   attrs +
-  "},\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":" +
+  "},\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":" +
+  sk_blend_mode_of(node.style.blend).to_string() +
+  ",\"opacity\":" +
   sk_num(node.style.opacity) +
   "}},\"attributedString\":" +
   attributed +
@@ -419,6 +439,7 @@ fn sk_text_layer_json(
   (if node.style.visible { "true" } else { "false" }) +
   ",\"isLocked\":false,\"rotation\":" +
   sk_num(node.style.rotate) +
+  sk_flip_fields(node.style.flip) +
   ",\"resizingConstraint\":63" +
   flow +
   "}"
@@ -582,7 +603,7 @@ fn sk_shape_path_layer_json(
   style_json +
   ",\"edited\":true,\"isClosed\":" +
   (if sub.closed { "true" } else { "false" }) +
-  ",\"isVisible\":true,\"isLocked\":false,\"pointRadiusBehaviour\":1,\"points\":[" +
+  ",\"pointRadiusBehaviour\":1,\"points\":[" +
   points.join(",") +
   "],\"windingRule\":1" +
   tail +
@@ -621,7 +642,7 @@ fn sk_shape_group_path_json(
         w,
         h,
         sk_empty_style_json(),
-        "",
+        ",\"isVisible\":true,\"isLocked\":false,\"rotation\":0,\"resizingConstraint\":63",
         0,
       ),
     )
@@ -692,6 +713,7 @@ fn sk_export_node(
     (if node.style.visible { "true" } else { "false" }) +
     ",\"isLocked\":false,\"rotation\":" +
     sk_num(node.style.rotate) +
+    sk_flip_fields(node.style.flip) +
     ",\"resizingConstraint\":63"
   match node.kind {
     Text =>

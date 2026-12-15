@@ -184,17 +184,72 @@ fn sk_patch_new_fill(color : @json.Json) -> @json.Json {
 }
 
 ///|
-fn sk_patch_new_border(color : @json.Json, width : Double) -> @json.Json {
-  @json.Json::object(
-    Map([
-      ("_class", @json.Json::string("border")),
-      ("isEnabled", @json.Json::boolean(true)),
-      ("fillType", @json.Json::number(0.0)),
-      ("position", @json.Json::number(1.0)),
-      ("thickness", @json.Json::number(width)),
-      ("color", color),
-    ]),
-  )
+fn sk_patch_new_border(
+  color : @json.Json,
+  width : Double,
+  dash~ : String = "solid",
+) -> @json.Json {
+  let m : Map[String, @json.Json] = Map([
+    ("_class", @json.Json::string("border")),
+    ("isEnabled", @json.Json::boolean(true)),
+    ("fillType", @json.Json::number(0.0)),
+    ("position", @json.Json::number(1.0)),
+    ("thickness", @json.Json::number(width)),
+    ("color", color),
+  ])
+  match dash {
+    "dashed" =>
+      m.set(
+        "dashPattern",
+        @json.Json::array([
+          @json.Json::number(6.0),
+          @json.Json::number(4.0),
+        ]),
+      )
+    "dotted" =>
+      m.set(
+        "dashPattern",
+        @json.Json::array([
+          @json.Json::number(1.5),
+          @json.Json::number(3.0),
+        ]),
+      )
+    _ => ()
+  }
+  @json.Json::object(m)
+}
+
+///|
+fn sk_patch_border_dash(bm : Map[String, @json.Json], dash : String) -> Unit {
+  match dash {
+    "dashed" =>
+      bm.set(
+        "dashPattern",
+        @json.Json::array([
+          @json.Json::number(6.0),
+          @json.Json::number(4.0),
+        ]),
+      )
+    "dotted" =>
+      bm.set(
+        "dashPattern",
+        @json.Json::array([
+          @json.Json::number(1.5),
+          @json.Json::number(3.0),
+        ]),
+      )
+    _ => {
+      let _ = bm.remove("dashPattern")
+    }
+  }
+}
+
+///|
+fn sk_patch_flip_fields(m : Map[String, @json.Json], flip : String) -> Unit {
+  let h = flip == "h" || flip == "both"
+  let v = flip == "v" || flip == "both"
+  m.set("isFlippedHorizontal", @json.Json::boolean(h))
+  m.set("isFlippedVertical", @json.Json::boolean(v))
 }
 
 ///|
@@ -483,6 +538,7 @@ fn sk_patch_style(
           ) {
             bm.set("thickness", @json.Json::number(node.style.stroke_width))
             bm.set("isEnabled", @json.Json::boolean(true))
+            sk_patch_border_dash(bm, node.style.stroke_dash)
             new_borders.push(@json.Json::object(bm))
           } else {
             new_borders.push(b)
@@ -497,7 +553,11 @@ fn sk_patch_style(
       // 在首个启用位置之前插入实底，保证 sk_border 先读到 Project stroke。
       match sk_patch_color(node.style.stroke) {
         Some(c) => {
-          let new_border = sk_patch_new_border(c, node.style.stroke_width)
+          let new_border = sk_patch_new_border(
+            c,
+            node.style.stroke_width,
+            dash=node.style.stroke_dash,
+          )
           if first_enabled < 0 {
             new_borders.push(new_border)
             for b in borders.iter() {
@@ -550,6 +610,10 @@ fn sk_patch_style(
   let ctx_opacity = sk_clamp01(node.style.opacity, fallback=1.0)
   let ctx = sk_patch_field_obj(m, "contextSettings")
   ctx.set("opacity", @json.Json::number(ctx_opacity))
+  ctx.set(
+    "blendMode",
+    @json.Json::number(sk_blend_mode_of(node.style.blend).to_double()),
+  )
   m.set("contextSettings", @json.Json::object(ctx))
   // Text：style.textStyle.encodedAttributes 与 attributedString run0 同源，
   // 否则 style 侧保留旧颜色/字号（Sketch 打开时可能优先读 style）。
@@ -926,6 +990,7 @@ fn sk_patch_symbol_instance(
   m.set("frame", sk_patch_frame(sk_patch_value(layer, "frame"), rx, ry, rw, rh))
   m.set("isVisible", @json.Json::boolean(n.style.visible))
   m.set("rotation", @json.Json::number(n.style.rotate))
+  sk_patch_flip_fields(m, n.style.flip)
   // `symbol_instance_<sig>` 是导入时的展开标记：子层签名未变 = 用户没改
   // 展开内容，保留原 symbolInstance（保持 master 联动）；签名变了 = 编辑过
   //（含删光子层），整体 detach，不能保留原实例让 master 内容复活。
@@ -1199,6 +1264,7 @@ fn sk_patch_layer(
       m.set("frame", sk_patch_frame(sk_patch_value(layer, "frame"), rx, ry, rw, rh))
       m.set("isVisible", @json.Json::boolean(n.style.visible))
       m.set("rotation", @json.Json::number(n.style.rotate))
+      sk_patch_flip_fields(m, n.style.flip)
       if sk_jclass(layer) == "rectangle" || sk_jclass(layer) == "shapeGroup" {
         m.set("fixedRadius", @json.Json::number(n.style.corner_radius))
       }

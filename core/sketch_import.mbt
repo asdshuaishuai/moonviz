@@ -225,18 +225,13 @@ fn sk_note_style_lossy(
     }
   }
   match sk_jobj(style, "contextSettings") {
-    Some(ctx) =>
-      if sk_jnum(ctx, "blendMode", fallback=0.0) != 0.0 {
+    Some(ctx) => {
+      let mode = sk_jnum(ctx, "blendMode", fallback=0.0)
+      if mode != 0.0 && sk_blend_name(mode) is None {
         lossy.push("sketch_blend_not_imported: " + name)
       }
-    None => ()
-  }
-  for border in sk_jarr(style, "borders").iter() {
-    if sk_jbool(border, "isEnabled", fallback=true) &&
-      sk_jarr(border, "dashPattern").length() > 0 {
-      lossy.push("sketch_dash_not_imported: " + name)
-      break
     }
+    None => ()
   }
 }
 

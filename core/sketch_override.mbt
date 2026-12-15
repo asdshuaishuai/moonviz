@@ -45,6 +45,8 @@ priv struct SkOvAttrs {
   mut style_fill : String?
   mut style_stroke : String?
   mut style_stroke_width : Double?
+  mut style_stroke_dash : String?
+  mut style_blend : String?
   mut style_opacity : Double?
   mut ts_font_size : Double?
   mut ts_font_weight : String?
@@ -68,6 +70,8 @@ fn SkOvAttrs::default() -> SkOvAttrs {
     style_fill: None,
     style_stroke: None,
     style_stroke_width: None,
+    style_stroke_dash: None,
+    style_blend: None,
     style_opacity: None,
     ts_font_size: None,
     ts_font_weight: None,
@@ -1073,12 +1077,13 @@ fn sk_shared_layer_fields(
   }
   let borders_present = value.value("borders") is Some(_)
   let mut enabled_borders = 0
+  let mut first_border_dash = "solid"
   for b in sk_jarr(value, "borders").iter() {
     if sk_jbool(b, "isEnabled", fallback=true) {
-      enabled_borders = enabled_borders + 1
-      if sk_jarr(b, "dashPattern").length() > 0 {
-        partial = true
+      if enabled_borders == 0 {
+        first_border_dash = sk_dash_of_border(b)
       }
+      enabled_borders = enabled_borders + 1
       // 边框颜色 alpha 无对应字段：丢弃即报 partial。
       match b.value("color") {
         Some(c) =>
@@ -1096,11 +1101,13 @@ fn sk_shared_layer_fields(
     if enabled_borders == 0 {
       out.style_stroke = Some("none")
       out.style_stroke_width = Some(0.0)
+      out.style_stroke_dash = Some("solid")
       applied = true
     } else {
       let (stroke, w) = sk_border(value)
       out.style_stroke = Some(stroke)
       out.style_stroke_width = Some(w)
+      out.style_stroke_dash = Some(first_border_dash)
       applied = true
       if stroke == "none" {
         partial = true
@@ -1123,8 +1130,12 @@ fn sk_shared_layer_fields(
       }
       out.style_opacity = Some(sk_clamp01(op, fallback=1.0))
       applied = true
-      if sk_jnum(ctx, "blendMode", fallback=0.0) != 0.0 {
-        partial = true
+      let mode = sk_jnum(ctx, "blendMode", fallback=0.0)
+      if mode != 0.0 {
+        match sk_blend_name(mode) {
+          Some(b) => out.style_blend = Some(b)
+          None => partial = true
+        }
       }
     }
     None =>
@@ -1306,6 +1317,14 @@ fn sk_ov_merge(
   }
   match src.style_stroke_width {
     Some(v) => if claim("stroke_width") { dst.style_stroke_width = Some(v) }
+    None => ()
+  }
+  match src.style_stroke_dash {
+    Some(v) => if claim("stroke_dash") { dst.style_stroke_dash = Some(v) }
+    None => ()
+  }
+  match src.style_blend {
+    Some(v) => if claim("blend") { dst.style_blend = Some(v) }
     None => ()
   }
   match src.style_opacity {
@@ -1517,6 +1536,17 @@ fn sk_override_apply_style(
         s = { ..s, stroke_width: v }
       }
     }
+    None => ()
+  }
+  match attrs.style_stroke_dash {
+    Some(v) =>
+      if cls != "text" {
+        s = { ..s, stroke_dash: v }
+      }
+    None => ()
+  }
+  match attrs.style_blend {
+    Some(v) => s = { ..s, blend: v }
     None => ()
   }
   match attrs.style_opacity {

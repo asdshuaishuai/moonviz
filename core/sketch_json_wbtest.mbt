@@ -1007,7 +1007,14 @@ test "sketch: 补丁回写既有节点 flow（删旧边/改向，destination 用
     Ok(a) => a
     Err(e) => fail(e)
   }
-  let page_s = match arch.json("pages/PAGE1.json") {
+  let mut page_name = ""
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      page_name = name
+      break
+    }
+  }
+  let page_s = match arch.json(page_name) {
     Ok(j) => j.stringify()
     Err(e) => fail(e)
   }
@@ -1194,7 +1201,14 @@ test "sketch: 补丁保留未映射图案 fills，实底置 none 仍清空" {
     Ok(a) => a
     Err(e) => fail(e)
   }
-  let page_s = match arch.json("pages/PAGE1.json") {
+  let mut page_name = ""
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      page_name = name
+      break
+    }
+  }
+  let page_s = match arch.json(page_name) {
     Ok(j) => j.stringify()
     Err(e) => fail(e)
   }
@@ -1338,7 +1352,14 @@ test "sketch: 补丁更新既有 bitmap 的图片数据与引用" {
     Ok(a) => a
     Err(e) => fail(e)
   }
-  let page_s = match arch.json("pages/PAGE1.json") {
+  let mut page_name = ""
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      page_name = name
+      break
+    }
+  }
+  let page_s = match arch.json(page_name) {
     Ok(j) => j.stringify()
     Err(e) => fail(e)
   }
@@ -1402,7 +1423,14 @@ test "sketch: 补丁递归 symbol/未知容器子层" {
     Ok(a) => a
     Err(e) => fail(e)
   }
-  let page_s = match arch.json("pages/PAGE1.json") {
+  let mut page_name = ""
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      page_name = name
+      break
+    }
+  }
+  let page_s = match arch.json(page_name) {
     Ok(j) => j.stringify()
     Err(e) => fail(e)
   }
@@ -1462,7 +1490,14 @@ test "sketch: 无 do_objectID 图层按结构路径原地回写（未知字段�
     Ok(a) => a
     Err(e) => fail(e)
   }
-  let page_s = match arch.json("pages/PAGE1.json") {
+  let mut page_name = ""
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      page_name = name
+      break
+    }
+  }
+  let page_s = match arch.json(page_name) {
     Ok(j) => j.stringify()
     Err(e) => fail(e)
   }
@@ -1911,15 +1946,22 @@ test "sketch: interaction_gaps 识别返回类节点，与 norms 同口径" {
 }
 
 ///|
-test "sketch: 未映射样式（阴影/blend/虚线）上报 lossy" {
+test "sketch: 阴影仍 lossy；blend/dash 映射进 NodeStyle" {
   let styled = "{\"_class\":\"rectangle\",\"do_objectID\":\"STY1\",\"name\":\"Styled\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":40},\"style\":{\"fills\":[],\"shadows\":[{\"isEnabled\":true,\"blurRadius\":4}],\"borders\":[{\"isEnabled\":true,\"thickness\":1,\"dashPattern\":[2,2]}],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":1,\"opacity\":1}}}"
   let imported = match sketch_import(sk_test_archive_custom(styled, [])) {
     Ok(r) => r
     Err(e) => fail("导入失败：" + e)
   }
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_shadow_not_imported: Styled"))
-  assert_true(sk_test_has_lossy(imported.lossy, "sketch_blend_not_imported: Styled"))
-  assert_true(sk_test_has_lossy(imported.lossy, "sketch_dash_not_imported: Styled"))
+  assert_false(sk_test_has_lossy(imported.lossy, "sketch_blend_not_imported"))
+  assert_false(sk_test_has_lossy(imported.lossy, "sketch_dash_not_imported"))
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Styled") {
+    Some(v) => v
+    None => fail("缺少 Styled")
+  }
+  assert_eq(n.style.blend, "darken")
+  assert_eq(n.style.stroke_dash, "dashed")
 }
 
 ///|
@@ -5069,7 +5111,14 @@ test "sketch: 实例 flow 的删除/改向/新增与补丁双分支" {
     Ok(a) => a
     Err(e) => fail(e)
   }
-  let page_s = match arch.json("pages/PAGE1.json") {
+  let mut page_name = ""
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      page_name = name
+      break
+    }
+  }
+  let page_s = match arch.json(page_name) {
     Ok(j) => j.stringify()
     Err(e) => fail(e)
   }
@@ -8642,4 +8691,124 @@ test "sketch: 单 stop 渐变报 sketch_gradient_single_stop" {
     }
   }
   assert_true(reported, msg=imported.lossy.join("; "))
+}
+
+///|
+/// 回归：Sketch 的 isFlipped*/dashPattern/节点 contextSettings.blendMode
+/// 此前被静默忽略（flip）或只报 lossy。现在导入进 NodeStyle，导出与补丁
+/// 都写回；shapePath 也不再输出重复的 isVisible/isLocked 键。
+test "sketch: flip/dash/节点 blend 导入导出补丁往返" {
+  let green = sk_test_color(0.0, 0.8, 0.0)
+  let layer = "{\"_class\":\"rectangle\",\"do_objectID\":\"FDB1\",\"name\":\"FDB\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":40},\"isFlippedHorizontal\":true,\"isFlippedVertical\":false,\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    green +
+    "}],\"borders\":[{\"isEnabled\":true,\"thickness\":2,\"color\":" +
+    green +
+    ",\"dashPattern\":[6,4]}],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":2,\"opacity\":1}}}"
+  let data = sk_test_archive_custom(layer, [])
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "FDB") {
+    Some(v) => v
+    None => fail("缺少 FDB")
+  }
+  assert_eq(n.style.flip, "h")
+  assert_eq(n.style.stroke_dash, "dashed")
+  assert_eq(n.style.blend, "multiply")
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let arch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut page_name = ""
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      page_name = name
+      break
+    }
+  }
+  let page_s = match arch.json(page_name) {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(page_s.contains("\"isFlippedHorizontal\":true"), msg=page_s)
+  assert_true(page_s.contains("\"dashPattern\":[6,4]"), msg=page_s)
+  assert_true(page_s.contains("\"blendMode\":2"), msg=page_s)
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let parch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut ppage_name = ""
+  for name in parch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      ppage_name = name
+      break
+    }
+  }
+  let ppage = match parch.json(ppage_name) {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(ppage.contains("\"isFlippedHorizontal\":true"), msg=ppage)
+  assert_true(ppage.contains("\"dashPattern\":[6,4]"), msg=ppage)
+  assert_true(ppage.contains("\"blendMode\":2"), msg=ppage)
+}
+
+///|
+/// shapePath 导出曾同时写死 isVisible/isLocked 又追加 tail，生成重复键。
+test "sketch: shapePath 导出不再重复 isVisible/isLocked" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="path_key")
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("vec", Rect),
+        width: Fixed(100.0),
+        height: Fixed(80.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#00FF00",
+          path: "M 0 0 L 100 0 L 100 80 Z",
+        },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => fail("画板缺失")
+  }
+  let exported = match sketch_export(p) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let arch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let mut page_name = ""
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") && name.has_suffix(".json") {
+      page_name = name
+      break
+    }
+  }
+  let page_s = match arch.json(page_name) {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_false(
+    page_s.contains("\"isVisible\":true,\"isLocked\":false,\"pointRadiusBehaviour\""),
+    msg=page_s,
+  )
+  assert_true(
+    page_s.contains("\"windingRule\":1,\"isVisible\":true,\"isLocked\":false,\"rotation\":"),
+    msg=page_s,
+  )
 }
