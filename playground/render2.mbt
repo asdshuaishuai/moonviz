@@ -492,10 +492,11 @@ fn render_node_hires(
       match layout.rect_of(id) {
         None => ()
         Some(r) => {
-          let fill_hex : String = if n.style.fill == "none" {
+          let paints = @core.PaintList::parse_load(n.style.fill)
+          let fill_hex : String = if !paints.has_visible() {
             ""
           } else {
-            n.style.fill
+            paints.representative_color()
           }
           let radius = n.style.corner_radius
           // 填充

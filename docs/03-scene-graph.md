@@ -23,6 +23,13 @@ pub(all) struct Node {
 }
 ```
 
+`NodeStyle.fill` 是 canonical paint-list（`paint (';' paint)*`，有序
+bottom→top）：solid / N-stop linear·radial / image fill / 每层 alpha·blend /
+`!` disabled。`fill` 仍是唯一事实源；JSON 的 `fills` 只出现在
+`query_nodes`/`session_query_nodes` 的节点投影里，是只读派生视图，
+`Document::to_json` 与 project JSON 仍只持久化 `fill`。单 paint 的 legacy
+字节（`#hex`/`none`/`linear:#a:#b@45`/`radial:#a:#b`）保持不变。
+
 节点树**平铺存储**在 `Document.nodes : Map[String, Node]`，`children` 只存 id。
 这是有意的：补丁、日志、JSON 导出、增量同步都以 id 为键，Agent 读到的
 JSON 与内存结构一一对应。

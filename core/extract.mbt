@@ -76,20 +76,24 @@ pub fn Project::extract_design_system(
       for id in doc.nodes.keys() {
         match doc.nodes.get(id) {
           Some(n) => {
-            // fill
-            if n.style.fill != "none" && n.style.fill != "" {
-              let c = n.style.fill
+            // fill：逐 solid/stop 计数（渐变不再作为整串颜色）
+            for (c, _a) in PaintList::parse_load(n.style.fill).color_entries(self.tokens).iter() {
               match color_usage.get(c) {
                 Some(cnt) => color_usage.set(c, cnt + 1)
                 None => color_usage.set(c, 1)
               }
             }
-            // text_color
-            if n.style.text_color != "" && n.style.text_color != "#111111" {
-              let tc = n.style.text_color
-              match color_usage.get(tc) {
-                Some(cnt) => color_usage.set(tc, cnt + 1)
-                None => color_usage.set(tc, 1)
+            // text_color：默认 #111111 仅在单实色时跳过（渐变逐 stop 计入）
+            let text_entries = PaintList::parse_load(n.style.text_color).color_entries(self.tokens)
+            let skip_default = text_entries.length() == 1 &&
+              text_entries[0].0 == "#111111" &&
+              n.style.text_color == "#111111"
+            if !skip_default {
+              for (tc, _a) in text_entries.iter() {
+                match color_usage.get(tc) {
+                  Some(cnt) => color_usage.set(tc, cnt + 1)
+                  None => color_usage.set(tc, 1)
+                }
               }
             }
           }

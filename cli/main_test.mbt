@@ -475,3 +475,19 @@ test "sketch CLI：inspect/import/export/patch 处理器与错误通道" {
   let empty = cli_exec(@core.Project::new(), "sketch-export-b64")
   assert_true(empty.contains("sketch_no_artboards"), msg=empty)
 }
+
+///|
+test "paint: CLI place/query/export-svg 保留 N-stop 渐变" {
+  let project = @core.Project::new()
+  let _ = cli_exec(project, "create paint")
+  let placed = cli_exec(
+    project,
+    "place paint rect grad - 0 0 100 40 fill=linear:#ff0000:#00ff00:#0000ff@45",
+  )
+  assert_true(placed.contains("\"ok\":true"), msg=placed)
+  let q = cli_exec(project, "query paint")
+  assert_true(q.contains("linear:#ff0000:#00ff00:#0000ff@45"), msg=q)
+  let svg = cli_exec(project, "export-svg paint")
+  assert_true(svg.contains("linearGradient"), msg=svg)
+  assert_true(svg.contains("0.5"), msg=svg)
+}

@@ -24,14 +24,14 @@ pub fn Project::token_lineage(
       Some(ab) =>
         for node_id in ab.doc.nodes.keys() {
           match ab.doc.nodes.get(node_id) {
-            Some(n) =>
-              if n.style.fill == hex ||
-                n.style.text_color == hex ||
-                n.style.stroke == hex {
+            Some(n) => {
+              let field = style_field(n, hex, self.tokens)
+              if field != "" {
                 usages.push(
-                  "{\"artboard\":\"\{ab_id}\",\"node\":\"\{node_id}\",\"component\":\"\{n.component}\",\"field\":\"\{style_field(n, hex)}\"}",
+                  "{\"artboard\":\"\{ab_id}\",\"node\":\"\{node_id}\",\"component\":\"\{n.component}\",\"field\":\"\{field}\"}",
                 )
               }
+            }
             None => ()
           }
         }
@@ -45,13 +45,15 @@ pub fn Project::token_lineage(
 }
 
 ///|
-fn style_field(n : Node, hex : String) -> String {
-  if n.style.fill == hex {
+fn style_field(n : Node, hex : String, tokens : DesignTokens) -> String {
+  if PaintList::parse_load(n.style.fill).contains_color(tokens, hex) {
     "fill"
-  } else if n.style.text_color == hex {
+  } else if PaintList::parse_load(n.style.text_color).contains_color(tokens, hex) {
     "text_color"
-  } else {
+  } else if n.style.stroke == hex {
     "stroke"
+  } else {
+    ""
   }
 }
 

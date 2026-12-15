@@ -164,6 +164,9 @@ fn parse_node_obj(
       if char_at2(s, pos) == "{" {
         let send = skip_object(s, pos)
         let sp = parse_style_obj(s[pos:send].to_owned())
+        if sp.fill == "" && sp.has_fills {
+          return ParseFail("paint_fill_required")
+        }
         if sp.fill != "" {
           fill = sp.fill
         }
@@ -208,6 +211,10 @@ fn parse_node_obj(
         pos = send
       } else {
         return ParseFail("style_not_object")
+      }
+    } else if key_t == "fills" {
+      if char_at2(s, pos) == "[" || char_at2(s, pos) == "{" {
+        pos = skip_object(s, pos)
       }
     } else if char_at2(s, pos) == "\"" {
       let (v, p2) = parse_string(s, pos)
@@ -663,6 +670,7 @@ fn char_code2(s : String, i : Int32) -> Int32 {
 ///                          text_align, font_style, stroke_dash, visible)
 struct StyleParse {
   fill : String
+  has_fills : Bool
   stroke : String
   stroke_width : Double
   radius : Double
@@ -699,6 +707,7 @@ fn match_bool_at(s : String, pos : Int32) -> Bool? {
 ///|
 fn parse_style_obj(obj : String) -> StyleParse {
   let mut fill = ""
+  let mut has_fills = false
   let mut stroke = ""
   let mut stroke_width = 0.0
   let mut radius = 0.0
@@ -751,6 +760,16 @@ fn parse_style_obj(obj : String) -> StyleParse {
         "stroke_dash" => stroke_dash = vt
         _ => ()
       }
+    } else if key_t == "fills" {
+      // 第三方投影可能带 fills 数组；Document 的唯一事实源是 fill。
+      // 正确跳过数组/对象，避免 value_end 只吃数字导致后续字段全被吞。
+      if char_at2(obj, pos) == "[" || char_at2(obj, pos) == "{" {
+        pos = skip_object(obj, pos)
+      } else {
+        let end = value_end(obj, pos)
+        pos = end
+      }
+      has_fills = true
     } else if key_t == "visible" {
       // 布尔字面量 true/false
       match match_bool_at(obj, pos) {
@@ -787,6 +806,7 @@ fn parse_style_obj(obj : String) -> StyleParse {
   }
   {
     fill,
+    has_fills,
     stroke,
     stroke_width,
     radius,

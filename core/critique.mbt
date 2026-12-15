@@ -176,9 +176,9 @@ pub fn Project::critique(
       for id in doc.nodes.keys() {
         match doc.nodes.get(id) {
           Some(n) =>
-            if n.style.fill != "none" && n.style.fill != "" {
+            for (c, _a) in PaintList::parse_load(n.style.fill).color_entries(self.tokens).iter() {
               color_count = color_count + 1
-              if is_token_color3(self.tokens, n.style.fill) {
+              if is_token_color3(self.tokens, c) {
                 token_count = token_count + 1
               }
             }

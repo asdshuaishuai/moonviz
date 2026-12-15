@@ -377,7 +377,7 @@ pub fn Project::preview_breakpoint(
   }
   match self.artboards.get(target) {
     Some(ab) => {
-      let svg = render_svg(ab.doc)
+      let svg = render_svg(ab.doc, tokens=Some(self.tokens))
       let w = ab.width.to_int().to_string()
       let sl = svg.length().to_string()
       Ok(

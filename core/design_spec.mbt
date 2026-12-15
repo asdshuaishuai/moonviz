@@ -524,20 +524,33 @@ pub fn Project::design_spec_color_violations(
     match ab.doc.nodes.get(id) {
       None => ()
       Some(n) => {
-        let fill = n.style.fill
-        if norm_is_hex6(fill) && !allowed.contains(fill.to_lower()) {
+        // paint 栈逐 solid/stop 校验；image 不产生颜色项（不可验证）。
+        let mut bad_fill = ""
+        for (c, _a) in PaintList::parse_load(n.style.fill).color_entries(self.tokens).iter() {
+          if !allowed.contains(c.to_lower()) {
+            bad_fill = c
+            break
+          }
+        }
+        if bad_fill != "" {
           out.push(
-            "\{json_escape(id)}（\{n.component}）填充 \{fill} 不在设计规范调色板内（palette/语义角色之外的字面色）",
+            "\{json_escape(id)}（\{n.component}）填充 \{bad_fill} 不在设计规范调色板内（palette/语义角色之外的字面色）",
           )
           continue
         }
         // 无文字的节点不渲染文字色——text_color 停留出厂默认是惰性值，
         // 判它只会把 divider/rect/spacer 的默认 #111111 当违规（误报源）
-        let tc = n.style.text_color
-        if out.length() < 8 &&
-          n.text != "" &&
-          norm_is_hex6(tc) &&
-          !allowed.contains(tc.to_lower()) {
+        let mut bad_text = ""
+        if n.text != "" {
+          for (c, _a) in PaintList::parse_load(n.style.text_color).color_entries(self.tokens).iter() {
+            if !allowed.contains(c.to_lower()) {
+              bad_text = c
+              break
+            }
+          }
+        }
+        let tc = bad_text
+        if out.length() < 8 && tc != "" {
           out.push(
             "\{json_escape(id)}（\{n.component}）文字色 \{tc} 不在设计规范调色板内",
           )

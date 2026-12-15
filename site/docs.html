@@ -132,7 +132,7 @@ validate-mbt-b64 &lt;base64(mbt)&gt;
 <tr><td><code>spec-extract doc=&lt;b64(设计文档)&gt;</code></td><td>预览设计规范提取：返回从设计文档解析出的 spec JSON（palette/typography/radius/motion/touch），缺口随信封上报——先看提取结果再决定是否 generate-doc</td></tr>
 <tr><td><code>comply &lt;ab&gt;</code></td><td><b>design_compliance 六项机械校验</b>（0.2）：color / type / radius / motion / device / layout——配色、字号、圆角、交互节拍、设备闸（触控/字号/安全区/2in1 分栏）与递归布局审计必须<b>完全遵守</b>规范；layout 含 §1.11 画板尺寸一致性 hard 底线（同设备类/同形态页面必须同尺寸）</td></tr>
 <tr><td><code>artboard-consistency</code></td><td>画板尺寸一致性报告：按设备类 + 形态/方向分组，组内出现第二个 <code>(width,height)</code> 即 <code>artboard_size_inconsistent</code> hard；模态/sheet/浮层/组件预览板例外</td></tr>
-<tr><td><code>sketch-import-b64 &lt;b64&gt;</code></td><td>导入 <code>.sketch</code>（v123 基线）到会话：artboard/group/text/rect/oval/bitmap/tap flow → Project；symbol 实例按跨页 master 展开（实例 scale/路径感知 override（文本/图片/显隐/颜色/文本样式/图层样式/嵌套 swap）/背景，循环/深度/预算守卫，定义点嵌套实例保持静态）；并识别 <code>design_spec</code> 草案（背景/主色/卡面/文字色/字号/圆角）、<code>spec_gaps</code>、入口板（<code>entry_board</code>，来自 <code>isFlowHome</code>）与只读组件候选（app_bar/tab_bar/button/text_input/card/list_item）和状态候选（pressed/disabled/hover/active）；ZIP 限额/路径穿越拒绝；库符号/Smart Layout 动态语义/渐变/约束进 <code>lossy</code></td></tr>
+<tr><td><code>sketch-import-b64 &lt;b64&gt;</code></td><td>导入 <code>.sketch</code>（v123 基线）到会话：artboard/group/text/rect/oval/bitmap/tap flow → Project；symbol 实例按跨页 master 展开（实例 scale/路径感知 override（文本/图片/显隐/颜色/文本样式/图层样式/嵌套 swap）/背景，循环/深度/预算守卫，定义点嵌套实例保持静态）；并识别 <code>design_spec</code> 草案（背景/主色/卡面/文字色/字号/圆角）、<code>spec_gaps</code>、入口板（<code>entry_board</code>，来自 <code>isFlowHome</code>）与只读组件候选（app_bar/tab_bar/button/text_input/card/list_item）和状态候选（pressed/disabled/hover/active）；ZIP 限额/路径穿越拒绝；库符号/Smart Layout 动态语义/角向·噪声渐变/pattern transform/约束进 <code>lossy</code>；fills[]（多填充/N-stop 渐变/图片/每层 alpha·blend/disabled）完整往返</td></tr>
 <tr><td><code>sketch-inspect-b64 &lt;b64&gt;</code></td><td>只识别不落项目：板/节点/文本/图片/设备类候选 + <code>design_spec</code>/<code>spec_gaps</code>/<code>entry_board</code> + warnings/lossy（空集为 <code>[]</code>）</td></tr>
 <tr><td><code>sketch-export-b64 [board]</code></td><td>当前项目重新生成确定性 <code>.sketch</code> ZIP（稳定 UUID/条目序），返回 base64 与导出摘要；可选 <code>board</code> 写成 <code>isFlowHome</code>（缺省推断原型根）</td></tr>
 <tr><td><code>sketch-patch-b64 &lt;b64&gt; [board]</code></td><td>以原稿为底补丁回写：映射层更新/新增/删除，未知 JSON 字段（userInfo/插件数据）保留；未编辑的展开实例保留 symbolInstance；仅当子层被编辑/增删（签名变化）才扁平化为普通 group（<code>sketch_symbol_detached</code>），未展开实例原样保留；可选 <code>board</code> 显式改写 <code>isFlowHome</code>（缺省保留原稿）；返回 base64 与 updated/added/removed/entry_board 摘要</td></tr>
@@ -357,7 +357,7 @@ ddpView.app/Contents/MacOS/DDPView --selftest &lt;file.ddp&gt; [&lt;pwd&gt;]   #
 任意宿主后端（Canvas/Skia/OpenGL）经 RenderPlan 显示列表接入</code></pre>
 <table>
 <tr><th>后端</th><th>实现</th><th>特性</th></tr>
-<tr><td><b>SVG</b></td><td><code>core/svg.mbt</code> 字符串构建</td><td>系统字体栈、e1–e3 阴影令牌、linear:/radial: 渐变、多行文本基线公式；Studio/查看器/WASM SDK 共用</td></tr>
+<tr><td><b>SVG</b></td><td><code>core/svg.mbt</code> 字符串构建</td><td>系统字体栈、e1–e3 阴影令牌、paint 栈（多填充/N-stop linear·radial 渐变/图片填充/per-paint alpha·blend）、多行文本基线公式；Studio/查看器/WASM SDK 共用</td></tr>
 <tr><td><b>PNG</b></td><td><code>playground/render2+png+deflate</code> 自研软光栅</td><td>2x 超采样抗锯齿、圆角扫描线、5×7 位图字体、fixed-Huffman DEFLATE（产物小 5–20 倍），零图像库</td></tr>
 <tr><td><b>终端</b></td><td><code>playground/canvas.mbt</code></td><td>ANSI 真彩字符栅格、相机平移缩放、pick_at 命中支持拖拽编辑</td></tr>
 <tr><td><b>RenderPlan</b></td><td><code>core/runtime.mbt</code></td><td>后端无关显示列表 + 事件协议，宿主只实现解释器</td></tr>

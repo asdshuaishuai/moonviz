@@ -155,6 +155,13 @@ pub fn norm_issues(
             //    < 2.0 即同色系不可读（黑底黑字 ≈1.08 / 白底白字 1.0）。
             //    品牌色正常设计（微信绿白字 ≈2.4）不误伤。优先级最高——
             //    不可读比一切样式问题都严重。
+            if n.text.length() > 0 &&
+              norm_effective_bg(doc, id, n.style.fill, canvas_bg~) == "unverified" {
+              issues.push(
+                "\{json_escape(id)}（\{n.component}「\{json_escape(n.text)}」）image fill 的对比度不可验证（contrast_unverified）→ 确保图片区域文字有遮罩/实底",
+              )
+              continue
+            }
             if n.text.length() > 0 {
               match
                 norm_text_collision(
@@ -657,8 +664,15 @@ fn norm_effective_bg(
   own_fill : String,
   canvas_bg~ : String = "#FFFFFF",
 ) -> String {
-  if own_fill != "none" && norm_is_hex6(own_fill) {
-    return own_fill
+  // paint 栈取代表色：solid 原色 / 渐变最接近中点的 stop；image 无法给
+  // 出可信实底，必须标 unverified（含祖先），不能继续回退成画布白底。
+  let own = PaintList::parse_load(own_fill)
+  if own.has_unverified_color() {
+    return "unverified"
+  }
+  let rep = own.representative_color()
+  if rep != "none" && norm_is_hex6(rep) {
+    return rep
   }
   let mut cur = node_id
   let mut walking = true
@@ -669,11 +683,18 @@ fn norm_effective_bg(
         cur = p
         match doc.nodes.get(p) {
           None => walking = false
-          Some(pn) =>
-            if pn.style.fill != "none" && norm_is_hex6(pn.style.fill) {
+          Some(pn) => {
+            let pl = PaintList::parse_load(pn.style.fill)
+            if pl.has_unverified_color() {
               walking = false
-              return pn.style.fill
+              return "unverified"
             }
+            let rep = pl.representative_color()
+            if rep != "none" && norm_is_hex6(rep) {
+              walking = false
+              return rep
+            }
+          }
         }
       }
     }
@@ -695,19 +716,38 @@ fn norm_text_collision(
   if text.length() == 0 {
     return None
   }
-  if !norm_is_hex6(text_color) || !norm_is_hex6(fill) {
-    let bg = norm_effective_bg(doc, node_id, fill, canvas_bg~)
-    if !norm_is_hex6(text_color) || !norm_is_hex6(bg) {
-      return None
-    }
-  }
   let bg = norm_effective_bg(doc, node_id, fill, canvas_bg~)
-  if !norm_is_hex6(bg) || !norm_is_hex6(text_color) {
+  if bg == "unverified" {
     return None
   }
-  let cr = norm_contrast_ratio(norm_luminance(bg), norm_luminance(text_color))
-  if cr < NORM_CONTRAST_MIN {
-    Some(cr)
+  let tok = DesignTokens::default()
+  let text_colors = PaintList::parse_load(text_color).color_entries(tok)
+  if text_colors.length() == 0 {
+    return None
+  }
+  let fill_colors = PaintList::parse_load(fill).sample_colors(tok, bg)
+  let mut min_cr = 100.0
+  for (_tc, _ta) in text_colors.iter() {
+    for bc in fill_colors.iter() {
+      if bc == "unverified" || !norm_is_hex6(bc) {
+        return None
+      }
+      let (tr, _) = text_colors[0]
+      if !norm_is_hex6(tr) {
+        return None
+      }
+      for (tc, _) in text_colors.iter() {
+        if norm_is_hex6(tc) {
+          let cr = norm_contrast_ratio(norm_luminance(bc), norm_luminance(tc))
+          if cr < min_cr {
+            min_cr = cr
+          }
+        }
+      }
+    }
+  }
+  if min_cr < NORM_CONTRAST_MIN {
+    Some(min_cr)
   } else {
     None
   }

@@ -1205,6 +1205,61 @@ test "sketch: 补丁保留未映射图案 fills，实底置 none 仍清空" {
 }
 
 ///|
+test "sketch: fill=none 清空已建模渐变 fill" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let blue = sk_test_color(0.0, 0.0, 1.0)
+  let grad = "{\"isEnabled\":true,\"fillType\":1,\"gradient\":{\"_class\":\"gradient\",\"gradientType\":0,\"from\":{\"_class\":\"point\",\"x\":0.0,\"y\":0.0},\"to\":{\"_class\":\"point\",\"x\":1.0,\"y\":0.0},\"stops\":[{\"_class\":\"gradientStop\",\"position\":0,\"color\":" +
+    red +
+    "},{\"_class\":\"gradientStop\",\"position\":1,\"color\":" +
+    blue +
+    "}]}}"
+  let style = ",\"style\":{\"fills\":[" + grad + "]}"
+  let data = sk_test_archive_custom(
+    sk_test_rect_layer("G0", "GradNone", 0.0, 0.0, 100.0, 20.0, extra=style),
+    [],
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "GradNone") {
+    Some(v) => v
+    None => fail("缺少 GradNone")
+  }
+  let _ = doc.update_node(n.id, fn(v) {
+    { ..v, style: { ..v.style, fill: "none" } }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_patch_fill_kept"),
+    msg=patched.lossy.join("; "),
+  )
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j.stringify()
+    Err(e) => fail(e)
+  }
+  assert_true(page.contains("\"fills\":[]"), msg=page)
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = match sk_find_node_by_name(rdoc, "GradNone") {
+    Some(v) => v
+    None => fail("再导入缺少 GradNone")
+  }
+  assert_eq(rn.style.fill, "none")
+}
+
+///|
 fn sk_test_has_lossy(lossy : Array[String], needle : String) -> Bool {
   for l in lossy.iter() {
     if l.contains(needle) {
@@ -1342,9 +1397,9 @@ test "sketch: 渐变/图案/多填充导入上报 lossy key" {
     Ok(r) => r
     Err(e) => fail("导入失败：" + e)
   }
-  assert_true(sk_test_has_lossy(imported.lossy, "sketch_gradient"))
-  assert_true(sk_test_has_lossy(imported.lossy, "sketch_pattern_fill"))
-  assert_true(sk_test_has_lossy(imported.lossy, "sketch_multi_fill"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_gradient_empty"))
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_pattern_image_missing"))
+  assert_false(sk_test_has_lossy(imported.lossy, "sketch_multi_fill"))
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_font_embedded"))
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_constraint_lost: Constrained"))
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_constraint_lost: Constrained (proportions)"))
@@ -1600,7 +1655,7 @@ test "sketch: 非法 data URL 导出为矩形占位，不产生悬空图片引�
 }
 
 ///|
-test "sketch: 颜色 alpha 与 context opacity 相乘落入节点 opacity" {
+test "sketch: fill alpha 进 paint 栈，节点 opacity 只取 context opacity" {
   let faded = sk_test_color_alpha(0.2, 0.4, 1.0, 0.5)
   let rect = "{\"_class\":\"rectangle\",\"do_objectID\":\"FADE1\",\"name\":\"Faded\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":10,\"width\":100,\"height\":40},\"style\":{\"fills\":[{\"isEnabled\":true,\"color\":" +
     faded +
@@ -1617,7 +1672,8 @@ test "sketch: 颜色 alpha 与 context opacity 相乘落入节点 opacity" {
     Some(n) => n
     None => fail("缺 Faded")
   }
-  assert_eq(rn.style.opacity, 0.4)
+  assert_eq(rn.style.opacity, 0.8)
+  assert_true(rn.style.fill.contains("*0.5"), msg=rn.style.fill)
   let tn = match sk_find_node_by_name(doc, "FadedText") {
     Some(n) => n
     None => fail("缺 FadedText")
@@ -4322,6 +4378,58 @@ test "sketch: text 的 fillColor 别名落到 text_color" {
 }
 
 ///|
+test "sketch: shared layerStyle 单 stop 渐变报 partial" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let grad = "{\"_class\":\"gradient\",\"gradientType\":0,\"from\":{\"_class\":\"point\",\"x\":0,\"y\":0},\"to\":{\"_class\":\"point\",\"x\":1,\"y\":0},\"stops\":[{\"_class\":\"gradientStop\",\"position\":0,\"color\":" +
+    red +
+    "}]}"
+  let ls = "{\"do_objectID\":\"LS_1STOP\",\"name\":\"One Stop\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":1,\"gradient\":" +
+    grad +
+    "}]}}"
+  let document_extra = ",\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[" +
+    ls +
+    "]}"
+  let master = sk_test_symbol_master(
+    "M_1STOP",
+    "ONE",
+    "One Stop Master",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    "",
+    [sk_test_rect_layer("R_1STOP", "R", 0.0, 0.0, 100.0, 40.0)],
+  )
+  let inst = sk_test_symbol_instance(
+    "I_1STOP",
+    "ONE",
+    "One Stop Instance",
+    0.0,
+    0.0,
+    100.0,
+    40.0,
+    ",\"scale\":1,\"overrideValues\":[" +
+    sk_test_symbol_override("R_1STOP_layerStyle", "LS_1STOP") +
+    "]",
+  )
+  let imported = match sketch_import(
+    sk_test_symbol_archive(
+      [master],
+      [inst],
+      true,
+      document_extra=document_extra,
+    ),
+  ) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(imported.lossy, "sketch_symbol_override_partial"),
+    msg=imported.lossy.join("; "),
+  )
+}
+
+///|
 test "sketch: text 上的 layerStyle fill 映射 text_color，边框明确不支持" {
   let red = sk_test_color(1.0, 0.0, 0.0)
   let border = sk_test_color(0.2, 0.2, 0.8)
@@ -6519,7 +6627,7 @@ test "sketch: shared layer style 空 fills 对 Text 不清空文字色" {
 }
 
 ///|
-test "sketch: shared layer style fill alpha 无 contextSettings 仍落 opacity" {
+test "sketch: shared layer style fill alpha 保留在 paint 栈" {
   let green = sk_test_color_alpha(0.0, 0.8, 0.0, 0.5)
   let style = "{\"do_objectID\":\"LS_A50\",\"name\":\"Alpha\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
     green +
@@ -6566,14 +6674,15 @@ test "sketch: shared layer style fill alpha 无 contextSettings 仍落 opacity" 
     Some(v) => v
     None => fail("缺少 RA50")
   }
-  assert_eq(n.style.opacity, 0.5)
+  assert_eq(n.style.opacity, 1.0)
+  assert_true(n.style.fill.contains("*0.5"), msg=n.style.fill)
   assert_false(
     sk_test_has_lossy(imported.lossy, "sketch_symbol_override_partial"),
   )
 }
 
 ///|
-test "sketch: shared layer style fill alpha + 边框记 partial" {
+test "sketch: shared layer style fill alpha + 边框完整映射" {
   let green = sk_test_color_alpha(0.0, 0.8, 0.0, 0.5)
   let blue = sk_test_color(0.0, 0.0, 1.0)
   let style = "{\"do_objectID\":\"LS_AB\",\"name\":\"AlphaBorder\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
@@ -6623,15 +6732,16 @@ test "sketch: shared layer style fill alpha + 边框记 partial" {
     Some(v) => v
     None => fail("缺少 RAB")
   }
-  assert_eq(n.style.opacity, 0.5)
+  assert_eq(n.style.opacity, 1.0)
+  assert_true(n.style.fill.contains("*0.5"), msg=n.style.fill)
   assert_eq(n.style.stroke, "#0000ff")
-  assert_true(
+  assert_false(
     sk_test_has_lossy(imported.lossy, "sketch_symbol_override_partial"),
   )
 }
 
 ///|
-test "sketch: shared text style 行高与 per-fill blend 记 partial" {
+test "sketch: shared text style 行高记 partial，per-fill blend 进 paint 栈" {
   let green = sk_test_color(0.0, 0.8, 0.0)
   let ts = "{\"do_objectID\":\"TS_LH\",\"name\":\"LineHeight\",\"value\":{\"textStyle\":{\"encodedAttributes\":{\"MSAttributedStringFontAttribute\":{\"_class\":\"fontDescriptor\",\"attributes\":{\"name\":\"Inter\",\"size\":20}},\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":0,\"maximumLineHeight\":40,\"minimumLineHeight\":40}}}}}"
   let ls = "{\"do_objectID\":\"LS_BLEND\",\"name\":\"Blend\",\"value\":{\"_class\":\"style\",\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
@@ -6700,12 +6810,13 @@ test "sketch: shared text style 行高与 per-fill blend 记 partial" {
     Some(v) => v
     None => fail("缺少 RPART")
   }
-  assert_eq(r.style.fill, "#00cc00")
+  assert_true(r.style.fill.contains("#00cc00"), msg=r.style.fill)
+  assert_true(r.style.fill.contains("~color-burn"), msg=r.style.fill)
   assert_true(
     sk_test_count_lossy(
       imported.lossy,
       "sketch_symbol_override_partial",
-    ) >= 2,
+    ) >= 1,
   )
 }
 
@@ -7267,7 +7378,7 @@ test "sketch: 多 run 文本编辑塌缩并同步 textStyle" {
 }
 
 ///|
-test "sketch: 保留渐变 alpha 补丁不重复乘 opacity" {
+test "sketch: 渐变 stop alpha 保留在 paint 栈且不重复乘 opacity" {
   let grad = "{\"isEnabled\":true,\"fillType\":1,\"gradient\":{\"_class\":\"gradient\",\"stops\":[{\"_class\":\"gradientStop\",\"position\":0,\"color\":" +
     sk_test_color_alpha(1.0, 0.0, 0.0, 0.5) +
     "}]}}"
@@ -7295,7 +7406,7 @@ test "sketch: 保留渐变 alpha 补丁不重复乘 opacity" {
     Some(v) => v
     None => fail("缺少 Gradient Alpha")
   }
-  assert_eq(n.style.opacity, 0.5)
+  assert_eq(n.style.opacity, 1.0)
   let patched = match sketch_patch_export(data, imported.project) {
     Ok(r) => r
     Err(e) => fail("补丁失败：" + e)
@@ -7330,7 +7441,7 @@ test "sketch: 保留渐变 alpha 补丁不重复乘 opacity" {
     Some(v) => v
     None => fail("再导入缺少 Gradient Alpha")
   }
-  assert_eq(rn.style.opacity, 0.5)
+  assert_eq(rn.style.opacity, 1.0)
 }
 
 ///|
@@ -8331,4 +8442,171 @@ fn sk_test_has_artboard_name(project : Project, needle : String) -> Bool {
     }
   }
   false
+}
+
+///|
+test "sketch: 渐变 from/to 精确往返 @45" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let blue = sk_test_color(0.0, 0.0, 1.0)
+  let grad = "{\"isEnabled\":true,\"fillType\":1,\"gradient\":{\"_class\":\"gradient\",\"gradientType\":0,\"from\":{\"_class\":\"point\",\"x\":0.1464466094,\"y\":0.1464466094},\"to\":{\"_class\":\"point\",\"x\":0.8535533906,\"y\":0.8535533906},\"stops\":[{\"_class\":\"gradientStop\",\"position\":0,\"color\":" +
+    red +
+    "},{\"_class\":\"gradientStop\",\"position\":1,\"color\":" +
+    blue +
+    "}]}}"
+  let style = ",\"style\":{\"fills\":[" + grad + "]}"
+  let data = sk_test_archive_custom(
+    sk_test_rect_layer("G45", "Grad45", 0.0, 0.0, 100.0, 20.0, extra=style),
+    [],
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "Grad45") {
+    Some(v) => v
+    None => fail("缺少 Grad45")
+  }
+  assert_true(n.style.fill.contains("@45"), msg=n.style.fill)
+  let exp = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let again = match sketch_import(exp.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = match sk_find_node_by_name(rdoc, "Grad45") {
+    Some(v) => v
+    None => fail("再导入缺少 Grad45")
+  }
+  assert_eq(rn.style.fill, n.style.fill)
+}
+
+///|
+test "sketch: 短 hex 导出不白化，#a 报 sketch_color_unmapped" {
+  let tok = DesignTokens::default()
+  let lossy1 : Array[String] = []
+  let j1 = sk_style_json(
+    { ..NodeStyle::default(), fill: "linear:#fff:#ff000080@45" },
+    [],
+    lossy1,
+    "short",
+    tokens=Some(tok),
+  )
+  assert_eq(lossy1.length(), 0, msg=j1)
+  assert_true(j1.contains("\"alpha\":0.5"), msg=j1)
+  let lossy2 : Array[String] = []
+  let _j2 = sk_style_json(
+    { ..NodeStyle::default(), fill: "linear:#a:#b@45" },
+    [],
+    lossy2,
+    "legacy",
+    tokens=Some(tok),
+  )
+  let mut reported = false
+  for l in lossy2.iter() {
+    if l.contains("sketch_color_unmapped") {
+      reported = true
+    }
+  }
+  assert_true(reported, msg=lossy2.join("; "))
+}
+
+///|
+test "sketch: 补丁把完整 paint-list 按索引写回 fills[]" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let style = ",\"style\":{\"fills\":[{\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    red +
+    "}],\"borders\":[]}"
+  let data = sk_test_archive_custom(
+    sk_test_rect_layer("PG", "PaintGrad", 0.0, 0.0, 100.0, 20.0, extra=style),
+    [],
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n = match sk_find_node_by_name(doc, "PaintGrad") {
+    Some(v) => v
+    None => fail("缺少 PaintGrad")
+  }
+  let _ = doc.update_node(n.id, fn(v) {
+    {
+      ..v,
+      style: {
+        ..v.style,
+        fill: "linear:#ff0000:#00ff00:#0000ff@45;!image:fit:data:image/png%3Bbase64%2CAAAA",
+      },
+    }
+  })
+  let patched = match sketch_patch_export(data, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let mut kept = false
+  for l in patched.lossy.iter() {
+    if l.contains("sketch_patch_gradient_kept") {
+      kept = true
+    }
+  }
+  assert_false(kept, msg=patched.lossy.join("; "))
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let page = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let layer = match sk_test_json_layer(page, "PG") {
+    Some(j) => j
+    None => fail("补丁后缺少 PG")
+  }
+  let st = match sk_jobj(layer, "style") {
+    Some(s) => s
+    None => fail("PG 缺少 style")
+  }
+  let fills = sk_jarr(st, "fills")
+  assert_eq(fills.length(), 2)
+  assert_eq(sk_jnum(fills[0], "fillType", fallback=-1.0), 1.0)
+  assert_true(fills[0].value("gradient") is Some(_))
+  assert_false(sk_jbool(fills[1], "isEnabled", fallback=true))
+  let again = match sketch_import(patched.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let rdoc = again.project.artboards.get("sk_board_0").unwrap().doc
+  let rn = match sk_find_node_by_name(rdoc, "PaintGrad") {
+    Some(v) => v
+    None => fail("再导入缺少 PaintGrad")
+  }
+  assert_true(rn.style.fill.contains("@45"), msg=rn.style.fill)
+  assert_true(rn.style.fill.contains("!image:"), msg=rn.style.fill)
+}
+
+///|
+test "sketch: 单 stop 渐变报 sketch_gradient_single_stop" {
+  let red = sk_test_color(1.0, 0.0, 0.0)
+  let grad = "{\"isEnabled\":true,\"fillType\":1,\"gradient\":{\"_class\":\"gradient\",\"stops\":[{\"_class\":\"gradientStop\",\"position\":0,\"color\":" +
+    red +
+    "}]}}"
+  let style = ",\"style\":{\"fills\":[" + grad + "]}"
+  let data = sk_test_archive_custom(
+    sk_test_rect_layer("ONE", "OneStop", 0.0, 0.0, 50.0, 20.0, extra=style),
+    [],
+  )
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let mut reported = false
+  for l in imported.lossy.iter() {
+    if l.contains("sketch_gradient_single_stop") {
+      reported = true
+    }
+  }
+  assert_true(reported, msg=imported.lossy.join("; "))
 }

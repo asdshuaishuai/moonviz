@@ -34,15 +34,15 @@
 `design_spec`/`spec_gaps` 与组件候选。Smart Layout/Flex 静态映射为
 `Frame`+`StackLayout`，可表达时回写 Inferred `groupLayout`；symbol 实例按
 跨页 master 展开（scale/路径感知 override（文本/图片/显隐/颜色/文本样式/
-图层样式/嵌套 swap）/背景，循环/深度/预算守卫），自由路径/渐变仍按
-lossy 降级。
+图层样式/嵌套 swap）/背景，循环/深度/预算守卫），paint 栈（多填充/渐变/
+图片/每层 alpha·blend）完整往返，自由路径仍按 lossy 降级。
 
 - **补丁回写修复（P1）**：真正空白的页不再消耗导入画板序号（后续页
   `sk_board_<n>` 配对不错位、画板不被误删）；新增组内/新增画板上的 bitmap
   字节写入归档（`images/` 条目，命名避开原稿重名），补丁再导入不再出现
   悬空图片。
 
-测试矩阵：默认目标 545 / `--target native` 569，全绿。
+测试矩阵：默认目标 577 / `--target native` 602，全绿。
 
 ## 0.1.9 · 组件规范（norms）——弱模型的"能用但不精致"三类根因
 
@@ -70,7 +70,7 @@ Status Dot / Hover Lift……90+ 词汇）。dev 线的深化目标与之对齐�
 
 ### 诊断：平在哪（代码事实，非印象）
 
-1. **渲染能力闲置**：渐变（`collect_gradients`）、三档阴影（shadow e1/e2/e3）、
+1. **渲染能力**：paint 栈（多填充 / N-stop 线性·径向渐变 / 图片填充 / 每层 alpha·blend / disabled）已贯通 SVG/HTML/React/Sketch；三档阴影（shadow e1/e2/e3）、
    blur/blend/opacity/tracking 全部已支持，但生成模板一律 `shadow="none"`、
    `fill="#FFFFFF"`、纯色平铺——能力在 core，表达为零。
 2. **色彩系统单薄**：palette 只有 主色+中性 两层；无 surface tint（带色相的浅底）、

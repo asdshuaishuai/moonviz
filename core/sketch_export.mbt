@@ -22,10 +22,17 @@ fn sk_num(v : Double) -> String {
 
 ///|
 fn sk_color_json(hex : String) -> String {
+  sk_color_json_a(hex, 1.0)
+}
+
+///|
+fn sk_color_json_a(hex : String, alpha : Double) -> String {
   match sk_hex_rgb(hex) {
     Some(rgb) => {
       let (r, g, b) = rgb
-      "{\"_class\":\"color\",\"alpha\":1,\"red\":" +
+      "{\"_class\":\"color\",\"alpha\":" +
+      sk_num(sk_clamp01(alpha)) +
+      ",\"red\":" +
       sk_num(r.to_double() / 255.0) +
       ",\"green\":" +
       sk_num(g.to_double() / 255.0) +
@@ -34,6 +41,33 @@ fn sk_color_json(hex : String) -> String {
       "}"
     }
     None => "{\"_class\":\"color\",\"alpha\":1,\"red\":1,\"green\":1,\"blue\":1}"
+  }
+}
+
+///|
+/// 任意 CSS hex（3/4/6/8 位）→ Sketch color JSON；1/2/5/7 位/非 hex
+/// 上报 sketch_color_unmapped 并用中性灰兜底，不静默白化。
+fn sk_paint_color_json(
+  hex : String,
+  alpha : Double,
+  lossy : Array[String],
+  label : String,
+) -> String {
+  match paint_hex_rgba(hex) {
+    Some((r, g, b, a)) =>
+      "{\"_class\":\"color\",\"alpha\":" +
+      sk_num(paint_clamp01(a * alpha)) +
+      ",\"red\":" +
+      sk_num(r.to_double() / 255.0) +
+      ",\"green\":" +
+      sk_num(g.to_double() / 255.0) +
+      ",\"blue\":" +
+      sk_num(b.to_double() / 255.0) +
+      "}"
+    None => {
+      lossy.push("sketch_color_unmapped: " + label + " " + hex)
+      sk_color_json_a("#EEEEEE", alpha)
+    }
   }
 }
 
@@ -51,27 +85,217 @@ fn sk_frame_json(x : Double, y : Double, w : Double, h : Double) -> String {
 }
 
 ///|
-fn sk_style_json(style : NodeStyle, warnings : Array[String], lossy : Array[String], label : String) -> String {
+fn sk_blend_mode_of(name : String) -> Int {
+  match name {
+    "normal" => 0
+    "darken" => 1
+    "multiply" => 2
+    "color-burn" => 3
+    "lighten" => 4
+    "screen" => 5
+    "color-dodge" => 6
+    "overlay" => 7
+    "soft-light" => 8
+    "hard-light" => 9
+    "difference" => 10
+    "exclusion" => 11
+    "hue" => 12
+    "saturation" => 13
+    "color" => 14
+    "luminosity" => 15
+    _ => 0
+  }
+}
+
+///|
+fn sk_paint_image_ref(
+  src : String,
+  label : String,
+  images : Map[String, Bytes]?,
+  image_order : Array[String]?,
+  lossy : Array[String],
+) -> String? {
+  match sk_data_url(src) {
+    Some(pair) => {
+      let (bytes, ext) = pair
+      match (images, image_order) {
+        (Some(map), Some(order)) => {
+          let base = "img_" + sk_pad_hex8(sk_fnv32(label))
+          let mut name = base + "." + ext
+          let mut i = 1
+          while map.contains(name) {
+            name = base + "_" + i.to_string() + "." + ext
+            i = i + 1
+          }
+          map.set(name, bytes)
+          order.push(name)
+          Some(
+            "{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/" +
+            name +
+            "\"}",
+          )
+        }
+        _ => {
+          lossy.push("sketch_image_not_embedded: " + label)
+          None
+        }
+      }
+    }
+    None => {
+      lossy.push("sketch_image_not_embedded: " + label)
+      None
+    }
+  }
+}
+
+///|
+/// 单层 Paint → Sketch fill JSON。渐变 stop alpha 写入每个 color 的 alpha，
+/// 每层 contextSettings.opacity 承载 paint alpha、blendMode 承载 blend。
+fn sk_paint_fill_json(
+  p : Paint,
+  tok : DesignTokens,
+  label : String,
+  images : Map[String, Bytes]?,
+  image_order : Array[String]?,
+  lossy : Array[String],
+) -> String {
+  let ctx = "{\"_class\":\"graphicsContextSettings\",\"blendMode\":" +
+    sk_blend_mode_of(p.blend).to_string() +
+    ",\"opacity\":" +
+    sk_num(p.alpha) +
+    "}"
+  match p.kind {
+    PaintSolid => {
+      let raw = tok.resolve_color(p.color)
+      "{\"_class\":\"fill\",\"isEnabled\":" +
+      (if p.enabled { "true" } else { "false" }) +
+      ",\"fillType\":0,\"color\":" +
+      sk_paint_color_json(raw, 1.0, lossy, label) +
+      ",\"contextSettings\":" +
+      ctx +
+      "}"
+    }
+    PaintLinear | PaintRadial => {
+      let stops : Array[String] = []
+      for st in p.stops.iter() {
+        stops.push(
+          "{\"_class\":\"gradientStop\",\"color\":" +
+          sk_paint_color_json(tok.resolve_color(st.color), st.alpha, lossy, label) +
+          ",\"position\":" +
+          sk_num(st.offset) +
+          "}",
+        )
+      }
+      let (from_x, from_y, to_x, to_y) = if paint_kind_eq(p.kind, PaintLinear) {
+        let rad = p.angle * 3.14159265 / 180.0
+        (
+          0.5 - 0.5 * @math.cos(rad),
+          0.5 - 0.5 * @math.sin(rad),
+          0.5 + 0.5 * @math.cos(rad),
+          0.5 + 0.5 * @math.sin(rad),
+        )
+      } else {
+        (p.cx, p.cy, p.cx + p.radius, p.cy)
+      }
+      "{\"_class\":\"fill\",\"isEnabled\":" +
+      (if p.enabled { "true" } else { "false" }) +
+      ",\"fillType\":1,\"gradient\":{\"_class\":\"gradient\",\"elipseLength\":0,\"from\":{\"_class\":\"point\",\"x\":" +
+      sk_num(from_x) +
+      ",\"y\":" +
+      sk_num(from_y) +
+      "},\"gradientType\":" +
+      (if paint_kind_eq(p.kind, PaintRadial) { "1" } else { "0" }) +
+      ",\"to\":{\"_class\":\"point\",\"x\":" +
+      sk_num(to_x) +
+      ",\"y\":" +
+      sk_num(to_y) +
+      "},\"stops\":[" +
+      stops.join(",") +
+      "]},\"contextSettings\":" +
+      ctx +
+      "}"
+    }
+    PaintImage => {
+      match
+        sk_paint_image_ref(
+          p.src,
+          label,
+          images,
+          image_order,
+          lossy,
+        ) {
+        Some(ref) =>
+          "{\"_class\":\"fill\",\"isEnabled\":" +
+          (if p.enabled { "true" } else { "false" }) +
+          ",\"fillType\":4,\"image\":" +
+          ref +
+          ",\"patternFillType\":" +
+          (match p.fit {
+            "tile" => "0"
+            "fill" => "1"
+            "fit" => "2"
+            _ => "3"
+          }) +
+          ",\"patternTileScale\":1,\"contextSettings\":" +
+          ctx +
+          "}"
+        None =>
+          "{\"_class\":\"fill\",\"isEnabled\":false,\"fillType\":0,\"color\":" +
+          sk_color_json("#EEEEEE") +
+          ",\"contextSettings\":" +
+          ctx +
+          "}"
+      }
+    }
+  }
+}
+
+///|
+fn sk_style_json(
+  style : NodeStyle,
+  warnings : Array[String],
+  lossy : Array[String],
+  label : String,
+  tokens~ : DesignTokens? = None,
+  images~ : Map[String, Bytes]? = None,
+  image_order~ : Array[String]? = None,
+) -> String {
+  let tok = match tokens {
+    Some(t) => t
+    None => DesignTokens::default()
+  }
+  let list = PaintList::parse_load(style.fill).resolve_tokens(tok)
   let fills : Array[String] = []
-  if style.fill != "none" && sk_hex_rgb(style.fill) is Some(_) {
+  for i in 0..<list.paints.length() {
+    let p = list.paints[i]
+    if paint_kind_eq(p.kind, PaintSolid) && p.color == "none" && p.legacy == "" {
+      continue
+    }
     fills.push(
-      "{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
-      sk_color_json(style.fill) +
-      ",\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":1}}",
+      sk_paint_fill_json(
+        p,
+        tok,
+        label + "#" + i.to_string(),
+        images,
+        image_order,
+        lossy,
+      ),
     )
-  } else if style.fill != "none" {
-    lossy.push("sketch_color_unmapped: " + label + " " + style.fill)
   }
   let borders : Array[String] = []
-  if style.stroke != "none" && style.stroke_width > 0.0 &&
-    sk_hex_rgb(style.stroke) is Some(_) {
-    borders.push(
-      "{\"_class\":\"border\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
-      sk_color_json(style.stroke) +
-      ",\"thickness\":" +
-      sk_num(style.stroke_width) +
-      ",\"position\":1}",
-    )
+  if style.stroke != "none" && style.stroke_width > 0.0 {
+    let stroke = tok.resolve_color(style.stroke)
+    if sk_hex_rgb(stroke) is Some(_) {
+      borders.push(
+        "{\"_class\":\"border\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+        sk_color_json(stroke) +
+        ",\"thickness\":" +
+        sk_num(style.stroke_width) +
+        ",\"position\":1}",
+      )
+    } else {
+      lossy.push("sketch_color_unmapped: " + label + " " + style.stroke)
+    }
   }
   if style.shadow != "none" {
     lossy.push("sketch_shadow_lossy: " + label + " " + style.shadow)
@@ -98,7 +322,19 @@ fn sk_paragraph_alignment(align : String) -> Int {
 }
 
 ///|
-fn sk_text_attrs_json(style : NodeStyle) -> String {
+fn sk_text_attrs_json(
+  style : NodeStyle,
+  tokens : DesignTokens,
+  lossy : Array[String],
+  label : String,
+) -> String {
+  let text_paints = PaintList::parse_load(style.text_color).resolve_tokens(tokens)
+  let text_vis = text_paints.visible()
+  if text_vis.length() > 1 ||
+    (text_vis.length() == 1 && !paint_kind_eq(text_vis[0].kind, PaintSolid)) {
+    lossy.push("sketch_text_color_gradient: " + label)
+  }
+  let text_hex = text_paints.representative_color()
   let bold = style.font_weight == "bold" || style.font_weight == "semibold"
   let italic = style.font_style == "italic"
   // font_style 必须随导出回写：detach 用 sk_export_node 物化子层，
@@ -122,7 +358,7 @@ fn sk_text_attrs_json(style : NodeStyle) -> String {
   "\",\"size\":" +
   sk_num(style.font_size) +
   "}},\"MSAttributedStringColorAttribute\":" +
-  sk_color_json(style.text_color) +
+  sk_paint_color_json(text_hex, 1.0, lossy, label) +
   ",\"paragraphStyle\":{\"_class\":\"paragraphStyle\",\"alignment\":" +
   sk_paragraph_alignment(style.text_align).to_string() +
   ",\"maximumLineHeight\":" +
@@ -153,8 +389,10 @@ fn sk_text_layer_json(
   uuid : String,
   frame : String,
   flow : String,
+  tokens : DesignTokens,
+  lossy : Array[String],
 ) -> String {
-  let attrs = sk_text_attrs_json(node.style)
+  let attrs = sk_text_attrs_json(node.style, tokens, lossy, node.name)
   let len = node.text.length()
   let attributed = "{\"_class\":\"attributedString\",\"string\":\"" +
     json_escape(node.text) +
@@ -306,7 +544,12 @@ fn sk_export_node(
   warnings : Array[String],
   lossy : Array[String],
   counters : Array[Int],
+  tokens~ : DesignTokens? = None,
 ) -> String {
+  let tok = match tokens {
+    Some(t) => t
+    None => DesignTokens::default()
+  }
   let node = match doc.nodes.get(id) {
     None =>
       return "{\"_class\":\"group\",\"do_objectID\":\"" +
@@ -341,7 +584,7 @@ fn sk_export_node(
     ",\"resizingConstraint\":63"
   match node.kind {
     Text =>
-      sk_text_layer_json(node, uuid, frame, flow)
+      sk_text_layer_json(node, uuid, frame, flow, tok, lossy)
     Image => {
       match sk_export_image_ref(
         node,
@@ -360,7 +603,7 @@ fn sk_export_node(
           ",\"image\":" +
           image_ref +
           ",\"fillReplacesImage\":false,\"style\":" +
-          sk_style_json(node.style, warnings, lossy, node.name) +
+          sk_style_json(node.style, warnings, lossy, node.name, tokens=Some(tok), images=Some(images), image_order=Some(image_order)) +
           tail +
           "}"
         None =>
@@ -377,6 +620,9 @@ fn sk_export_node(
             warnings,
             lossy,
             node.name,
+            tokens=Some(tok),
+            images=Some(images),
+            image_order=Some(image_order),
           ) +
           tail +
           "}"
@@ -392,7 +638,7 @@ fn sk_export_node(
       ",\"fixedRadius\":" +
       sk_num(node.style.corner_radius) +
       ",\"style\":" +
-      sk_style_json(node.style, warnings, lossy, node.name) +
+      sk_style_json(node.style, warnings, lossy, node.name, tokens=Some(tok), images=Some(images), image_order=Some(image_order)) +
       tail +
       "}"
     Group | Frame => {
@@ -413,6 +659,7 @@ fn sk_export_node(
             warnings,
             lossy,
             counters,
+            tokens=Some(tok),
           ),
         )
       }
@@ -436,7 +683,7 @@ fn sk_export_node(
       ",\"style\":" +
       // layerStyle/color override 允许任意目标，Group/Frame 的 fill/stroke/
       // opacity 必须在 detach/直接导出时落盘，否则会被静默丢弃。
-      sk_style_json(node.style, warnings, lossy, node.name) +
+      sk_style_json(node.style, warnings, lossy, node.name, tokens=Some(tok), images=Some(images), image_order=Some(image_order)) +
       ",\"layers\":[" +
       children.join(",") +
       "]" +
@@ -545,14 +792,22 @@ fn sk_export_artboard(
         warnings,
         lossy,
         counters,
+        tokens=Some(project.tokens),
       ),
     )
   }
-  let bg = if root.style.fill != "none" && sk_hex_rgb(root.style.fill) is Some(_) {
+  let root_paint = PaintList::parse_load(root.style.fill).resolve_tokens(project.tokens)
+  let root_vis = root_paint.visible()
+  let bg = if root_vis.length() == 1 &&
+    paint_kind_eq(root_vis[0].kind, PaintSolid) &&
+    sk_hex_rgb(root_vis[0].color) is Some(_) {
     ",\"hasBackgroundColor\":true,\"backgroundColor\":" +
-    sk_color_json(root.style.fill) +
+    sk_color_json(root_vis[0].color) +
     ",\"includeBackgroundColorInExport\":true"
   } else {
+    if root_vis.length() > 0 {
+      lossy.push("sketch_artboard_paint_unsupported: " + ab.name)
+    }
     ",\"hasBackgroundColor\":false,\"includeBackgroundColorInExport\":false"
   }
   let layer = "{\"_class\":\"artboard\",\"do_objectID\":\"" +

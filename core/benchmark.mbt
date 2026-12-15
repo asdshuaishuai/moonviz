@@ -55,7 +55,7 @@ pub fn Project::benchmark_artboard(
     Some(ab) => {
       let doc = ab.doc
       let layout = solve(doc)
-      let svg = render_svg(doc)
+      let svg = render_svg(doc, tokens=Some(self.tokens))
 
       // 统计节点
       let node_count = doc.nodes.length() - 1 // 减 root

@@ -933,21 +933,66 @@ fn Project::recolor_with(
     for nid in ab.doc.nodes.keys() {
       let _ = ab.doc.update_node(nid, fn(n) {
         let mut node = n
-        match
-          pick(n.style.fill, fn(role : String) -> Int32 {
-            role_rank_for_fill_ctx(n.component, role)
-          }) {
-          Some(role) =>
-            match target.colors.get(role) {
-              Some(v) => {
-                if v != n.style.fill {
-                  changed = changed + 1
+        // paint 栈逐 solid/stop 反查角色并替换为目标主题色；image/disabled
+        // 原样保留（不可着色），alpha/blend/offset 不丢。
+        let fill_list = PaintList::parse_load(n.style.fill)
+        let recolored : Array[Paint] = []
+        let mut fill_changed = false
+        for p in fill_list.paints.iter() {
+          if !p.enabled {
+            recolored.push(p)
+            continue
+          }
+          let stops : Array[PaintStop] = []
+          let color = if paint_kind_eq(p.kind, PaintSolid) && p.legacy == "" {
+            match
+              pick(p.color, fn(role : String) -> Int32 {
+                role_rank_for_fill_ctx(n.component, role)
+              }) {
+              Some(role) =>
+                match target.colors.get(role) {
+                  Some(v) => {
+                    if v != p.color {
+                      fill_changed = true
+                    }
+                    v
+                  }
+                  None => p.color
                 }
-                node = { ..node, style: { ..node.style, fill: v, }, }
-              }
-              None => ()
+              None => p.color
             }
-          None => ()
+          } else {
+            p.color
+          }
+          if paint_kind_eq(p.kind, PaintLinear) || paint_kind_eq(p.kind, PaintRadial) {
+            for st in p.stops.iter() {
+              let sc = match
+                pick(st.color, fn(role : String) -> Int32 {
+                  role_rank_for_fill_ctx(n.component, role)
+                }) {
+                Some(role) =>
+                  match target.colors.get(role) {
+                    Some(v) => {
+                      if v != st.color {
+                        fill_changed = true
+                      }
+                      v
+                    }
+                    None => st.color
+                  }
+                None => st.color
+              }
+              stops.push({ ..st, color: sc })
+            }
+          }
+          recolored.push({ ..p, color, stops })
+        }
+        if fill_changed {
+          changed = changed + 1
+          node = {
+            ..node,
+            style: { ..node.style, fill: PaintList::{ paints: recolored }.to_text() },
+          }
         }
         // 文字分派（第 6 轮升级）：语义色实底（primary/secondary/
         // secondary_container/error/warning/success）上的文字直派目标主题

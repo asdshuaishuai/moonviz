@@ -104,19 +104,22 @@ pub fn Project::generate_spec(
         match ab.doc.nodes.get(id) {
           Some(n) =>
             if id != "root" {
-              // fill
-              if n.style.fill != "none" && n.style.fill != "" {
-                let tn = match_token_color(tokens, n.style.fill)
-                sb.write_string(
-                  "| \{id} | fill | `\{n.style.fill}` | \{tn} |\n",
-                )
+              // fill：逐 solid/stop
+              let fill_entries = PaintList::parse_load(n.style.fill).color_entries(tokens)
+              for (c, _a) in fill_entries.iter() {
+                let tn = match_token_color(tokens, c)
+                sb.write_string("| \{id} | fill | `\{c}` | \{tn} |\n")
               }
-              // text_color
-              if n.style.text_color != "#111111" && n.style.text_color != "" {
-                let tn2 = match_token_color(tokens, n.style.text_color)
-                sb.write_string(
-                  "| \{id} | text | `\{n.style.text_color}` | \{tn2} |\n",
-                )
+              // text_color：默认 #111111 单实色不列
+              let text_entries = PaintList::parse_load(n.style.text_color).color_entries(tokens)
+              let skip_default = text_entries.length() == 1 &&
+                text_entries[0].0 == "#111111" &&
+                n.style.text_color == "#111111"
+              if !skip_default {
+                for (c, _a) in text_entries.iter() {
+                  let tn2 = match_token_color(tokens, c)
+                  sb.write_string("| \{id} | text | `\{c}` | \{tn2} |\n")
+                }
               }
             }
           None => ()

@@ -68,8 +68,8 @@ fn write_node_json(sb : StringBuilder, doc : Document, id : String) -> Unit {
         "\"component\":\"\{json_escape(n.component)}\"," +
         "\"width\":\{size_spec_json(n.width)},\"height\":\{size_spec_json(n.height)}," +
         "\"x\":\{pos_spec_json(n.x)},\"y\":\{pos_spec_json(n.y)},\"text\":\"\{json_escape(n.text)}\"," +
-        "\"constraint\":\"\{n.constraint}\"," +
-        "\"style\":{\"fill\":\"\{n.style.fill}\",\"stroke\":\"\{n.style.stroke}\",\"stroke_width\":\{n.style.stroke_width},\"corner_radius\":\{n.style.corner_radius},\"opacity\":\{n.style.opacity},\"font_size\":\{n.style.font_size},\"text_color\":\"\{n.style.text_color}\",\"font_weight\":\"\{n.style.font_weight}\",\"shadow\":\"\{n.style.shadow}\",\"rotate\":\{n.style.rotate},\"blur\":\{n.style.blur},\"blend\":\"\{n.style.blend}\",\"line_height\":\{n.style.line_height},\"tracking\":\{n.style.tracking},\"flip\":\"\{n.style.flip}\",\"text_align\":\"\{n.style.text_align}\",\"font_style\":\"\{n.style.font_style}\",\"stroke_dash\":\"\{n.style.stroke_dash}\",\"visible\":\{n.style.visible}},\"children\":[",
+        "\"constraint\":\"\{json_escape(n.constraint)}\"," +
+        "\"style\":{\"fill\":\"\{json_escape(n.style.fill)}\",\"stroke\":\"\{json_escape(n.style.stroke)}\",\"stroke_width\":\{n.style.stroke_width},\"corner_radius\":\{n.style.corner_radius},\"opacity\":\{n.style.opacity},\"font_size\":\{n.style.font_size},\"text_color\":\"\{json_escape(n.style.text_color)}\",\"font_weight\":\"\{json_escape(n.style.font_weight)}\",\"shadow\":\"\{json_escape(n.style.shadow)}\",\"rotate\":\{n.style.rotate},\"blur\":\{n.style.blur},\"blend\":\"\{json_escape(n.style.blend)}\",\"line_height\":\{n.style.line_height},\"tracking\":\{n.style.tracking},\"flip\":\"\{json_escape(n.style.flip)}\",\"text_align\":\"\{json_escape(n.style.text_align)}\",\"font_style\":\"\{json_escape(n.style.font_style)}\",\"stroke_dash\":\"\{json_escape(n.style.stroke_dash)}\",\"visible\":\{n.style.visible}},\"children\":[",
       )
       for i in 0..<n.children.length() {
         if i > 0 {

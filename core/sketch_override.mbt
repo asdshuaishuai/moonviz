@@ -910,6 +910,111 @@ fn sk_shared_lookup(
 }
 
 ///|
+/// 共享样式 fills → canonical paint-list（无归档上下文：图案降级并记 partial）。
+fn sk_shared_paint_list(value : @json.Json, partial : Array[Bool]) -> String {
+  let paints : Array[Paint] = []
+  for fill in sk_jarr(value, "fills").iter() {
+    let enabled = sk_jbool(fill, "isEnabled", fallback=true)
+    let ft = sk_jnum(fill, "fillType", fallback=0.0)
+    let ctx = match sk_jobj(fill, "contextSettings") {
+      Some(c) => c
+      None => @json.Json::null()
+    }
+    let alpha = sk_clamp01(sk_jnum(ctx, "opacity", fallback=1.0))
+    let blend = match sk_blend_name(sk_jnum(ctx, "blendMode", fallback=0.0)) {
+      Some(b) => b
+      None => {
+        partial[0] = true
+        "normal"
+      }
+    }
+    if ft == 0.0 {
+      match fill.value("color") {
+        Some(c) =>
+          paints.push({
+            kind: PaintSolid,
+            enabled,
+            color: sk_color_hex(c),
+            stops: [],
+            angle: 0.0,
+            cx: 0.0,
+            cy: 0.0,
+            radius: 0.0,
+            fit: "",
+            src: "",
+            alpha: alpha * sk_color_alpha(c),
+            blend,
+            legacy: "",
+          })
+        None => partial[0] = true
+      }
+    } else if ft == 1.0 {
+      match sk_jobj(fill, "gradient") {
+        Some(g) => {
+          let raw_stops = sk_jarr(g, "stops")
+          let stops : Array[PaintStop] = []
+          for st in raw_stops.iter() {
+            match st.value("color") {
+              Some(c) =>
+                stops.push({
+                  offset: sk_clamp01(sk_jnum(st, "position", fallback=0.0)),
+                  color: sk_color_hex(c),
+                  alpha: sk_color_alpha(c),
+                })
+              None => ()
+            }
+          }
+          if stops.length() < 2 {
+            // 单 stop 不能构成可解析渐变；与直接导入的 single_stop 同一口径。
+            partial[0] = true
+          } else {
+            let gtype = sk_jnum(g, "gradientType", fallback=0.0).to_int()
+            if gtype == 2 || gtype == 3 {
+              partial[0] = true
+            }
+            let from = match sk_jobj(g, "from") {
+              Some(v) => v
+              None => @json.Json::null()
+            }
+            let to = match sk_jobj(g, "to") {
+              Some(v) => v
+              None => @json.Json::null()
+            }
+            let fx = sk_jnum(from, "x", fallback=0.0)
+            let fy = sk_jnum(from, "y", fallback=0.0)
+            let tx = sk_jnum(to, "x", fallback=1.0)
+            let ty = sk_jnum(to, "y", fallback=0.0)
+            let dx = tx - fx
+            let dy = ty - fy
+            let radius = Double::sqrt(dx * dx + dy * dy)
+            paints.push({
+              kind: if gtype == 1 { PaintRadial } else { PaintLinear },
+              enabled,
+              color: "",
+              stops,
+              angle: sk_gradient_angle(from, to),
+              cx: fx,
+              cy: fy,
+              radius: if radius > 0.0 { radius } else { 0.5 },
+              fit: "",
+              src: "",
+              alpha,
+              blend,
+              legacy: "",
+            })
+          }
+        }
+        None => partial[0] = true
+      }
+    } else {
+      // 图案需要归档图片：共享样式的 pattern 记 partial 并跳过。
+      partial[0] = true
+    }
+  }
+  PaintList::{ paints }.to_text()
+}
+
+///|
 /// shared layer style → `style_*` 字段。返回 (applied, partial)。
 /// Sketch 共享样式语义：`fills`/`borders` 数组存在即整体替换（空数组 =
 /// 无填充/无描边），键缺席才保留原值。填充 alpha 并入节点 opacity；
@@ -945,26 +1050,23 @@ fn sk_shared_layer_fields(
     }
     enabled_fills = enabled_fills + 1
     let ft = sk_jnum(fill, "fillType", fallback=0.0)
-    if ft == 1.0 || ft == 4.0 || fill.value("gradient") is Some(_) {
+    if ft == 4.0 {
       partial = true
     }
   }
   if fill_blend {
-    partial = true
-  }
-  if enabled_fills > 1 {
-    partial = true
+    // 每层 blend 已进 paint 栈，不再降级。
   }
   if fills_present {
     if enabled_fills == 0 {
       out.style_fill = Some("none")
       applied = true
     } else {
-      let fill_hex = sk_fill_hex(value)
-      // 图案/渐变没有可读颜色时同样落到 none，并记 partial。
-      out.style_fill = Some(fill_hex)
+      let flag = [false]
+      let fill_text = sk_shared_paint_list(value, flag)
+      out.style_fill = Some(fill_text)
       applied = true
-      if fill_hex == "none" {
+      if flag[0] {
         partial = true
       }
     }
@@ -1005,11 +1107,7 @@ fn sk_shared_layer_fields(
       }
     }
   }
-  let fill_alpha = sk_fill_alpha(value)
-  // fill alpha 无法逐 paint 表达：并入节点 opacity 会同时影响边框。
-  if fill_alpha != 1.0 && enabled_borders > 0 {
-    partial = true
-  }
+  // fill alpha 已进 paint 栈，不再并入节点 opacity。
   match sk_jobj(value, "contextSettings") {
     Some(ctx) => {
       let op = match ctx.value("opacity") {
@@ -1023,7 +1121,7 @@ fn sk_shared_layer_fields(
           }
         None => 1.0
       }
-      out.style_opacity = Some(sk_clamp01(op * fill_alpha, fallback=1.0))
+      out.style_opacity = Some(sk_clamp01(op, fallback=1.0))
       applied = true
       if sk_jnum(ctx, "blendMode", fallback=0.0) != 0.0 {
         partial = true
@@ -1032,10 +1130,7 @@ fn sk_shared_layer_fields(
     None =>
       // 无 contextSettings 但 fill 自带 alpha：仍要落 opacity，否则半透明
       // 填充会被静默导入为不透明。
-      if fill_alpha != 1.0 {
-        out.style_opacity = Some(sk_clamp01(fill_alpha, fallback=1.0))
-        applied = true
-      }
+      ()
   }
   for shadow in sk_jarr(value, "shadows").iter() {
     if sk_jbool(shadow, "isEnabled", fallback=true) {

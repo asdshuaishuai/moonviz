@@ -154,6 +154,11 @@ Node properties (`update <ab> <node> k=v ...`):
 shadow rotate blur blend line tracking constraint align italic dash visible
 layout gap justify padding width_mode height_mode x_mode y_mode name`
 
+`fill` is a canonical paint-list: `paint (';' paint)*` (bottom→top), with
+`none | #hex['*'alpha]['~'blend] | linear:stop(:stop)+['@'angle] | radial:stop(:stop)+['@'cx':'cy':'radius] | image:tile|fill|fit|stretch:<url>`;
+`!` disables a layer. Invalid new syntax returns `paint_invalid`; state
+fill/text_color only accepts one solid and rejects multi/gradient/image.
+
 - `align` `left|center|right`; `italic true|false`; `dash solid|dashed|dotted`
 - `visible false` hides the subtree without deleting it — it also stops
   rendering *and* hit-testing, so hidden nodes cannot be tapped

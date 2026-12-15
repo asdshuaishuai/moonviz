@@ -167,6 +167,219 @@ fn sk_clamp01(v : Double, fallback~ : Double = 1.0) -> Double {
 }
 
 ///|
+/// Sketch blendMode → canonical blend 名。16/17（plus/unknown）返回 None。
+fn sk_blend_name(mode : Double) -> String? {
+  match mode.to_int() {
+    0 => Some("normal")
+    1 => Some("darken")
+    2 => Some("multiply")
+    3 => Some("color-burn")
+    4 => Some("lighten")
+    5 => Some("screen")
+    6 => Some("color-dodge")
+    7 => Some("overlay")
+    8 => Some("soft-light")
+    9 => Some("hard-light")
+    10 => Some("difference")
+    11 => Some("exclusion")
+    12 => Some("hue")
+    13 => Some("saturation")
+    14 => Some("color")
+    15 => Some("luminosity")
+    _ => None
+  }
+}
+
+///|
+/// 渐变 from/to（Sketch 单位空间）→ 线性角度（度）。
+fn sk_gradient_angle(from : @json.Json, to : @json.Json) -> Double {
+  let fx = sk_jnum(from, "x", fallback=0.0)
+  let fy = sk_jnum(from, "y", fallback=0.0)
+  let tx = sk_jnum(to, "x", fallback=1.0)
+  let ty = sk_jnum(to, "y", fallback=0.0)
+  let dx = tx - fx
+  let dy = ty - fy
+  if dx == 0.0 && dy == 0.0 {
+    return 90.0
+  }
+  let pi = 3.141592653589793
+  let mut deg = @math.atan2(dy, dx) * 180.0 / pi
+  while deg < 0.0 {
+    deg = deg + 360.0
+  }
+  while deg >= 360.0 {
+    deg = deg - 360.0
+  }
+  deg
+}
+
+///|
+/// fills[] → canonical paint-list。顺序/disabled/每层
+/// contextSettings.opacity+blendMode/gradient stops/pattern image 全量映射；
+/// 角向/噪声/pattern transform 走 lossy 键。
+fn sk_paint_list(
+  style : @json.Json,
+  archive : SketchArchive,
+  warnings : Array[String],
+  lossy : Array[String],
+  name : String,
+) -> String {
+  let paints : Array[Paint] = []
+  for fill in sk_jarr(style, "fills").iter() {
+    let enabled = sk_jbool(fill, "isEnabled", fallback=true)
+    let ft = sk_jnum(fill, "fillType", fallback=0.0)
+    let ctx = match sk_jobj(fill, "contextSettings") {
+      Some(c) => c
+      None => @json.Json::null()
+    }
+    let paint_alpha = sk_clamp01(sk_jnum(ctx, "opacity", fallback=1.0))
+    let blend = match sk_blend_name(sk_jnum(ctx, "blendMode", fallback=0.0)) {
+      Some(b) => b
+      None => {
+        lossy.push("sketch_blend_unsupported: " + name)
+        "normal"
+      }
+    }
+    if ft == 0.0 {
+      match fill.value("color") {
+        Some(c) =>
+          paints.push({
+            kind: PaintSolid,
+            enabled,
+            color: sk_color_hex(c),
+            stops: [],
+            angle: 0.0,
+            cx: 0.0,
+            cy: 0.0,
+            radius: 0.0,
+            fit: "",
+            src: "",
+            alpha: paint_alpha * sk_color_alpha(c),
+            blend,
+            legacy: "",
+          })
+        None => lossy.push("sketch_fill_unknown: " + name)
+      }
+    } else if ft == 1.0 {
+      let g = match sk_jobj(fill, "gradient") {
+        Some(g) => g
+        None => {
+          lossy.push("sketch_gradient_empty: " + name)
+          continue
+        }
+      }
+      let raw_stops = sk_jarr(g, "stops")
+      if raw_stops.length() == 0 {
+        lossy.push("sketch_gradient_empty: " + name)
+        continue
+      }
+      if raw_stops.length() < 2 {
+        lossy.push("sketch_gradient_single_stop: " + name)
+        continue
+      }
+      let stops : Array[PaintStop] = []
+      for st in raw_stops.iter() {
+        match st.value("color") {
+          Some(c) =>
+            stops.push({
+              offset: sk_clamp01(sk_jnum(st, "position", fallback=0.0)),
+              color: sk_color_hex(c),
+              alpha: sk_color_alpha(c),
+            })
+          None => ()
+        }
+      }
+      if stops.length() == 0 {
+        lossy.push("sketch_gradient_empty: " + name)
+        continue
+      }
+      let gtype = sk_jnum(g, "gradientType", fallback=0.0).to_int()
+      let kind = if gtype == 1 { PaintRadial } else { PaintLinear }
+      if gtype == 2 || gtype == 3 {
+        lossy.push("sketch_gradient_angular: " + name)
+      }
+      let from = match sk_jobj(g, "from") {
+        Some(v) => v
+        None => @json.Json::null()
+      }
+      let to = match sk_jobj(g, "to") {
+        Some(v) => v
+        None => @json.Json::null()
+      }
+      let angle = sk_gradient_angle(from, to)
+      let fx = sk_jnum(from, "x", fallback=0.0)
+      let fy = sk_jnum(from, "y", fallback=0.0)
+      let tx = sk_jnum(to, "x", fallback=1.0)
+      let ty = sk_jnum(to, "y", fallback=0.0)
+      let dx = tx - fx
+      let dy = ty - fy
+      let radius = Double::sqrt(dx * dx + dy * dy)
+      paints.push({
+        kind,
+        enabled,
+        color: "",
+        stops,
+        angle,
+        cx: fx,
+        cy: fy,
+        radius: if radius > 0.0 { radius } else { 0.5 },
+        fit: "",
+        src: "",
+        alpha: paint_alpha,
+        blend,
+        legacy: "",
+      })
+    } else if ft == 4.0 {
+      let fit = match sk_jnum(fill, "patternFillType", fallback=0.0).to_int() {
+        0 => "tile"
+        1 => "fill"
+        2 => "fit"
+        3 => "stretch"
+        _ => "fill"
+      }
+      if sk_jnum(fill, "patternTileScale", fallback=1.0) != 1.0 {
+        lossy.push("sketch_pattern_transform: " + name)
+      }
+      let ref = match sk_jobj(fill, "image") {
+        Some(img) => sk_jstr(img, "_ref")
+        None => ""
+      }
+      if ref == "" {
+        lossy.push("sketch_pattern_image_missing: " + name)
+      } else {
+        match sk_image_data_url(archive, ref) {
+          Some(data) =>
+            paints.push({
+              kind: PaintImage,
+              enabled,
+              color: "",
+              stops: [],
+              angle: 0.0,
+              cx: 0.0,
+              cy: 0.0,
+              radius: 0.0,
+              fit,
+              src: data,
+              alpha: paint_alpha,
+              blend,
+              legacy: "",
+            })
+          None => {
+            warnings.push("sketch_image_missing: " + ref)
+            lossy.push("sketch_pattern_image_missing: " + name)
+          }
+        }
+      }
+    } else if ft == 5.0 {
+      lossy.push("sketch_noise_fill: " + name)
+    } else {
+      lossy.push("sketch_fill_unknown: " + name)
+    }
+  }
+  PaintList::{ paints }.to_text()
+}
+
+///|
 /// 样式里第一个启用的实色填充；渐变取第一个 stop。找不到返回 "none"。
 fn sk_fill_hex(style : @json.Json) -> String {
   for fill in sk_jarr(style, "fills").iter() {
@@ -238,18 +451,25 @@ fn sk_border(style : @json.Json) -> (String, Double) {
 }
 
 ///|
-fn sk_layer_style(layer : @json.Json) -> NodeStyle {
+fn sk_layer_style(
+  layer : @json.Json,
+  archive : SketchArchive,
+  warnings : Array[String],
+  lossy : Array[String],
+  name : String,
+) -> NodeStyle {
   let style = match sk_jobj(layer, "style") {
     Some(s) => s
     None => @json.Json::null()
   }
-  let fill = sk_fill_hex(style)
+  let fill = sk_paint_list(style, archive, warnings, lossy, name)
   let (stroke, stroke_w) = sk_border(style)
   let ctx = match sk_jobj(style, "contextSettings") {
     Some(c) => c
     None => @json.Json::null()
   }
-  let opacity = sk_jnum(ctx, "opacity", fallback=1.0) * sk_fill_alpha(style)
+  // 节点 opacity 只来自 contextSettings；fill 每层 alpha 在 paint 栈内。
+  let opacity = sk_jnum(ctx, "opacity", fallback=1.0)
   let opacity = if opacity < 0.0 {
     0.0
   } else if opacity > 1.0 {

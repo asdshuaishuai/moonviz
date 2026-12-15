@@ -281,15 +281,15 @@ pub fn Project::suggest_improvements(
       for id in ab.doc.nodes.keys() {
         match ab.doc.nodes.get(id) {
           Some(n) =>
-            if n.style.fill != "none" &&
-              n.style.fill != "" &&
-              !is_token_color(tokens, n.style.fill) {
-              match find_nearest_token_color(tokens, n.style.fill) {
-                Some((token_name, _hex)) =>
-                  suggestions.push(
-                    "{\"category\":\"consistency\",\"severity\":\"low\",\"description\":\"硬编码颜色接近令牌\",\"fix_command\":\"替换为令牌 \{token_name}\"}",
-                  )
-                None => ()
+            for (c, _a) in PaintList::parse_load(n.style.fill).color_entries(tokens).iter() {
+              if !is_token_color(tokens, c) {
+                match find_nearest_token_color(tokens, c) {
+                  Some((token_name, _hex)) =>
+                    suggestions.push(
+                      "{\"category\":\"consistency\",\"severity\":\"low\",\"description\":\"硬编码颜色接近令牌\",\"fix_command\":\"替换为令牌 \{token_name}\"}",
+                    )
+                  None => ()
+                }
               }
             }
           None => ()
@@ -353,9 +353,9 @@ pub fn Project::design_quality_score(
       for id in doc.nodes.keys() {
         match doc.nodes.get(id) {
           Some(n) =>
-            if n.style.fill != "none" && n.style.fill != "" {
+            for (c, _a) in PaintList::parse_load(n.style.fill).color_entries(self.tokens).iter() {
               total_colors = total_colors + 1
-              if is_token_color(self.tokens, n.style.fill) {
+              if is_token_color(self.tokens, c) {
                 token_colors = token_colors + 1
               }
             }

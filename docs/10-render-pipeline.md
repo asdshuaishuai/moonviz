@@ -2,7 +2,7 @@
 
 > 本文是 MoonViz 引擎"如何把一份 `.mbt.md` 变成像素"的完整技术文档：从声明解析、场景图、布局求解、谓词验证到三个渲染后端（SVG / PNG / 终端 ANSI）的全部实现细节，以及支撑它们的技术栈与二进制分发策略。
 >
-> 对应源码：`decl/mbt.mbt` · `core/{node,layout,predicates,policy,svg,runtime}.mbt` · `playground/{render2,png,deflate,canvas}.mbt`
+> 对应源码：`decl/mbt.mbt` · `core/{node,paint,layout,predicates,policy,svg,runtime}.mbt` · `playground/{render2,png,deflate,canvas}.mbt`
 
 ---
 
@@ -51,7 +51,7 @@ SolvedLayout（每个节点的画布绝对矩形 Rect + 求解失败清单）
 ### 2.1 场景图模型（core/node.mbt）
 
 - `Document`：根节点 + 节点表（id → `Node`）+ 交互流；
-- `Node`：结构字段（id、kind、容器子序）+ `Style`（fill/stroke/radius/opacity/font_size/text_color/font_weight/shadow/rotate/blur/blend/line_height/tracking/flip/constraint…）；
+- `Node`：结构字段（id、kind、容器子序）+ `Style`（`fill`/`text_color` 是 canonical paint-list 字符串；其余字段为 stroke/radius/opacity/font_size/font_weight/shadow/rotate/blur/blend/line_height/tracking/flip/constraint…）。`fill := paint (';' paint)*`，每层可带 `*alpha` / `~blend` / `!disabled`，渐变支持 N stop，图片用 `image:fit:url`；`core/paint.mbt` 是唯一解析点；
 - **尺寸规格 `SizeSpec`**：`Fixed(Double)` 定值 / `Fill` 占满可用主轴空间 / `Hug` 包裹内容（v1 仅 Text 支持 Hug）；
 - **位置规格 `PosSpec`**：`Fixed(Double)` 定值（相对父容器）；
 - **对齐**：主轴对齐决定无 Fill 子项时剩余空间的分配。
@@ -64,7 +64,7 @@ solve(doc) → SolvedLayout { rects: Map[id, Rect], failures: [SolveFailure] }
 
 - **第一遍（尺寸）**：自根向下递归——容器先按自身规格确定尺寸，再把可用主轴空间分配给子项（Fill 展开吸满、Hug 先测内容、Fixed 取定值）；
 - **第二遍（位置）**：按子序与对齐规则落位，输出**画布绝对坐标矩形**；
-- **失败 ≠ 崩溃**：求解器永远产出有限矩形。解不开的约束（根缺失、引用不存在节点、容器负剩余空间 `NegativeResidual`、不支持规格组合 `UnsupportedSpec`）记入 `failures`，交由谓词层定级。这个接口刻意稳定——未来可以把实现替换为 Cassowary / SRT 求解器而不影响验证协议与渲染层。
+- **失败 ≠ 崩溃**：求解器永远产出有限矩形。解不开的约束（根缺失、引用不存在节点、容器负剩余空间 `NegativeResidual`、不支持规格组合 `UnsupportedSpec`）记入 `failures`，交由谓词层定级。这个接口刻意稳定——实现可替换为 Cassowary / SRT 求解器而不影响验证协议与渲染层。
 
 ### 2.3 谓词验证与双 Gate（core/predicates.mbt + policy.mbt）
 
@@ -87,9 +87,9 @@ solve(doc) → SolvedLayout { rects: Map[id, Rect], failures: [SolveFailure] }
 
 1. `<svg>` 根，`width/height/viewBox` 取根矩形（即画布尺寸），浅底衬色；
 2. `<style>` 内嵌**系统字体栈**：`-apple-system,'SF Pro Text','PingFang SC','Segoe UI',Roboto,sans-serif`——不嵌入字体文件，宿主平台字体直接生效；
-3. `<defs>` 渐变：paint 语法 `linear:#a:#b@deg` / `radial:#a:#b` 在 `collect_gradients` 中收集展开为 `<linearGradient>/<radialGradient>`，节点以 `url(#id)` 引用；
+3. `<defs>` paint：`fill` 是 canonical paint-list（`paint (';' paint)*`）——solid / N-stop `linear:`/`radial:` / `image:`（tile/fill/fit/stretch）/ 每层 alpha·blend / `!` disabled。`collect_paint_defs` 为每个可见渐变层生成 `<linearGradient>/<radialGradient>`（N 个 `<stop>`，per-stop alpha 写 `stop-opacity`），image tile 生成 `<pattern>`；节点以 `url(#id)` 引用。多 paint 节点用合成 `<g>`（opacity/filter/transform 各一次，层序 bottom→top，stroke 置顶；有 blend 时 `isolation:isolate` + `mix-blend-mode`）。单 paint 且为旧 2-stop/实底时沿用旧路径，保证字节稳定；
 4. `<defs>` **elevation 阴影令牌**：`e1/e2/e3` 三档 `feDropShadow`（dy 1/4/14，stdDeviation 2/10/28，不透明度 0.07/0.10/0.16）——Material 风格高度系统，节点按 shadow 令牌引用；
-5. 节点树序 emit：容器先画、子节点覆盖；圆角矩形、文本（单行居中 baseline = `y + (h + font_size*0.7)/2`；多行按 `line_height * font_size` 行距推进首 baseline `y + font_size`，字距 `letter-spacing = tracking * font_size`）、描边、透明度、旋转/模糊/混合模式按样式映射 SVG 属性；文本经 `xml_escape`。容器 opacity 写在外层 `<g>`（作用于整棵子树，Group/Frame 不在自身 rect 重复写）；Image 的 opacity 由内层 `<g>` 包裹 `<image>`/占位；Rect/Text 保持元素级 `opacity`。React 导出（`react_style`）在 `opacity != 1` 时输出同名属性，使容器与 bitmap 在三渲染面一致。
+5. 节点树序 emit：容器先画、子节点覆盖；圆角矩形、文本（单行居中 baseline = `y + (h + font_size*0.7)/2`；多行按 `line_height * font_size` 行距推进首 baseline `y + font_size`，字距 `letter-spacing = tracking * font_size`）、描边、透明度、旋转/模糊/混合模式按样式映射 SVG 属性；文本经 `xml_escape`。容器 opacity 写在外层 `<g>`（作用于整棵子树，Group/Frame 不在自身 rect 重复写）；Image 的 opacity 由内层 `<g>` 包裹 `<image>`/占位；Rect/Text 保持元素级 `opacity`。React 导出（`react_style`）分两条路径：单 paint 且 `alpha=1`/`blend=normal` 时单元素输出（实底 `background:'#hex'`，单渐变 `backgroundImage:linear/radial-gradient(...)`）；多 paint 或任一层为 image/`alpha≠1`/`blend≠normal` 时走 `write_react_paint_layers`，每层一个绝对定位 `<div>`（独立 `background`/`backgroundImage`、`opacity`、`mixBlendMode`，图片层带 `backgroundSize`/`backgroundRepeat`），外层 `isolation:'isolate'` 限定混合范围；文字渐变用 `color:'transparent'` + `backgroundImage` + `backgroundClip:text`，不再输出非法 `color:'linear:…'`；`opacity != 1` 时输出同名属性，使容器与 bitmap 在三渲染面一致。PNG/终端的 `RenderPlan` 仍是单 `CmdRect`，用 `PaintList::representative_color()` 平面降级（非 Goal：不做渐变光栅化）。
 
 SVG 是 Studio 画布、ddpView 查看器、`export-svg`、WASM SDK（`render_mbt`）的共同输出格式。
 
@@ -104,6 +104,7 @@ Document → solve() → 高分辨率 RGBA 帧缓冲（2x 超采样）
 
 - **帧缓冲 `HiResBuf`**：`FixedArray[Int]`（ARGB），尺寸 = 输出尺寸 × 超采样率（固定 ss=2），即像素密度 2 的内部画布；
 - **几何扫描**：圆角矩形扫描线填充（含每角半径）、描边；容器树序绘制、子覆盖父；
+- **填充边界**：paint 栈只取 `PaintList::representative_color()`（首个可见层的代表色）做平面填充，不做渐变光栅化、多 paint 合成或层 blend——SVG/React 才是 paint 栈的完整表达面；
 - **抗锯齿**：在 2x 缓冲上光栅化，再 2×2 盒式滤波 downscale——边缘平滑、圆角柔和；
 - **文字**：内置 5×7 位图字体，支持节点文本标注（终端外预览无字体依赖的关键）；
 - **压缩 `deflate.mbt`**：纯 MoonBit 的 DEFLATE fixed-Huffman 实现（vendored from mizchi/zlib，Apache-2.0），`png_encode_deflate` 输出的 PNG 比 store-mode 小 **5–20 倍**；
@@ -117,7 +118,7 @@ REPL / CLI 内的即时预览，同样纯 MoonBit（wasm-gc / native / js 三目
 
 - **`Camera`**：视口平移/缩放（`pan_x/pan_y/zoom`），维护屏幕字符坐标 ↔ 世界像素坐标变换（行高 = 列宽 2 倍）；
 - **`ScreenBuf`**：字符栅格，每格 = 字符 + ANSI 真彩前缀（24-bit SGR）；
-- **`draw_document`**：树序把 Document 画进栅格（容器先画、子覆盖）；
+- **`draw_document`**：树序把 Document 画进栅格（容器先画、子覆盖）；填充同样只取 `representative_color()`（终端只表达平面色，不合成 paint 栈）；
 - **`pick_at`**：屏幕 → 世界 → 最上层节点命中，支撑终端画布里的拖拽编辑（拖拽坐标经相机逆变换后走 `handle_human` 会话协议）。
 
 ### 3.4 RenderPlan：后端无关显示列表（core/runtime.mbt）
@@ -183,7 +184,7 @@ frontmatter `flows` 表 + `flow` 命令维护的边（`from / to / trigger`，tr
 MoonBit 语言仍在快速演进，确实存在 minor 版本间行为差异的现实风险。对策按层次：
 
 1. **消费者层（最有效）**：预编译二进制与 WASM 产物一经发布即是**冻结快照**——下游永远运行发布时的编译结果，工具链后续任何破坏性变更都不影响已分发产物。这是把"语言不确定性"隔离在构建时的根本手段。
-2. **构建层 pin**：`moon.mod` 声明模块版本；CI（`.github/workflows/binaries.yml`）安装固定版本的 moon 工具链——升级工具链是**显式 PR 行为**，配套 `moon test`（142 项）与 CLI/MCP 冒烟测试，不匹配直接挡在 CI。
+2. **构建层**：`moon.mod` 声明模块版本；CI（`.github/workflows/binaries.yml`）安装**最新** moon（历史锁定版本会从下载 CDN 下架），工具链升级由 `ci.yml` 的全量 `moon test` 与 `binaries.yml` 的 CLI/MCP 冒烟测试兜底，不匹配直接挡在 CI。
 3. **本地层**：`moon upgrade` 可安装/回滚指定版本；`_build/` 全量产物可随时用 `moon build --release --target native all` 重建并比对。
 4. **架构层兜底**：即使求解器/标准库发生破坏性迭代，`SolvedLayout`、`GateDecision`、`RenderPlan` 等引擎对外协议刻意保持稳定（求解器甚至预留了替换为 Cassowary 的接口）——协议稳定性不依赖语言版本。
 5. **逃生门**：DDP 编解码已示范了"非 MoonBit 组件独立进程化"的路线；极端情况下任何组件都可按此模式替换而不动事实源格式。

@@ -188,6 +188,14 @@ Node properties (`update <ab> <node> k=v ...`):
 shadow rotate blur blend line tracking constraint align italic dash visible
 layout gap justify padding width_mode height_mode x_mode y_mode name`
 
+`fill` is a canonical paint-list: `paint (';' paint)*` (bottom→top), where each
+paint is `none | #hex['*'alpha]['~'blend] | linear:stop(:stop)+['@'angle]['~'blend]['*'alpha] | radial:stop(:stop)+['@'cx':'cy':'radius] | image:tile|fill|fit|stretch:<url>`;
+`!` disables a paint; stop is `#hex['*'alpha]['^'offset]`. Image URLs are
+percent-encoded (`; + , * ~ @ ^` etc.) and only `http(s)`/`data:image/` are
+accepted. Invalid new syntax returns `paint_invalid`; state `fill`/`text_color`
+only accepts one solid (`none` or `#hex`/token) and rejects multi/gradient/image
+with `state_paint_unsupported`/`state_paint_multi_unsupported`.
+
 - `align` `left|center|right`; `italic true|false`; `dash solid|dashed|dotted`
 - `visible false` hides the subtree without deleting it — it also stops
   rendering *and* hit-testing, so hidden nodes cannot be tapped

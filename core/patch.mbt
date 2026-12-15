@@ -140,6 +140,15 @@ fn apply_inner(
 fn apply_op(doc : Document, op : Op) -> Result[Unit, PatchError] {
   match op {
     InsertNode(node, parent_id) => {
+      // 新节点 fill 必须能严格解析；非法 paint 在插入前拒绝（不留半状态）
+      let node = match paint_canonical(node.style.fill) {
+        Ok(c) => { ..node, style: { ..node.style, fill: c } }
+        Err(e) => return Err(HierarchyError(e))
+      }
+      let node = match paint_canonical(node.style.text_color) {
+        Ok(c) => { ..node, style: { ..node.style, text_color: c } }
+        Err(e) => return Err(HierarchyError(e))
+      }
       if doc.has(node.id) {
         return Err(DuplicateId(node.id))
       }
@@ -152,7 +161,24 @@ fn apply_op(doc : Document, op : Op) -> Result[Unit, PatchError] {
         Err(HierarchyError("插入失败"))
       }
     }
-    UpdateNode(id, p) =>
+    UpdateNode(id, p) => {
+      // fill 先严格解析并规范化为 canonical；非法直接拒绝
+      let p = match p.fill {
+        None => p
+        Some(v) =>
+          match paint_canonical(v) {
+            Ok(c) => { ..p, fill: Some(c) }
+            Err(e) => return Err(HierarchyError(e))
+          }
+      }
+      let p = match p.text_color {
+        None => p
+        Some(v) =>
+          match paint_canonical(v) {
+            Ok(c) => { ..p, text_color: Some(c) }
+            Err(e) => return Err(HierarchyError(e))
+          }
+      }
       match doc.nodes.get(id) {
         None => Err(UnknownNode(id))
         Some(_) => {
@@ -160,6 +186,7 @@ fn apply_op(doc : Document, op : Op) -> Result[Unit, PatchError] {
           Ok(())
         }
       }
+    }
     MoveNode(id, new_parent) => {
       if !doc.has(id) {
         return Err(UnknownNode(id))

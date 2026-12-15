@@ -159,9 +159,10 @@ pub fn DesignTokens::resolve_motion(
 /// 将节点样式中的令牌引用解析为具体值（就地修改）
 pub fn DesignTokens::apply_to_node(self : DesignTokens, node : Node) -> Node {
   let style = node.style
-  let resolved_fill = self.resolve_color(style.fill)
+  // fill/text_color 是 paint-list：逐层/逐 stop 解析令牌；stroke 仍是单色。
+  let resolved_fill = self.resolve_paint(style.fill)
   let resolved_stroke = self.resolve_color(style.stroke)
-  let resolved_text_color = self.resolve_color(style.text_color)
+  let resolved_text_color = self.resolve_paint(style.text_color)
   // 圆角：如果值恰好等于某个令牌值，保持数值（不反查令牌）
   {
     ..node,

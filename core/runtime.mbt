@@ -580,14 +580,15 @@ fn rt_walk(
               r.y + r.height * 0.7,
               n.text,
               n.style.font_size,
-              n.style.text_color,
+              PaintList::parse_load(n.style.text_color).representative_color(),
             ),
           )
         _ => {
-          let fill = if n.style.fill == "none" {
+          let paints = PaintList::parse_load(n.style.fill)
+          let fill = if !paints.has_visible() {
             "transparent"
           } else {
-            n.style.fill
+            paints.representative_color()
           }
           plan.commands.push(
             CmdRect(r.x, r.y, r.width, r.height, fill, n.style.corner_radius),
@@ -599,7 +600,7 @@ fn rt_walk(
                 r.y + r.height * 0.6,
                 n.text,
                 n.style.font_size,
-                n.style.text_color,
+                PaintList::parse_load(n.style.text_color).representative_color(),
               ),
             )
           }

@@ -302,10 +302,11 @@ fn walk_png(
       match layout.rect_of(id) {
         None => ()
         Some(r) => {
-          let fill_hex : String = if n.style.fill == "none" {
+          let paints = @core.PaintList::parse_load(n.style.fill)
+          let fill_hex : String = if !paints.has_visible() {
             "#FFFFFF"
           } else {
-            n.style.fill
+            paints.representative_color()
           }
           fill_rect_rgba(
             buf,

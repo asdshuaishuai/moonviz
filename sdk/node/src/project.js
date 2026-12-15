@@ -46,7 +46,11 @@ export class Project {
 
   // ---- 元素 ----
 
-  /** 更新节点属性：props 为 { text, fill, x, y, w, h, radius, opacity, tracking, ... }。 */
+  /**
+   * 更新节点属性：props 为 { text, fill, x, y, w, h, radius, opacity, tracking, ... }。
+   * fill 是 canonical paint-list（solid/N-stop linear·radial/image，多 paint 用 ';'，
+   * `*alpha`/`~blend`/`!disabled`）；非法 paint 返回 paint_invalid。
+   */
   update(artboard, node, props) {
     this.commands.push(`update ${artboard} ${node} ${encodeProps(props).join(' ')}`);
     return this;

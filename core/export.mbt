@@ -429,11 +429,19 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
         Some(patch) => {
           let rules : Array[String] = []
           match patch.fill {
-            Some(f) => rules.push("fill:\{self.tokens.resolve_color(f)}")
+            Some(f) =>
+              match PaintList::parse_load(f).state_css_color(self.tokens) {
+                Some(c) => rules.push("fill:" + c)
+                None => ()
+              }
             None => ()
           }
           match patch.text_color {
-            Some(c) => rules.push("fill:\{self.tokens.resolve_color(c)}")
+            Some(c) =>
+              match PaintList::parse_load(c).state_css_color(self.tokens) {
+                Some(v) => rules.push("fill:" + v)
+                None => ()
+              }
             None => ()
           }
           match patch.font_size {
@@ -496,6 +504,7 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
           filter_ns=id,
           // 重复板节点 id 加 __dupN 后缀，保证同页 DOM id 唯一
           node_ids=dom_ids.get(id),
+          tokens=Some(self.tokens),
         )
         sb.write_string(
           "<div class=\"board\" role=\"tabpanel\" id=\"board-\{html_attr_escape(id)}\" style=\"width:\{ab.width.to_int()}px\">\n",
@@ -757,7 +766,7 @@ pub fn Project::export_react(self : Project) -> String {
         sb.write_string("  return (\n")
         // 生成 JSX 树
         let layout = solve(ab.doc)
-        write_react_node(sb, ab.doc, ab.doc.root_id, layout, 2)
+        write_react_node(sb, ab.doc, ab.doc.root_id, layout, 2, self.tokens)
         sb.write_string("  )\n}\n\n")
       }
       None => ()
@@ -776,18 +785,111 @@ pub fn Project::export_react(self : Project) -> String {
 }
 
 ///|
+fn react_paint_list(n : Node, tokens : DesignTokens) -> PaintList {
+  PaintList::parse_load(n.style.fill).resolve_tokens(tokens)
+}
+
+///|
+fn react_needs_layers(n : Node, tokens : DesignTokens) -> Bool {
+  let vis = react_paint_list(n, tokens).visible()
+  if vis.length() > 1 {
+    return true
+  }
+  if vis.length() == 1 {
+    let p = vis[0]
+    return paint_kind_eq(p.kind, PaintImage) ||
+      p.alpha != 1.0 ||
+      p.blend != "normal"
+  }
+  false
+}
+
+///|
+/// 单层 paint → 绝对定位层 div 的 style。每层独立 background/opacity/
+/// blend，图片自带 size/repeat——不再把多层合并进一个 backgroundImage。
+fn react_paint_layer_style(p : Paint, radius : Double) -> String {
+  let parts : Array[String] = [
+    "position:'absolute'", "left:0", "top:0", "right:0", "bottom:0",
+  ]
+  if radius > 0.0 {
+    parts.push("borderRadius:\{radius.to_int()}")
+  }
+  match p.kind {
+    PaintSolid =>
+      parts.push("background:'" + react_prop_escape(react_rgba(p.color, p.alpha)) + "'")
+    PaintLinear =>
+      parts.push(
+        "backgroundImage:linear-gradient(" +
+        paint_num(p.angle + 90.0) +
+        "deg," +
+        react_gradient_stops(p, p.alpha) +
+        ")",
+      )
+    PaintRadial =>
+      parts.push(
+        "backgroundImage:radial-gradient(circle at " +
+        paint_num(p.cx * 100.0) +
+        "% " +
+        paint_num(p.cy * 100.0) +
+        "%," +
+        react_gradient_stops(p, p.alpha) +
+        ")",
+      )
+    PaintImage => {
+      let (sz, rep) = react_image_size(p.fit)
+      parts.push("backgroundImage:url(\"" + react_prop_escape(p.src) + "\")")
+      parts.push("backgroundSize:'" + sz + "'")
+      parts.push("backgroundRepeat:'" + rep + "'")
+      if p.alpha != 1.0 {
+        parts.push("opacity:\{paint_num(p.alpha)}")
+      }
+    }
+  }
+  if p.blend != "normal" {
+    parts.push("mixBlendMode:'" + react_prop_escape(p.blend) + "'")
+  }
+  jstr8(parts, ",")
+}
+
+///|
+fn write_react_paint_layers(
+  sb : StringBuilder,
+  n : Node,
+  tokens : DesignTokens,
+  indent : Int32,
+) -> Unit {
+  let pad = repeat_str("  ", indent)
+  for p in react_paint_list(n, tokens).visible().iter() {
+    sb.write_string(
+      "\{pad}<div style={{\{react_paint_layer_style(p, n.style.corner_radius)}}} />\n",
+    )
+  }
+}
+
+///|
 fn write_react_node(
   sb : StringBuilder,
   doc : Document,
   id : String,
   layout : SolvedLayout,
   indent : Int32,
+  tokens : DesignTokens,
 ) -> Unit {
   let pad = repeat_str("  ", indent)
   match (doc.nodes.get(id), layout.rect_of(id)) {
     (Some(n), Some(r)) => {
       let style = "position:'absolute',left:\{r.x.to_int()},top:\{r.y.to_int()},width:\{r.width.to_int()},height:\{r.height.to_int()}"
-      let extra_style = react_style(n)
+      let layers = react_needs_layers(n, tokens)
+      // 多层时外层不承载 fill，但 border/文字样式/radius/opacity 仍必须保留；
+      // 否则 React 与 SVG/HTML 在同节点上不一致。
+      let mut extra_style = react_style(n, tokens, include_fill=!layers)
+      if layers {
+        extra_style = if extra_style == "" {
+          "isolation:'isolate'"
+        } else {
+          extra_style + ",isolation:'isolate'"
+        }
+      }
       let full_style = if extra_style != "" {
         "\{style},\{extra_style}"
       } else {
@@ -795,11 +897,24 @@ fn write_react_node(
       }
       match n.kind {
         Text =>
-          sb.write_string(
-            "\{pad}<span style={{\{full_style}}}>\{jsx_text_escape(n.text)}</span>\n",
-          )
+          if layers {
+            // Text 的 paint 栈需要层 div；文字本身用独立 span 承载字体/文字色，
+            // 不把多层 background 压到 span 上。
+            sb.write_string(
+              "\{pad}<div data-id=\"\{n.id}\" style={{\{full_style}}}>\n",
+            )
+            write_react_paint_layers(sb, n, tokens, indent + 1)
+            sb.write_string(
+              "\{pad}  <span style={{\{react_text_only_style(n, tokens)}}}>\{jsx_text_escape(n.text)}</span>\n",
+            )
+            sb.write_string("\{pad}</div>\n")
+          } else {
+            sb.write_string(
+              "\{pad}<span style={{\{full_style}}}>\{jsx_text_escape(n.text)}</span>\n",
+            )
+          }
         _ =>
-          if n.children.length() == 0 {
+          if n.children.length() == 0 && !layers {
             sb.write_string(
               "\{pad}<div data-id=\"\{n.id}\" style={{\{full_style}}} />\n",
             )
@@ -807,8 +922,11 @@ fn write_react_node(
             sb.write_string(
               "\{pad}<div data-id=\"\{n.id}\" style={{\{full_style}}}>\n",
             )
+            if layers {
+              write_react_paint_layers(sb, n, tokens, indent + 1)
+            }
             for cid in n.children.iter() {
-              write_react_node(sb, doc, cid, layout, indent + 1)
+              write_react_node(sb, doc, cid, layout, indent + 1, tokens)
             }
             sb.write_string("\{pad}</div>\n")
           }
@@ -836,10 +954,206 @@ fn jsx_text_escape(s : String) -> String {
 }
 
 ///|
-fn react_style(n : Node) -> String {
+/// JS 单引号字符串转义（React 内联 style 值用）
+fn react_prop_escape(s : String) -> String {
+  let sb = StringBuilder()
+  for c in s.iter() {
+    match c {
+      '\\' => sb.write_string("\\\\")
+      '\'' => sb.write_string("\\'")
+      '\n' => sb.write_string("\\n")
+      '\r' => sb.write_string("\\r")
+      _ => sb.write_char(c)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn react_rgba(color : String, alpha : Double) -> String {
+  match paint_hex_rgba(color) {
+    Some((r, g, b, a)) =>
+      "rgba(" +
+      r.to_string() +
+      "," +
+      g.to_string() +
+      "," +
+      b.to_string() +
+      "," +
+      paint_num(paint_clamp01(a * alpha)) +
+      ")"
+    None => "rgba(0,0,0,0)"
+  }
+}
+
+///|
+fn react_gradient_stops(p : Paint, base_alpha : Double) -> String {
   let parts : Array[String] = []
-  if n.style.fill != "none" && n.style.fill != "" {
-    parts.push("background:'\{n.style.fill}'")
+  for st in p.stops.iter() {
+    parts.push(
+      react_rgba(st.color, base_alpha * st.alpha) +
+      " " +
+      paint_num(st.offset * 100.0) +
+      "%",
+    )
+  }
+  parts.join(",")
+}
+
+///|
+fn react_image_size(fit : String) -> (String, String) {
+  match fit {
+    "tile" => ("32px 32px", "repeat")
+    "fit" => ("contain", "no-repeat")
+    "stretch" => ("100% 100%", "no-repeat")
+    _ => ("cover", "no-repeat")
+  }
+}
+
+///|
+/// fill paint-list → CSS background（CSS 层序 top-first，故反序）。
+/// 单实色保持 background:'#hex'；多 paint/渐变/image 用 backgroundImage。
+fn react_fill_css(parts : Array[String], n : Node, tokens : DesignTokens) -> Unit {
+  let list = PaintList::parse_load(n.style.fill).resolve_tokens(tokens)
+  let vis = list.visible()
+  if vis.length() == 0 {
+    return
+  }
+  if vis.length() == 1 && paint_kind_eq(vis[0].kind, PaintSolid) {
+    // legacy/非 hex 旧值不进 CSS（避免 background:'#zzz' 这类非法声明）
+    if vis[0].legacy == "" && paint_hex_rgba(vis[0].color) is Some(_) {
+      parts.push("background:'" + react_prop_escape(vis[0].color) + "'")
+    }
+    return
+  }
+  let layers : Array[String] = []
+  let sizes : Array[String] = []
+  let repeats : Array[String] = []
+  let blends : Array[String] = []
+  let mut need_size = false
+  let mut need_blend = false
+  let mut i = vis.length()
+  while i > 0 {
+    i = i - 1
+    let p = vis[i]
+    match p.kind {
+      PaintSolid =>
+        layers.push(
+          "linear-gradient(" +
+          react_rgba(p.color, p.alpha) +
+          "," +
+          react_rgba(p.color, p.alpha) +
+          ")",
+        )
+      PaintLinear =>
+        layers.push(
+          "linear-gradient(" +
+          paint_num(p.angle + 90.0) +
+          "deg," +
+          react_gradient_stops(p, p.alpha) +
+          ")",
+        )
+      PaintRadial =>
+        layers.push(
+          "radial-gradient(circle at " +
+          paint_num(p.cx * 100.0) +
+          "% " +
+          paint_num(p.cy * 100.0) +
+          "%," +
+          react_gradient_stops(p, p.alpha) +
+          ")",
+        )
+      PaintImage => {
+        layers.push("url(\"" + react_prop_escape(p.src) + "\")")
+        let (sz, rep) = react_image_size(p.fit)
+        sizes.push(sz)
+        repeats.push(rep)
+        need_size = true
+      }
+    }
+    blends.push(if p.blend == "normal" { "normal" } else { p.blend })
+    if p.blend != "normal" {
+      need_blend = true
+    }
+  }
+  parts.push("backgroundImage:'" + react_prop_escape(layers.join(",")) + "'")
+  if need_size {
+    parts.push("backgroundSize:'" + react_prop_escape(sizes.join(",")) + "'")
+    parts.push("backgroundRepeat:'" + react_prop_escape(repeats.join(",")) + "'")
+  }
+  if need_blend {
+    parts.push("backgroundBlendMode:'" + react_prop_escape(blends.join(",")) + "'")
+  }
+}
+
+///|
+/// 文字色 paint-list → CSS color / background-clip:text。渐变文字不再输出
+/// 非法 `color:'linear:...'`。
+fn react_text_css(parts : Array[String], n : Node, tokens : DesignTokens) -> Unit {
+  let list = PaintList::parse_load(n.style.text_color).resolve_tokens(tokens)
+  let vis = list.visible()
+  if vis.length() == 0 {
+    return
+  }
+  if vis.length() == 1 && paint_kind_eq(vis[0].kind, PaintSolid) {
+    if vis[0].legacy == "" && paint_hex_rgba(vis[0].color) is Some(_) &&
+      (vis[0].color != "#111111" || n.style.text_color != "#111111") {
+      parts.push("color:'" + react_prop_escape(vis[0].color) + "'")
+    }
+    return
+  }
+  let p = vis[vis.length() - 1]
+  match p.kind {
+    PaintSolid =>
+      parts.push("color:'" + react_prop_escape(p.color) + "'")
+    PaintLinear | PaintRadial => {
+      let img = if paint_kind_eq(p.kind, PaintLinear) {
+        "linear-gradient(" +
+        paint_num(p.angle + 90.0) +
+        "deg," +
+        react_gradient_stops(p, p.alpha) +
+        ")"
+      } else {
+        "radial-gradient(circle at " +
+        paint_num(p.cx * 100.0) +
+        "% " +
+        paint_num(p.cy * 100.0) +
+        "%," +
+        react_gradient_stops(p, p.alpha) +
+        ")"
+      }
+      parts.push("color:'transparent'")
+      parts.push("backgroundImage:'" + react_prop_escape(img) + "'")
+      parts.push("WebkitBackgroundClip:'text'")
+      parts.push("backgroundClip:'text'")
+    }
+    PaintImage => ()
+  }
+}
+
+///|
+/// 文字自身的样式（无 fill/边框/圆角）；用于多层 paint 的 Text 内层 span。
+fn react_text_only_style(n : Node, tokens : DesignTokens) -> String {
+  let parts : Array[String] = []
+  if n.style.font_size != 14.0 {
+    parts.push("fontSize:\{n.style.font_size.to_int()}")
+  }
+  react_text_css(parts, n, tokens)
+  if n.style.font_style == "italic" {
+    parts.push("fontStyle:'italic'")
+  }
+  jstr8(parts, ",")
+}
+
+///|
+fn react_style(
+  n : Node,
+  tokens : DesignTokens,
+  include_fill~ : Bool = true,
+) -> String {
+  let parts : Array[String] = []
+  if include_fill {
+    react_fill_css(parts, n, tokens)
   }
   if n.style.corner_radius > 0 {
     parts.push("borderRadius:\{n.style.corner_radius.to_int()}")
@@ -847,11 +1161,13 @@ fn react_style(n : Node) -> String {
   if n.style.font_size != 14.0 {
     parts.push("fontSize:\{n.style.font_size.to_int()}")
   }
-  if n.style.text_color != "#111111" {
-    parts.push("color:'\{n.style.text_color}'")
-  }
+  react_text_css(parts, n, tokens)
   if n.style.stroke != "none" && n.style.stroke != "" {
-    parts.push("border:'1px solid \{n.style.stroke}'")
+    parts.push(
+      "border:'1px solid " +
+      react_prop_escape(tokens.resolve_color(n.style.stroke)) +
+      "'",
+    )
   }
   // 容器/bitmap 的节点透明度与 SVG 渲染面一致（React 的 div/span 都把
   // opacity 作用到子树）。

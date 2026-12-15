@@ -150,6 +150,28 @@ fn sk_patch_fill_is_solid(fill : @json.Json) -> Bool {
 }
 
 ///|
+/// 当前 paint 模型可完整回写的 filled paint：实底 / 渐变 / 归档里真实存在
+/// 的图片。图片条目缺失时导入侧本就无法建模，fill=none 只能保留并上报。
+fn sk_patch_fill_is_modeled(
+  fill : @json.Json,
+  images : Map[String, Bytes]?,
+) -> Bool {
+  if fill.value("color") is Some(_) || fill.value("gradient") is Some(_) {
+    return true
+  }
+  match fill.value("image") {
+    Some(img) => {
+      let ref = sk_jstr(img, "_ref")
+      match images {
+        Some(m) => ref != "" && m.contains(ref)
+        None => false
+      }
+    }
+    None => false
+  }
+}
+
+///|
 fn sk_patch_new_fill(color : @json.Json) -> @json.Json {
   @json.Json::object(
     Map([
@@ -251,16 +273,145 @@ fn sk_patch_frame(
 }
 
 ///|
+/// 单层 Paint → 新 fill JSON（解析失败安全回退 null）。
+fn sk_patch_paint_json(
+  p : Paint,
+  tok : DesignTokens,
+  images : Map[String, Bytes]?,
+  image_order : Array[String]?,
+  lossy : Array[String],
+  label : String,
+) -> @json.Json {
+  let text = sk_paint_fill_json(p, tok, label, images, image_order, lossy)
+  @json.parse(text) catch {
+    _ => @json.Json::null()
+  }
+}
+
+///|
+/// 把旧 fill 的未知键与目标 paint 的已知键合并：先删除旧 kind 专属键，
+/// 再覆盖新生成的键，保留 userInfo/未知字段。
+fn sk_patch_merge_fill(
+  old : @json.Json,
+  p : Paint,
+  tok : DesignTokens,
+  images : Map[String, Bytes]?,
+  image_order : Array[String]?,
+  lossy : Array[String],
+  label : String,
+) -> @json.Json {
+  if paint_kind_eq(p.kind, PaintSolid) &&
+    paint_hex_rgba(tok.resolve_color(p.color)) is None {
+    lossy.push("sketch_color_unmapped: " + label + " " + p.color)
+    return old
+  }
+  let fm = sk_patch_obj_copy(Some(old))
+  for k in [
+    "color", "gradient", "image", "patternFillType", "patternTileScale",
+  ] {
+    fm.remove(k)
+  }
+  let gen = sk_patch_paint_json(p, tok, images, image_order, lossy, label)
+  match gen.as_object() {
+    Some(gm) =>
+      for k in gm.keys() {
+        match gm.get(k) {
+          Some(v) => fm.set(k, v)
+          None => ()
+        }
+      }
+    None => ()
+  }
+  @json.Json::object(fm)
+}
+
+///|
+/// Project fill → Sketch fills[]：按索引原地合并、尾部追加；旧数组多出的
+/// enabled 项删除（disabled 保留），不再对渐变/多 paint 报 kept。
+fn sk_patch_fill_stack(
+  target_fill : String,
+  old_fills : Array[@json.Json],
+  tok : DesignTokens,
+  images : Map[String, Bytes]?,
+  image_order : Array[String]?,
+  lossy : Array[String],
+  label : String,
+) -> Array[@json.Json] {
+  let list = PaintList::parse_load(target_fill).resolve_tokens(tok)
+  let targets : Array[Paint] = []
+  for p in list.paints.iter() {
+    if paint_kind_eq(p.kind, PaintSolid) && p.color == "none" && p.legacy == "" {
+      continue
+    }
+    targets.push(p)
+  }
+  let out : Array[@json.Json] = []
+  let mut ti = 0
+  // 旧 disabled 项原位保留，不消耗目标 paint；旧 enabled 项按顺序与目标
+  // 一一合并；目标多出的层追加，旧多出的 enabled 层删除并上报。
+  for old in old_fills.iter() {
+    if !sk_jbool(old, "isEnabled", fallback=true) {
+      out.push(old)
+      continue
+    }
+    if ti < targets.length() {
+      let p = targets[ti]
+      if p.legacy != "" {
+        // 目标色不可映射：保留旧 fill 原值（不把 #ff0000 改成灰色兜底）
+        lossy.push("sketch_color_unmapped: " + label + " " + p.color)
+        out.push(old)
+      } else {
+        out.push(
+          sk_patch_merge_fill(
+            old,
+            p,
+            tok,
+            images,
+            image_order,
+            lossy,
+            label + "#" + ti.to_string(),
+          ),
+        )
+      }
+      ti = ti + 1
+    } else {
+      lossy.push("sketch_patch_fill_removed: " + label + "#" + out.length().to_string())
+    }
+  }
+  while ti < targets.length() {
+    out.push(
+      sk_patch_paint_json(
+        targets[ti],
+        tok,
+        images,
+        image_order,
+        lossy,
+        label + "#" + ti.to_string(),
+      ),
+    )
+    ti = ti + 1
+  }
+  out
+}
+
+///|
 fn sk_patch_style(
   layer : @json.Json,
   node : Node,
   lossy : Array[String],
+  tokens~ : DesignTokens? = None,
+  images~ : Map[String, Bytes]? = None,
+  image_order~ : Array[String]? = None,
 ) -> @json.Json {
   let old = match sk_jobj(layer, "style") {
     Some(s) => s
     None => @json.Json::empty_object()
   }
   let m = sk_patch_obj_copy(Some(old))
+  let tok = match tokens {
+    Some(t) => t
+    None => DesignTokens::default()
+  }
   let is_text = match node.kind {
     Text => true
     _ => false
@@ -269,82 +420,39 @@ fn sk_patch_style(
   // style.fills：否则再导入时共享样式会把文字色当实底 fill，spec 重着色
   // 在语义底上直派 on_primary，文字被洗成白。style.fills 始终跟随
   // node.style.fill（Text 通常为 none）。
-  let target_fill = node.style.fill
-  // 填色：按 sk_fill_hex 语义找首个启用且可读的 paint。实底原地更新；
-  // 渐变/图案保留并上报；没有可读 paint 时前插实底。
-  let fills = sk_jarr(old, "fills")
-  let new_fills : Array[@json.Json] = []
-  if target_fill == "none" || target_fill == "" {
-    // 项目 fill=none：删除启用实底；保留全部禁用项与启用非实底。
-    let mut kept_non_solid = false
-    for f in fills.iter() {
+  let tok = match tokens {
+    Some(t) => t
+    None => DesignTokens::default()
+  }
+  let new_fills = if node.style.fill == "none" || node.style.fill == "" {
+    // fill=none：删除当前模型可表达的 enabled paint（实底/渐变/图片），
+    // 只保留尚未建模的图案并上报，避免“删了又还在”的假闭环。
+    let kept : Array[@json.Json] = []
+    let mut kept_pattern = false
+    for f in sk_jarr(old, "fills").iter() {
       let enabled = sk_jbool(f, "isEnabled", fallback=true)
-      if enabled && sk_patch_fill_is_solid(f) {
+      if enabled && sk_patch_fill_is_modeled(f, images) {
         continue
       }
-      if enabled && !sk_patch_fill_is_solid(f) {
-        kept_non_solid = true
+      if enabled && !sk_patch_fill_is_modeled(f, images) {
+        kept_pattern = true
       }
-      new_fills.push(f)
+      kept.push(f)
     }
-    if kept_non_solid {
+    if kept_pattern {
       lossy.push("sketch_patch_fill_kept: " + node.name)
     }
+    kept
   } else {
-    let mut target = -1
-    let mut i = 0
-    for f in fills.iter() {
-      if target < 0 &&
-        sk_jbool(f, "isEnabled", fallback=true) &&
-        sk_patch_fill_readable(f) {
-        target = i
-      }
-      i = i + 1
-    }
-    if target >= 0 {
-      let target_is_solid = sk_patch_fill_is_solid(fills[target])
-      if target_is_solid {
-        let mut j = 0
-        for f in fills.iter() {
-          if j == target {
-            let fm = sk_patch_obj_copy(Some(f))
-            if sk_patch_color_or_keep(
-              fm,
-              "color",
-              target_fill,
-              node.name,
-              lossy,
-            ) {
-              fm.set("isEnabled", @json.Json::boolean(true))
-              new_fills.push(@json.Json::object(fm))
-            } else {
-              new_fills.push(f)
-            }
-          } else {
-            new_fills.push(f)
-          }
-          j = j + 1
-        }
-      } else {
-        // 渐变/图案不能被单一 fill 色替换：保留并上报。
-        for f in fills.iter() {
-          new_fills.push(f)
-        }
-        lossy.push("sketch_patch_gradient_kept: " + node.name)
-      }
-    } else {
-      // 没有可读的启用 paint：前插一条实底（保留原有禁用/图案项）。
-      match sk_patch_color(target_fill) {
-        Some(c) => new_fills.push(sk_patch_new_fill(c))
-        None =>
-          lossy.push(
-            "sketch_color_unmapped: " + node.name + " " + target_fill,
-          )
-      }
-      for f in fills.iter() {
-        new_fills.push(f)
-      }
-    }
+    sk_patch_fill_stack(
+      node.style.fill,
+      sk_jarr(old, "fills"),
+      tok,
+      images,
+      image_order,
+      lossy,
+      node.name,
+    )
   }
   m.set("fills", @json.Json::array(new_fills))
   // 描边：sk_border 只读首个启用 border 的 color（不检查 fillType）。
@@ -437,21 +545,9 @@ fn sk_patch_style(
     }
   }
   m.set("borders", @json.Json::array(new_borders))
-  // 透明度：import 的 opacity = contextSettings.opacity × sk_fill_alpha(style)。
-  // 若补丁保留了带 alpha 的渐变/图案 paint，直接写 node.style.opacity 会
-  // 让再导入把 paint alpha 再乘一次；除回保留 paint 的 alpha 还原 ctx。
-  let final_alpha = sk_fill_alpha(
-    @json.Json::object(Map([("fills", @json.Json::array(new_fills))])),
-  )
-  let ctx_opacity = if final_alpha > 0.0 {
-    sk_clamp01(
-      node.style.opacity / final_alpha,
-      fallback=node.style.opacity,
-    )
-  } else {
-    // paint alpha=0 时有效透明度恒为 0，ctx 无法再表达 >0 的节点透明度。
-    1.0
-  }
+  // 透明度：fill alpha 已在 paint 栈内，节点 opacity 只来自
+  // contextSettings——不再乘/除 fill alpha（重复相乘会改变半透明层）。
+  let ctx_opacity = sk_clamp01(node.style.opacity, fallback=1.0)
   let ctx = sk_patch_field_obj(m, "contextSettings")
   ctx.set("opacity", @json.Json::number(ctx_opacity))
   m.set("contextSettings", @json.Json::object(ctx))
@@ -957,7 +1053,12 @@ fn sk_patch_layer(
   counters : Array[Int],
   warnings : Array[String],
   lossy : Array[String],
+  tokens~ : DesignTokens? = None,
 ) -> (String, @json.Json)? {
+  let tok = match tokens {
+    Some(t) => t
+    None => DesignTokens::default()
+  }
   let oid = sk_jstr(layer, "do_objectID")
   // 无 objectID 时用导入侧同款结构路径锚定，原地回写而不是删除后重发
   let base = if oid == "" {
@@ -1019,7 +1120,17 @@ fn sk_patch_layer(
       if sk_jclass(layer) == "rectangle" || sk_jclass(layer) == "shapeGroup" {
         m.set("fixedRadius", @json.Json::number(n.style.corner_radius))
       }
-      m.set("style", sk_patch_style(layer, n, lossy))
+      m.set(
+        "style",
+        sk_patch_style(
+          layer,
+          n,
+          lossy,
+          tokens=Some(tok),
+          images=Some(images),
+          image_order=Some(image_order),
+        ),
+      )
       // 既有 bitmap：Project 改图后重写 image 引用与归档字节
       match n.kind {
         Image => {
@@ -1058,6 +1169,7 @@ fn sk_patch_layer(
             counters,
             warnings,
             lossy,
+            tokens=Some(tok),
           ) {
             Some((child_id, j)) => {
               mapped.set(child_id, j)
@@ -1176,21 +1288,25 @@ fn sk_patch_artboard(
     Some(r) => r
     None => return @json.Json::object(m)
   }
-  if root.style.fill == "none" || root.style.fill == "" {
+  let root_paint = PaintList::parse_load(root.style.fill).resolve_tokens(project.tokens)
+  let root_vis = root_paint.visible()
+  if root_vis.length() == 0 {
     m.set("hasBackgroundColor", @json.Json::boolean(false))
     m.set("includeBackgroundColorInExport", @json.Json::boolean(false))
-  } else {
-    match sk_patch_color(root.style.fill) {
+  } else if root_vis.length() == 1 &&
+    paint_kind_eq(root_vis[0].kind, PaintSolid) &&
+    sk_hex_rgb(root_vis[0].color) is Some(_) {
+    match sk_patch_color(root_vis[0].color) {
       Some(c) => {
         m.set("hasBackgroundColor", @json.Json::boolean(true))
         m.set("backgroundColor", c)
         m.set("includeBackgroundColorInExport", @json.Json::boolean(true))
       }
-      None =>
-        lossy.push(
-          "sketch_color_unmapped: " + ab.name + " " + root.style.fill,
-        )
+      None => lossy.push("sketch_artboard_paint_unsupported: " + ab.name)
     }
+  } else {
+    // Sketch 画板背景只支持单实色：多 paint/渐变/image 保留原稿并上报。
+    lossy.push("sketch_artboard_paint_unsupported: " + ab.name)
   }
   let rects = solve(ab.doc).rects
   // 每板独立分配 id：同一 do_objectID 出现在两块板时应各自命中导入时的
@@ -1215,6 +1331,7 @@ fn sk_patch_artboard(
       counters,
       warnings,
       lossy,
+      tokens=Some(project.tokens),
     ) {
       Some((child_id, j)) => {
         mapped.set(child_id, j)

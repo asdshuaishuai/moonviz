@@ -371,6 +371,12 @@ pub fn Project::place_component(
                     k +
                     "（place k=v 仅接受 edit 词表键：text/fill/stroke/text_color/radius/opacity/motion/…）",
                   )
+                } else if k == "fill" || k == "text_color" {
+                  // 插入前严格校验：非法 paint 不留下半插入节点
+                  match paint_canonical(v) {
+                    Ok(_) => ()
+                    Err(e) => return Err(e)
+                  }
                 }
               }
               // 统一边界策略：负坐标夹回 0；右上不夹紧——按默认尺寸夹紧会在
@@ -659,21 +665,22 @@ fn query_node_json(id : String, n : Node, r : Rect, parent : String) -> String {
     r.height.to_string() +
     "},",
   )
-  out.write_string("\"constraint\":\"" + n.constraint + "\",")
+  out.write_string("\"constraint\":\"" + json_escape_field(n.constraint) + "\",")
   out.write_string("\"layout\":" + layout_json + ",")
   out.write_string("\"width_mode\":\"" + size_mode(n.width) + "\",")
   out.write_string("\"height_mode\":\"" + size_mode(n.height) + "\",")
   out.write_string("\"style\":{")
-  out.write_string("\"fill\":\"" + n.style.fill + "\",")
-  out.write_string("\"text_color\":\"" + n.style.text_color + "\",")
-  out.write_string("\"stroke\":\"" + n.style.stroke + "\",")
+  out.write_string("\"fill\":\"" + json_escape_field(n.style.fill) + "\",")
+  out.write_string("\"fills\":" + PaintList::parse_load(n.style.fill).to_json_array() + ",")
+  out.write_string("\"text_color\":\"" + json_escape_field(n.style.text_color) + "\",")
+  out.write_string("\"stroke\":\"" + json_escape_field(n.style.stroke) + "\",")
   out.write_string("\"stroke_width\":" + n.style.stroke_width.to_string() + ",")
   out.write_string("\"radius\":" + n.style.corner_radius.to_string() + ",")
   out.write_string("\"opacity\":" + n.style.opacity.to_string() + ",")
   out.write_string("\"font_size\":" + n.style.font_size.to_string() + ",")
-  out.write_string("\"weight\":\"" + n.style.font_weight + "\",")
-  out.write_string("\"shadow\":\"" + n.style.shadow + "\",")
-  out.write_string("\"motion\":\"" + n.style.motion + "\",")
+  out.write_string("\"weight\":\"" + json_escape_field(n.style.font_weight) + "\",")
+  out.write_string("\"shadow\":\"" + json_escape_field(n.style.shadow) + "\",")
+  out.write_string("\"motion\":\"" + json_escape_field(n.style.motion) + "\",")
   out.write_string("\"rotate\":" + n.style.rotate.to_string() + ",")
   out.write_string("\"blur\":" + n.style.blur.to_string() + ",")
   out.write_string("\"blend\":\"" + n.style.blend + "\",")
@@ -773,15 +780,14 @@ fn lint_parent_of(doc : Document, id : String) -> String? {
 }
 
 ///|
-/// 有效背景：自身实底 → 最近实底祖先 → 画布 background 令牌。
-/// 渐变/透明跳过（无法可靠计算时按画布底兜底）。此前只看自身 fill，
-/// 深色侧栏/标题栏上的浅色文字（fill=none）对白底算对比度 → 全量误报
-/// （pc_app 9 条、web_dashboard 6 条）。
-fn Project::lint_effective_bg(
+/// 有效背景 paint 色：自身有可见 paint 即返回其逐 stop 采样色（渐变逐
+/// stop）；image 返回 "unverified"；否则向最近可见祖先回溯，最终画布底。
+fn Project::lint_effective_bg_colors(
   self : Project,
   doc : Document,
   id : String,
-) -> String {
+) -> Array[String] {
+  let canvas = self.tokens.resolve_color("background")
   let mut cur : String? = Some(id)
   while true {
     match cur {
@@ -789,13 +795,9 @@ fn Project::lint_effective_bg(
       Some(nid) =>
         match doc.nodes.get(nid) {
           Some(n) => {
-            let f = n.style.fill
-            if f != "none" &&
-              f != "" &&
-              !f.has_prefix("linear:") &&
-              !f.has_prefix("radial:") &&
-              !f.has_prefix("url(") {
-              return f
+            let paints = PaintList::parse_load(n.style.fill)
+            if paints.has_visible() {
+              return paints.sample_colors(self.tokens, canvas)
             }
             cur = lint_parent_of(doc, nid)
           }
@@ -803,7 +805,7 @@ fn Project::lint_effective_bg(
         }
     }
   }
-  self.tokens.resolve_color("background")
+  [canvas]
 }
 
 ///|
@@ -841,20 +843,39 @@ pub fn Project::lint(
                     )
                   }
                 }
-                // L2: 文字对比度
+                // L2: 文字对比度（逐 text paint × 逐背景 stop 取最小）
                 if is_text_kind(n) || n.text != "" {
-                  let fg = n.style.text_color
-                  // 背景回溯祖先实底（深色侧栏/标题栏上的浅色文字不再
-                  // 被当成压在白底上误报）
-                  let bg = self.lint_effective_bg(ab.doc, id)
-                  let ratio = contrast_ratio(fg, bg)
-                  if ratio < 4.5 {
+                  let fgs = PaintList::parse_load(n.style.text_color).color_entries(self.tokens)
+                  let bgs = self.lint_effective_bg_colors(ab.doc, id)
+                  if bgs.contains("unverified") {
+                    lints.push(
+                      lint_json(
+                        "contrast_unverified",
+                        "warning",
+                        id,
+                        "image fill 的对比度不可验证",
+                        "在图片区域加遮罩或实底后再放文字",
+                      ),
+                    )
+                  }
+                  let mut min_ratio = 99.0
+                  for (fg, _a) in fgs.iter() {
+                    for bg in bgs.iter() {
+                      if bg != "unverified" {
+                        let ratio = contrast_ratio(fg, bg)
+                        if ratio < min_ratio {
+                          min_ratio = ratio
+                        }
+                      }
+                    }
+                  }
+                  if min_ratio < 99.0 && min_ratio < 4.5 {
                     lints.push(
                       lint_json(
                         "contrast",
                         "error",
                         id,
-                        "文字对比度 \{ratio.to_string()} 低于 WCAG AA 4.5:1",
+                        "文字对比度 \{min_ratio.to_string()} 低于 WCAG AA 4.5:1",
                         "调整 text_color 或背景色以提高对比度",
                       ),
                     )
@@ -1036,6 +1057,7 @@ pub fn Project::export_svg(
           // 不再差一档（apple：#FFFFFF vs #F2F2F7；暗色：#2C2C2E vs #1C1C1E）
           surface=self.tokens.resolve_color("background"),
           frame=self.tokens.resolve_color("outline"),
+          tokens=Some(self.tokens),
         ),
       )
   }
@@ -1076,7 +1098,7 @@ fn Project::apply_place_kv(
         "fill" =>
           cur = {
             ..cur,
-            style: { ..cur.style, fill: self.tokens.resolve_color(v), },
+            style: { ..cur.style, fill: self.tokens.resolve_paint(v), },
           }
         "stroke" =>
           cur = {
@@ -1086,7 +1108,7 @@ fn Project::apply_place_kv(
         "text_color" =>
           cur = {
             ..cur,
-            style: { ..cur.style, text_color: self.tokens.resolve_color(v), },
+            style: { ..cur.style, text_color: self.tokens.resolve_paint(v), },
           }
         "radius" => cur = { ..cur, style: { ..cur.style, corner_radius: d, }, }
         "opacity" => cur = { ..cur, style: { ..cur.style, opacity: d, }, }

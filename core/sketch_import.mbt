@@ -712,7 +712,6 @@ fn sk_import_layer(
     "sk_" + object_id
   }
   let nid = sk_import_node_id(doc, seed)
-  sk_note_fill_lossy(layer, name, lossy)
   sk_note_style_lossy(layer, name, lossy)
   // 布局约束不进 Project：非默认 resizingConstraint（63）与锁定比例上报。
   if sk_jnum(layer, "resizingConstraint", fallback=63.0) != 63.0 {
@@ -781,12 +780,10 @@ fn sk_import_layer(
       None => ()
     }
   }
-  let mut style = sk_layer_style(layer)
+  let mut style = sk_layer_style(layer, archive, warnings, lossy, name)
   // 基础填充 alpha：显式颜色 override 不透明时用于清除旧基色 alpha。
-  let base_fill_alpha = match sk_jobj(layer, "style") {
-    Some(st) => sk_fill_alpha(st)
-    None => 1.0
-  }
+  // fill alpha 已进 paint 栈；节点 opacity 不再包含它。
+  let base_fill_alpha = 1.0
   // 原稿 context opacity：基色 alpha=0 时 style.opacity 无法反推 ctx，
   // 显式颜色 override 需用它恢复上下文透明度。
   let base_ctx_opacity = match sk_jobj(layer, "style") {

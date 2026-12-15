@@ -391,6 +391,40 @@ pub fn CollabManager::status(self : CollabManager) -> String {
 ///   text:<node>:<old>:<new> | pos:<node>:<ox>:<nx>:<oy>:<ny>
 ///   size:<node>:<ow>:<nw>:<oh>:<nh> | gap:<node>:<old>:<new>
 pub fn DesignOp::from_text(spec : String) -> DesignOp? {
+  // fill:<node>:<old>:<new>：old/new 都可能含 ':'（linear:/image:），不能
+  // 按冒号全切。选第一个「两边都能严格解析」的切分（最短 old）。
+  if paint_has_prefix(spec, "fill:") {
+    let rest = paint_suffix(spec, 5)
+    match rest.find(":") {
+      None => return None
+      Some(ni) => {
+        let node = rest[0:ni].to_owned()
+        let tail = paint_suffix(rest, ni + 1)
+        let mut cut = -1
+        let mut i = 0
+        while i < tail.length() {
+          if tail.get_char(i) is Some(':') {
+            let old = tail[0:i].to_owned()
+            let new = paint_suffix(tail, i + 1)
+            match (paint_canonical(old), paint_canonical(new)) {
+              (Ok(_), Ok(_)) => {
+                cut = i
+                break
+              }
+              _ => ()
+            }
+          }
+          i = i + 1
+        }
+        if cut < 0 {
+          return None
+        }
+        return Some(
+          OpSetFill(node, tail[0:cut].to_owned(), paint_suffix(tail, cut + 1)),
+        )
+      }
+    }
+  }
   let parts : Array[String] = []
   for p in spec.split(":").iter() {
     parts.push(p.to_owned())

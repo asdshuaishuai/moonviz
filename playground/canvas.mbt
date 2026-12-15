@@ -317,10 +317,11 @@ fn draw_tree(
             Some(hid) => if hid == n.id { ANSI_ALERT } else { ANSI_BORDER }
             None => ANSI_BORDER
           }
-          let fill_hex : String = if n.style.fill == "none" {
+          let paints = @core.PaintList::parse_load(n.style.fill)
+          let fill_hex : String = if !paints.has_visible() {
             "#FFFFFF"
           } else {
-            n.style.fill
+            paints.representative_color()
           }
           draw_world_rect(
             buf,

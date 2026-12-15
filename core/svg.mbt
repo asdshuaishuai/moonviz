@@ -15,7 +15,12 @@ pub fn render_svg(
   frame~ : String = "#C9CFDA",
   filter_ns~ : String = "",
   node_ids~ : Map[String, String]? = None,
+  tokens~ : DesignTokens? = None,
 ) -> String {
+  let tok = match tokens {
+    Some(t) => t
+    None => DesignTokens::default()
+  }
   let layout = solve(doc)
   let root_rect : Rect = match layout.rect_of(doc.root_id) {
     Some(r) => r
@@ -35,8 +40,8 @@ pub fn render_svg(
   sb.write_string(
     "<style>text{font-family:-apple-system,'SF Pro Text','PingFang SC','Segoe UI',Roboto,sans-serif}</style>",
   )
-  // Paint v2：渐变 defs（linear:#a:#b@deg / radial:#a:#b）
-  let defs = collect_gradients(doc, ns)
+  // Paint 栈 defs：solid 无 def；linear/radial N-stop、image pattern 在此注册。
+  let defs = collect_paint_defs(doc, tok, ns)
   if defs != "" {
     sb.write_string(defs)
   }
@@ -48,7 +53,17 @@ pub fn render_svg(
   )
   // SVG viewBox 自带裁剪（root rect 与 viewBox 同尺寸），不再用 clipPath 包裹：
   // WebKit 对 clip-path 组内元素的 hit-test 会整体失效，原型交互点击会穿透。
-  render_node(sb, doc, doc.root_id, layout, surface~, frame~, ns~, node_ids~)
+  render_node(
+    sb,
+    doc,
+    doc.root_id,
+    layout,
+    surface~,
+    frame~,
+    ns~,
+    node_ids~,
+    tok~,
+  )
   sb.write_string("</svg>")
   sb.to_string()
 }
@@ -63,6 +78,7 @@ fn render_node(
   frame~ : String,
   ns~ : String,
   node_ids~ : Map[String, String]?,
+  tok~ : DesignTokens,
 ) -> Unit {
   match doc.nodes.get(id) {
     None => ()
@@ -110,7 +126,7 @@ fn render_node(
             n.style.corner_radius
           }
           match n.kind {
-            Text => render_text_node(sb, n, r)
+            Text => render_text_node(sb, n, r, ns, tok)
             Image => {
               // 图片透明度统一由内层 <g> 承载（与容器一致作用于 image/
               // 占位整块），Rect/Text 仍走元素级 opacity。
@@ -159,77 +175,78 @@ fn render_node(
             }
             _ => {
               // Frame / Group / Rect
-              sb.write_string(
-                "<rect x=\"\{r.x}\" y=\"\{r.y}\" width=\"\{r.width}\" height=\"\{r.height}\" rx=\"\{rr}\" ry=\"\{rr}\" fill=\"\{paint_ref(n.style.fill, n.id)}\"",
-              )
-              if n.style.stroke != "none" {
-                let sw = if n.style.stroke_width > 0.0 {
-                  n.style.stroke_width
-                } else {
-                  1.0
+              let paints = svg_paint_list(n.style.fill, tok)
+              let vis = paints.visible()
+              if paints.needs_stack() {
+                // 多 paint / N-stop / per-paint alpha·blend / image fill：
+                // 节点级 opacity/filter/transform 作用在合成组上（一次），
+                // 层序 bottom→top，stroke 置顶。
+                sb.write_string("<g")
+                if !container && n.style.opacity != 1.0 {
+                  sb.write_string(" opacity=\"\{n.style.opacity}\"")
                 }
-                sb.write_string(
-                  " stroke=\"\{n.style.stroke}\" stroke-width=\"\{sw}\"",
-                )
-                match dash_array(n.style.stroke_dash) {
-                  Some(da) => sb.write_string(" stroke-dasharray=\"\{da}\"")
-                  None => ()
+                write_shape_filter(sb, n, ns)
+                write_shape_transform(sb, n, r)
+                if paints.needs_blend() {
+                  sb.write_string(" style=\"isolation:isolate\"")
                 }
-              } else if n.style.fill == "none" &&
-                n.text == "" &&
-                n.id != doc.root_id &&
-                n.children.length() == 0 &&
-                n.component != "spacer" {
-                // 无填充无文字的**叶子**矩形：细虚线边界，避免"幽灵组件"融
-                // 进背景。豁免三类——根节点（画板本身是画布边界，surface 底
-                // 已由 wrapper rect 画出）；有子节点的容器（结构式模板的布局
-                // Frame，描虚线整页像线框稿）；spacer（刻意留白，不是待填的
-                // 幽灵组件）。
-                sb.write_string(
-                  " stroke=\"\{frame}\" stroke-width=\"1\" stroke-dasharray=\"4 3\"",
-                )
-              }
-              // 容器 opacity 已写在外层 <g>：rect 只给 Rect 元素级 opacity，
-              // 否则 Group/Frame 会把同一透明度叠加两次。
-              if !container && n.style.opacity != 1.0 {
-                sb.write_string(" opacity=\"\{n.style.opacity}\"")
-              }
-              // 单一 filter 属性：shadow+blur 同设时引用合并滤镜 def（fx_<id>，
-              // collect_gradients 生成）——输出两个同名属性是 XML 非良构，
-              // 浏览器取首个导致 blur 静默丢失，严格解析器直接拒绝整个 SVG
-              if n.style.shadow != "none" && n.style.blur > 0.0 {
-                sb.write_string(" filter=\"url(#fx_\{svg_id_tag(n.id)}\{ns})\"")
-              } else if n.style.shadow != "none" {
-                sb.write_string(" filter=\"url(#\{n.style.shadow}\{ns})\"")
-              } else if n.style.blur > 0.0 {
-                sb.write_string(
-                  " filter=\"url(#blur_\{svg_id_tag(n.id)}\{ns})\"",
-                )
-              }
-              // 单一 transform 属性：变换列表从右向左作用，
-              // flip 矩阵写在左侧即左乘 rotate（先转后翻）
-              let transforms : Array[String] = []
-              if n.style.flip != "none" {
-                let cx = r.x + r.width / 2.0
-                let cy = r.y + r.height / 2.0
-                let m = match n.style.flip {
-                  "h" => "-1,1"
-                  "v" => "1,-1"
-                  _ => "-1,-1"
+                sb.write_string(">")
+                for i in 0..<vis.length() {
+                  write_paint_layer(
+                    sb,
+                    vis[i],
+                    r,
+                    rr,
+                    n.id,
+                    i,
+                    ns,
+                    tok,
+                  )
                 }
-                transforms.push(
-                  "translate(\{cx} \{cy}) scale(\{m}) translate(\{-cx} \{-cy})",
+                if n.style.stroke != "none" {
+                  write_stroke_rect(sb, n, r, rr, tok)
+                }
+                sb.write_string("</g>")
+              } else {
+                sb.write_string(
+                  "<rect x=\"\{r.x}\" y=\"\{r.y}\" width=\"\{r.width}\" height=\"\{r.height}\" rx=\"\{rr}\" ry=\"\{rr}\" fill=\"\{svg_paint_ref(n.style.fill, n.id, ns, tok)}\"",
                 )
+                if n.style.stroke != "none" {
+                  let sw = if n.style.stroke_width > 0.0 {
+                    n.style.stroke_width
+                  } else {
+                    1.0
+                  }
+                  sb.write_string(
+                    " stroke=\"\{xml_attr_escape(tokens_resolve(tok, n.style.stroke))}\" stroke-width=\"\{sw}\"",
+                  )
+                  match dash_array(n.style.stroke_dash) {
+                    Some(da) => sb.write_string(" stroke-dasharray=\"\{da}\"")
+                    None => ()
+                  }
+                } else if !paints.has_visible() &&
+                  n.text == "" &&
+                  n.id != doc.root_id &&
+                  n.children.length() == 0 &&
+                  n.component != "spacer" {
+                  // 无填充无文字的**叶子**矩形：细虚线边界，避免"幽灵组件"融
+                  // 进背景。豁免三类——根节点（画板本身是画布边界，surface 底
+                  // 已由 wrapper rect 画出）；有子节点的容器（结构式模板的布局
+                  // Frame，描虚线整页像线框稿）；spacer（刻意留白，不是待填的
+                  // 幽灵组件）。
+                  sb.write_string(
+                    " stroke=\"\{frame}\" stroke-width=\"1\" stroke-dasharray=\"4 3\"",
+                  )
+                }
+                // 容器 opacity 已写在外层 <g>：rect 只给 Rect 元素级 opacity，
+                // 否则 Group/Frame 会把同一透明度叠加两次。
+                if !container && n.style.opacity != 1.0 {
+                  sb.write_string(" opacity=\"\{n.style.opacity}\"")
+                }
+                write_shape_filter(sb, n, ns)
+                write_shape_transform(sb, n, r)
+                sb.write_string("/>")
               }
-              if n.style.rotate != 0.0 {
-                let cx = r.x + r.width / 2.0
-                let cy = r.y + r.height / 2.0
-                transforms.push("rotate(\{n.style.rotate} \{cx} \{cy})")
-              }
-              if transforms.length() > 0 {
-                sb.write_string(" transform=\"\{jstr8(transforms, " ")}\"")
-              }
-              sb.write_string("/>")
               // 带文字的形状（按钮 / 输入框占位符）：默认水平垂直居中，
               // align=left/right 时改为左/右对齐到内边距
               if n.text != "" {
@@ -243,19 +260,19 @@ fn render_node(
                   _ => (r.x + r.width / 2.0, "middle")
                 }
                 sb.write_string(
-                  "<text xml:space=\"preserve\" x=\"\{tx}\" y=\"\{baseline}\" text-anchor=\"\{anchor}\" font-size=\"\{n.style.font_size}\" font-weight=\"\{n.style.font_weight}\"",
+                  "<text xml:space=\"preserve\" x=\"\{tx}\" y=\"\{baseline}\" text-anchor=\"\{anchor}\" font-size=\"\{n.style.font_size}\" font-weight=\"\{xml_attr_escape(n.style.font_weight)}\"",
                 )
                 if n.style.font_style == "italic" {
                   sb.write_string(" font-style=\"italic\"")
                 }
                 sb.write_string(
-                  " fill=\"\{n.style.text_color}\">\{xml_escape(n.text)}</text>",
+                  " fill=\"\{svg_paint_ref_t(n.style.text_color, n.id, ns, tok)}\">\{xml_escape(n.text)}</text>",
                 )
               }
             }
           }
           for cid in n.children.iter() {
-            render_node(sb, doc, cid, layout, surface~, frame~, ns~, node_ids~)
+            render_node(sb, doc, cid, layout, surface~, frame~, ns~, node_ids~, tok~)
           }
           sb.write_string("</g>")
         }
@@ -268,7 +285,13 @@ fn render_node(
 /// 自定义行高、字距；盒高大于内容块时整块在行盒内垂直居中（审计 detail
 /// 参数行 / checkout 费用行顶对齐、行盒下半空的根因）；xml:space=preserve
 /// 保留模板用空格做的字段间隔（SVG 默认折叠连续空白会把它们挤成一串）。
-fn render_text_node(sb : StringBuilder, n : Node, r : Rect) -> Unit {
+fn render_text_node(
+  sb : StringBuilder,
+  n : Node,
+  r : Rect,
+  ns : String,
+  tok : DesignTokens,
+) -> Unit {
   let lines = wrap_text_lines(n.text, n.style.font_size, r.width)
   let lh = n.style.font_size * n.style.line_height
   let block_h = lines.length().to_double() * lh
@@ -287,7 +310,7 @@ fn render_text_node(sb : StringBuilder, n : Node, r : Rect) -> Unit {
     _ => (r.x, "")
   }
   sb.write_string(
-    "<text xml:space=\"preserve\" x=\"\{tx}\" y=\"\{first_baseline}\" font-size=\"\{n.style.font_size}\" font-weight=\"\{n.style.font_weight}\" letter-spacing=\"\{n.style.tracking * n.style.font_size}\" fill=\"\{paint_ref_t(n.style.text_color, n.id)}\"",
+    "<text xml:space=\"preserve\" x=\"\{tx}\" y=\"\{first_baseline}\" font-size=\"\{n.style.font_size}\" font-weight=\"\{xml_attr_escape(n.style.font_weight)}\" letter-spacing=\"\{n.style.tracking * n.style.font_size}\" fill=\"\{svg_paint_ref_t(n.style.text_color, n.id, ns, tok)}\"",
   )
   if anchor != "" {
     sb.write_string(anchor)
@@ -363,21 +386,81 @@ fn svg_kind_of(n : Node) -> String {
 }
 
 ///|
-/// Paint DSL 引用："#hex" 原样；"linear:#a:#b@deg"/"radial:#a:#b" → url(#g_tag)
-fn paint_ref(fill : String, node_id : String) -> String {
-  if has_prefix(fill, "linear:") || has_prefix(fill, "radial:") {
-    return "url(#g_\{svg_id_tag(node_id)})"
-  }
-  fill
+fn svg_paint_list(raw : String, tok : DesignTokens) -> PaintList {
+  PaintList::parse_load(raw).resolve_tokens(tok)
 }
 
 ///|
-/// 文字色渐变引用（def 以 _t 后缀注册）
-fn paint_ref_t(color : String, node_id : String) -> String {
-  if has_prefix(color, "linear:") || has_prefix(color, "radial:") {
-    return "url(#g_\{svg_id_tag(node_id)}_t)"
+fn tokens_resolve(tok : DesignTokens, color : String) -> String {
+  tok.resolve_color(color)
+}
+
+///|
+/// paint def id：普通节点沿用 g_<tag>；多 paint 用 g_<tag>_<i>；文字加 _t。
+/// tag 用可逆 svg_ns_tag（a-b / a_b 不碰撞），ns 让多板同页不串台。
+fn svg_paint_def_id(
+  node_id : String,
+  index : Int32,
+  ns : String,
+  text~ : Bool,
+  legacy_single~ : Bool,
+) -> String {
+  let tag = svg_ns_tag(node_id)
+  let suffix = if text { "_t" } else { "" }
+  if legacy_single {
+    "g_" + tag + suffix + ns
+  } else {
+    "g_" + tag + suffix + "_" + index.to_string() + ns
   }
-  color
+}
+
+///|
+/// Paint DSL 引用："#hex"/令牌 原样；渐变 → url(#g_tag)；legacy 只做属性
+/// 转义并返回原串（绝不按前缀猜渐变）。
+fn svg_paint_ref(
+  fill : String,
+  node_id : String,
+  ns : String,
+  tok : DesignTokens,
+) -> String {
+  let list = svg_paint_list(fill, tok)
+  match list.first_visible() {
+    None => "none"
+    Some(p) => match p.kind {
+      PaintSolid => xml_attr_escape(p.color)
+      PaintLinear | PaintRadial => {
+        let legacy = list.legacy_single_gradient()
+        "url(#" +
+        svg_paint_def_id(node_id, 0, ns, text=false, legacy_single=legacy) +
+        ")"
+      }
+      PaintImage => "none"
+    }
+  }
+}
+
+///|
+/// 文字色 paint 引用（def 以 _t 后缀注册）
+fn svg_paint_ref_t(
+  color : String,
+  node_id : String,
+  ns : String,
+  tok : DesignTokens,
+) -> String {
+  let list = svg_paint_list(color, tok)
+  match list.first_visible() {
+    None => "none"
+    Some(p) => match p.kind {
+      PaintSolid => xml_attr_escape(p.color)
+      PaintLinear | PaintRadial => {
+        let legacy = list.legacy_single_gradient()
+        "url(#" +
+        svg_paint_def_id(node_id, 0, ns, text=true, legacy_single=legacy) +
+        ")"
+      }
+      PaintImage => "none"
+    }
+  }
 }
 
 ///|
@@ -464,22 +547,21 @@ fn svg_ns_tag(id : String) -> String {
 }
 
 ///|
-/// 遍历文档收集全部渐变，生成 <defs> 段
-fn collect_gradients(doc : Document, ns : String) -> String {
+/// 遍历文档收集 paint defs：N-stop 渐变、image tile pattern、blur 滤镜。
+fn collect_paint_defs(
+  doc : Document,
+  tok : DesignTokens,
+  ns : String,
+) -> String {
   let sb = StringBuilder()
   for id in doc.nodes.keys() {
     match doc.get(id) {
       None => ()
       Some(n) => {
-        let g = gradient_def(n.style.fill, id)
-        if g != "" {
-          sb.write_string(g)
-        }
-        // 文字色也可能是渐变
-        let tg = gradient_def(n.style.text_color, id + "_t")
-        if tg != "" {
-          sb.write_string(tg)
-        }
+        let list = svg_paint_list(n.style.fill, tok)
+        collect_list_defs(sb, list, id, ns, tok, text=false)
+        let text_list = svg_paint_list(n.style.text_color, tok)
+        collect_list_defs(sb, text_list, id, ns, tok, text=true)
       }
     }
   }
@@ -508,6 +590,387 @@ fn collect_gradients(doc : Document, ns : String) -> String {
     ""
   } else {
     "<defs>\{inner}</defs>"
+  }
+}
+
+///|
+fn collect_list_defs(
+  sb : StringBuilder,
+  list : PaintList,
+  node_id : String,
+  ns : String,
+  tok : DesignTokens,
+  text~ : Bool,
+) -> Unit {
+  let vis = list.visible()
+  let legacy_single = list.legacy_single_gradient()
+  if text {
+    // 文字色只消费首个可见 paint
+    if vis.length() > 0 {
+      collect_paint_def(
+        sb,
+        vis[0],
+        node_id,
+        0,
+        ns,
+        tok,
+        text=true,
+        legacy_single~,
+      )
+    }
+  } else {
+    for i in 0..<vis.length() {
+      collect_paint_def(
+        sb,
+        vis[i],
+        node_id,
+        i,
+        ns,
+        tok,
+        text=false,
+        legacy_single~,
+      )
+    }
+  }
+}
+
+///|
+fn collect_paint_def(
+  sb : StringBuilder,
+  p : Paint,
+  node_id : String,
+  index : Int32,
+  ns : String,
+  tok : DesignTokens,
+  text~ : Bool,
+  legacy_single~ : Bool,
+) -> Unit {
+  match p.kind {
+    PaintSolid => ()
+    PaintImage =>
+      if p.fit == "tile" {
+        let id = "pat_" +
+          svg_ns_tag(node_id) +
+          (if text { "_t" } else { "" }) +
+          "_" +
+          index.to_string() +
+          ns
+        sb.write_string(
+          "<pattern id=\"" +
+          id +
+          "\" patternUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\"><image href=\"" +
+          xml_attr_escape(p.src) +
+          "\" x=\"0\" y=\"0\" width=\"32\" height=\"32\" preserveAspectRatio=\"xMidYMid slice\"/></pattern>",
+        )
+      }
+    PaintLinear | PaintRadial => {
+      let id = svg_paint_def_id(
+        node_id,
+        index,
+        ns,
+        text~,
+        legacy_single~,
+      )
+      if paint_kind_eq(p.kind, PaintLinear) {
+        let rad = p.angle * 3.14159265 / 180.0
+        let x2 = (0.5 + 0.5 * rad_cos(rad)).to_string()
+        let y2 = (0.5 + 0.5 * rad_sin(rad)).to_string()
+        let x1 = (0.5 - 0.5 * rad_cos(rad)).to_string()
+        let y1 = (0.5 - 0.5 * rad_sin(rad)).to_string()
+        sb.write_string(
+          "<linearGradient id=\"" +
+          id +
+          "\" x1=\"" +
+          x1 +
+          "\" y1=\"" +
+          y1 +
+          "\" x2=\"" +
+          x2 +
+          "\" y2=\"" +
+          y2 +
+          "\">",
+        )
+      } else {
+        sb.write_string("<radialGradient id=\"" + id + "\"")
+        if !legacy_single {
+          sb.write_string(
+            " cx=\"" +
+            paint_num(p.cx) +
+            "\" cy=\"" +
+            paint_num(p.cy) +
+            "\" r=\"" +
+            paint_num(p.radius) +
+            "\"",
+          )
+        }
+        sb.write_string(">")
+      }
+      let count = p.stops.length()
+      for i in 0..<count {
+        let st = p.stops[i]
+        let color = xml_attr_escape(tok.resolve_color(st.color))
+        if legacy_single {
+          sb.write_string(
+            "<stop offset=\"" +
+            i.to_string() +
+            "\" stop-color=\"" +
+            color +
+            "\"/>",
+          )
+        } else {
+          sb.write_string(
+            "<stop offset=\"" +
+            paint_num(st.offset) +
+            "\" stop-color=\"" +
+            color +
+            "\"",
+          )
+          if st.alpha != 1.0 {
+            sb.write_string(" stop-opacity=\"" + paint_num(st.alpha) + "\"")
+          }
+          sb.write_string("/>")
+        }
+      }
+      if paint_kind_eq(p.kind, PaintLinear) {
+        sb.write_string("</linearGradient>")
+      } else {
+        sb.write_string("</radialGradient>")
+      }
+    }
+  }
+}
+
+///|
+/// 写出单层 paint（bottom→top 中的一层）。
+fn write_paint_layer(
+  sb : StringBuilder,
+  p : Paint,
+  r : Rect,
+  rr : Double,
+  node_id : String,
+  index : Int32,
+  ns : String,
+  tok : DesignTokens,
+) -> Unit {
+  let blend_attr = if p.blend == "normal" {
+    ""
+  } else {
+    " style=\"mix-blend-mode:" + xml_attr_escape(p.blend) + "\""
+  }
+  let alpha_attr = if p.alpha != 1.0 {
+    " opacity=\"" + paint_num(p.alpha) + "\""
+  } else {
+    ""
+  }
+  match p.kind {
+    PaintImage => {
+      let tag = svg_ns_tag(node_id) + "_" + index.to_string() + ns
+      if p.fit == "tile" {
+        sb.write_string(
+          "<rect x=\"" +
+          r.x.to_string() +
+          "\" y=\"" +
+          r.y.to_string() +
+          "\" width=\"" +
+          r.width.to_string() +
+          "\" height=\"" +
+          r.height.to_string() +
+          "\" rx=\"" +
+          rr.to_string() +
+          "\" ry=\"" +
+          rr.to_string() +
+          "\" fill=\"url(#pat_" +
+          tag +
+          ")\"" +
+          alpha_attr +
+          blend_attr +
+          "/>",
+        )
+      } else {
+        let (par, clip_attr, clip_close) = if rr > 0.0 {
+          let cid = "imgfill_" + tag
+          (
+            "xMidYMid slice",
+            " clip-path=\"url(#" + cid + ")\"",
+            "<clipPath id=\"" +
+            cid +
+            "\"><rect x=\"" +
+            r.x.to_string() +
+            "\" y=\"" +
+            r.y.to_string() +
+            "\" width=\"" +
+            r.width.to_string() +
+            "\" height=\"" +
+            r.height.to_string() +
+            "\" rx=\"" +
+            rr.to_string() +
+            "\" ry=\"" +
+            rr.to_string() +
+            "\"/></clipPath>",
+          )
+        } else {
+          ("xMidYMid slice", "", "")
+        }
+        let par = match p.fit {
+          "fill" => "xMidYMid slice"
+          "fit" => "xMidYMid meet"
+          "stretch" => "none"
+          _ => par
+        }
+        if clip_close != "" {
+          sb.write_string(clip_close)
+        }
+        sb.write_string(
+          "<image href=\"" +
+          xml_attr_escape(p.src) +
+          "\" x=\"" +
+          r.x.to_string() +
+          "\" y=\"" +
+          r.y.to_string() +
+          "\" width=\"" +
+          r.width.to_string() +
+          "\" height=\"" +
+          r.height.to_string() +
+          "\" preserveAspectRatio=\"" +
+          par +
+          "\"" +
+          clip_attr +
+          alpha_attr +
+          blend_attr +
+          "/>",
+        )
+      }
+    }
+    PaintSolid => {
+      sb.write_string(
+        "<rect x=\"" +
+        r.x.to_string() +
+        "\" y=\"" +
+        r.y.to_string() +
+        "\" width=\"" +
+        r.width.to_string() +
+        "\" height=\"" +
+        r.height.to_string() +
+        "\" rx=\"" +
+        rr.to_string() +
+        "\" ry=\"" +
+        rr.to_string() +
+        "\" fill=\"" +
+        xml_attr_escape(p.color) +
+        "\"" +
+        alpha_attr +
+        blend_attr +
+        "/>",
+      )
+    }
+    PaintLinear | PaintRadial => {
+      let id = svg_paint_def_id(
+        node_id,
+        index,
+        ns,
+        text=false,
+        legacy_single=false,
+      )
+      sb.write_string(
+        "<rect x=\"" +
+        r.x.to_string() +
+        "\" y=\"" +
+        r.y.to_string() +
+        "\" width=\"" +
+        r.width.to_string() +
+        "\" height=\"" +
+        r.height.to_string() +
+        "\" rx=\"" +
+        rr.to_string() +
+        "\" ry=\"" +
+        rr.to_string() +
+        "\" fill=\"url(#" +
+        id +
+        ")\"" +
+        alpha_attr +
+        blend_attr +
+        "/>",
+      )
+    }
+  }
+}
+
+///|
+/// 描边 rect（paint 栈置顶；fill 不参与）
+fn write_stroke_rect(
+  sb : StringBuilder,
+  n : Node,
+  r : Rect,
+  rr : Double,
+  tok : DesignTokens,
+) -> Unit {
+  let sw = if n.style.stroke_width > 0.0 {
+    n.style.stroke_width
+  } else {
+    1.0
+  }
+  sb.write_string(
+    "<rect x=\"" +
+    r.x.to_string() +
+    "\" y=\"" +
+    r.y.to_string() +
+    "\" width=\"" +
+    r.width.to_string() +
+    "\" height=\"" +
+    r.height.to_string() +
+    "\" rx=\"" +
+    rr.to_string() +
+    "\" ry=\"" +
+    rr.to_string() +
+    "\" fill=\"none\" stroke=\"" +
+    xml_attr_escape(tok.resolve_color(n.style.stroke)) +
+    "\" stroke-width=\"" +
+    sw.to_string() +
+    "\"",
+  )
+  match dash_array(n.style.stroke_dash) {
+    Some(da) => sb.write_string(" stroke-dasharray=\"" + da + "\"")
+    None => ()
+  }
+  sb.write_string("/>")
+}
+
+///|
+/// 单一 filter 属性：shadow+blur 同设时引用合并滤镜 def（fx_<id>，
+/// collect_paint_defs 生成）——输出两个同名属性是 XML 非良构。
+fn write_shape_filter(sb : StringBuilder, n : Node, ns : String) -> Unit {
+  if n.style.shadow != "none" && n.style.blur > 0.0 {
+    sb.write_string(" filter=\"url(#fx_\{svg_id_tag(n.id)}\{ns})\"")
+  } else if n.style.shadow != "none" {
+    sb.write_string(" filter=\"url(#\{n.style.shadow}\{ns})\"")
+  } else if n.style.blur > 0.0 {
+    sb.write_string(" filter=\"url(#blur_\{svg_id_tag(n.id)}\{ns})\"")
+  }
+}
+
+///|
+/// 单一 transform 属性：变换列表从右向左作用，flip 矩阵写在左侧即左乘 rotate。
+fn write_shape_transform(sb : StringBuilder, n : Node, r : Rect) -> Unit {
+  let transforms : Array[String] = []
+  if n.style.flip != "none" {
+    let cx = r.x + r.width / 2.0
+    let cy = r.y + r.height / 2.0
+    let m = match n.style.flip {
+      "h" => "-1,1"
+      "v" => "1,-1"
+      _ => "-1,-1"
+    }
+    transforms.push(
+      "translate(\{cx} \{cy}) scale(\{m}) translate(\{-cx} \{-cy})",
+    )
+  }
+  if n.style.rotate != 0.0 {
+    let cx = r.x + r.width / 2.0
+    let cy = r.y + r.height / 2.0
+    transforms.push("rotate(\{n.style.rotate} \{cx} \{cy})")
+  }
+  if transforms.length() > 0 {
+    sb.write_string(" transform=\"\{jstr8(transforms, " ")}\"")
   }
 }
 
@@ -639,6 +1102,36 @@ fn xml_escape(s : String) -> String {
       '<' => sb.write_string("&lt;")
       '>' => sb.write_string("&gt;")
       _ => sb.write_char(c)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// XML 属性值转义：除 & < > 外还处理引号与全部 C0 控制符。
+/// 文本内容仍用 xml_escape（只转 & < >），属性值一律走本函数。
+fn xml_attr_escape(s : String) -> String {
+  let sb = StringBuilder()
+  for c in s.iter() {
+    match c {
+      '&' => sb.write_string("&amp;")
+      '<' => sb.write_string("&lt;")
+      '>' => sb.write_string("&gt;")
+      '"' => sb.write_string("&quot;")
+      '\'' => sb.write_string("&#39;")
+      _ => {
+        let code = c.to_int()
+        if code < 0x20 {
+          sb.write_string("&#x")
+          let hi = (code >> 4) & 15
+          let lo = code & 15
+          sb.write_char((if hi < 10 { hi + 48 } else { hi + 87 }).unsafe_to_char())
+          sb.write_char((if lo < 10 { lo + 48 } else { lo + 87 }).unsafe_to_char())
+          sb.write_string(";")
+        } else {
+          sb.write_char(c)
+        }
+      }
     }
   }
   sb.to_string()

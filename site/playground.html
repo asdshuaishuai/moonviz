@@ -1006,14 +1006,37 @@ function renderProps(){
   const box=$('props');const n=selNode?nodeOf(selNode):null;
   if(!n){box.innerHTML='<div class="empty-insp">在画布中点击元素选中<br>拖拽移动 · 右侧改属性<br>Del 删除 · ⌘Z 撤销</div>';return;}
   const fill=n.style&&n.style.fill&&n.style.fill!=='none'?n.style.fill:'#ffffff';
-  const hex=/^#[0-9a-fA-F]{6}$/.test(fill)?fill:'#ffffff';
+  // query 投影的只读 fills：取最上层可见 paint 的代表色，渐变取最接近
+  // offset=0.5 的 stop，image 用中性灰；不再把整串 paint 当 hex。
+  const paints=(n.style&&Array.isArray(n.style.fills))?n.style.fills:[];
+  const vis=paints.filter(p=>p.enabled!==false&&!(p.kind==='solid'&&p.color==='none'));
+  let rep='#ffffff';
+  if(vis.length){
+    const p=vis[vis.length-1];
+    if(p.kind==='solid') rep=p.color||'#ffffff';
+    else if(p.kind==='image') rep='#E5E7EB';
+    else if(Array.isArray(p.stops)&&p.stops.length){
+      let best=p.stops[0],bd=Math.abs((best.offset||0)-0.5);
+      p.stops.forEach(st=>{const d=Math.abs((st.offset||0)-0.5);if(d<bd){best=st;bd=d;}});
+      rep=best.color||'#ffffff';
+    }
+  }
+  const hm=/^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(rep);
+  let hex='#ffffff';
+  if(hm){
+    let b=hm[1];
+    if(b.length===3||b.length===4) b=b.slice(0,3).split('').map(c=>c+c).join('');
+    else b=b.slice(0,6);
+    hex='#'+b;
+  }
+  const paintSummary=vis.length>1?`${vis.length} 层 · ${rep}`:fill;
   box.innerHTML=`
     <div class="pcard">
       <div class="pid">${n.id}</div>
       <div class="pkind">${n.kind||''}${n.component?' · '+n.component:''}</div>
       <div class="prow"><label>X/Y</label><input type="number" id="pv-x" value="${Math.round(n.rect.x)}"><input type="number" id="pv-y" value="${Math.round(n.rect.y)}"></div>
       <div class="prow"><label>W/H</label><input type="number" id="pv-w" value="${Math.round(n.rect.w)}"><input type="number" id="pv-h" value="${Math.round(n.rect.h)}"></div>
-      <div class="prow3"><label>填充</label><span class="colorpair"><input type="color" id="pv-fill-c" value="${hex}"><input type="text" id="pv-fill" value="${fill}"></span></div>
+      <div class="prow3"><label>填充</label><span class="colorpair"><input type="color" id="pv-fill-c" value="${hex}"><input type="text" id="pv-fill" value="${paintSummary}" title="编辑会替换整个 paint 栈"></span></div>
       <div class="prow3"><label>文本</label><input type="text" id="pv-text" value="${(n.text||'').replace(/"/g,'&quot;')}"></div>
       <div class="pbtns">
         <button onclick="centerH()">居中↔</button><button onclick="centerV()">居中↕</button>

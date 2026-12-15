@@ -255,6 +255,40 @@ pub fn Project::define_component_state(
   if !ab.doc.has(node_id) {
     return Err("unknown_node: \{node_id}")
   }
+  // state CSS 只有单条 fill 声明：基底多 paint/渐变/image 会把所有层压成
+  // 一色，明确拒绝而不是静默失真。
+  let base_fill = match ab.doc.nodes.get(node_id) {
+    Some(n) => n.style.fill
+    None => "none"
+  }
+  let base = PaintList::parse_load(base_fill)
+  let base_vis = base.visible()
+  let base_paint_ok = base_vis.length() <= 1 &&
+    (base_vis.length() == 0 ||
+      (paint_kind_eq(base_vis[0].kind, PaintSolid) && base_vis[0].legacy == ""))
+  if !base_paint_ok {
+    return Err(
+      "state_paint_multi_unsupported: 基底 fill 为多 paint/渐变/图片，状态 CSS 无法表达",
+    )
+  }
+  if patch.fill is Some(f) {
+    match PaintList::parse_load(f).state_css_color(self.tokens) {
+      Some(_) => ()
+      None =>
+        return Err(
+          "state_paint_unsupported: 状态 fill 仅允许 none 或单层实色",
+        )
+    }
+  }
+  if patch.text_color is Some(c) {
+    match PaintList::parse_load(c).state_css_color(self.tokens) {
+      Some(_) => ()
+      None =>
+        return Err(
+          "state_paint_unsupported: 状态 text_color 仅允许 none 或单层实色",
+        )
+    }
+  }
   let def = match self.node_states.get(node_id) {
     Some(d) => d
     None => { node_id, states: Map([]), current: "default", }

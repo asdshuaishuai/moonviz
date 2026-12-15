@@ -353,3 +353,38 @@ test "短形式组件：line_height 参数经 apply_decl_style 生效" {
     Err(e) => abort("短形式 line_height 解析失败：\{e.describe()}")
   }
 }
+
+///|
+test "decl: paint-list fill 经 MBT 往返不截断" {
+  let p = @core.Project::new()
+  let ab = p.create_artboard(name="paint", width=200.0, height=100.0)
+  let fill = "#FFFFFF;linear:#ff0000:#0000ff@45;image:fit:data:image/png%3Bbase64%2CAAAA"
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..@core.Node::make("paint_node", @core.Rect),
+        width: @core.Fixed(50.0),
+        height: @core.Fixed(20.0),
+        style: { ..@core.NodeStyle::default(), fill },
+      }
+      let _ = a.doc.insert_node(n, a.doc.root_id)
+    }
+    None => ()
+  }
+  let mbt = match project_to_mbt(p) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  let reloaded = match load_mbt_project(mbt.to_mbt()) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  match reloaded.project.artboards.get(ab) {
+    Some(a) =>
+      match a.doc.nodes.get("paint_node") {
+        Some(n) => assert_eq(n.style.fill, fill)
+        None => abort("paint_node missing after MBT roundtrip")
+      }
+    None => abort("artboard missing after MBT roundtrip")
+  }
+}

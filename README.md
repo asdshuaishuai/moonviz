@@ -30,7 +30,7 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   index (instance `scale`, path-aware overrideValues for text/image/visibility/
   color/text style/layer style/nested symbol swap, background, cycle / depth /
   node-budget guards) and definition subtrees keep nested instances static;
-  free paths / gradients / constraints remain `lossy` and deferred.
+  free paths / constraints remain `lossy` and deferred; fills[]/gradients/images now round-trip through the paint stack (N-stop, per-paint alpha/blend, disabled).
   Also available as MCP `import_sketch` /
   `export_sketch` / `patch_sketch` and SDK `@sdk.import_sketch` /
   `export_sketch` / `patch_sketch`.
@@ -47,7 +47,7 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   - `generate_from_doc` now lands the declared `platform_class` canvas size and
     device tag on the generated artboard; `generate` / `generate_multi` accept
     optional `width` / `height` / `device_tag` and resize via `resize_canvas`.
-- Test matrix: default target 545 / `--target native` 569, all green.
+- Test matrix: default target 577 / `--target native` 602, all green.
 
 ## What's New in 0.2.0
 

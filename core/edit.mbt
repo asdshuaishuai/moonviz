@@ -240,6 +240,13 @@ pub fn Project::edit_node(
             Err(e) => return Err(e)
           }
         }
+        if k == "fill" || k == "text_color" {
+          let (_, v) = kv
+          match paint_canonical(v) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
       }
       let applied : Array[String] = []
       let _ = ab.doc.update_node(node_id, n => {
@@ -280,7 +287,7 @@ pub fn Project::edit_node(
               // "primary" 等角色名即得主题色，字面 hex 原样透传不受影响
               cur = {
                 ..cur,
-                style: { ..cur.style, fill: self.tokens.resolve_color(v), },
+                style: { ..cur.style, fill: self.tokens.resolve_paint(v), },
               }
               applied.push("fill")
             }
@@ -291,7 +298,7 @@ pub fn Project::edit_node(
                 ..cur,
                 style: {
                   ..cur.style,
-                  text_color: self.tokens.resolve_color(v),
+                  text_color: self.tokens.resolve_paint(v),
                 },
               }
               applied.push("text_color")
