@@ -90,6 +90,9 @@ pub(all) struct NodeStyle {
   /// 节点级入场动效预设（"" = 无）：当前白名单只有 "fade_in"，
   /// 由 animation.mbt 的 validate_node_motion 校验后写入/导出
   motion : String
+  /// 自由路径（SVG path data，节点局部像素坐标；"" = 非路径节点）。
+  /// Rect 携带 path 时渲染/导出为矢量轮廓而不是矩形（Sketch shapePath 导入）。
+  path : String
 }
 
 ///|
@@ -115,6 +118,7 @@ pub fn NodeStyle::default() -> NodeStyle {
     stroke_dash: "solid",
     visible: true,
     motion: "",
+    path: "",
   }
 }
 

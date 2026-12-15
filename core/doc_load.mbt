@@ -113,6 +113,7 @@ fn parse_node_obj(
   let mut text_align = "left"
   let mut font_style = "normal"
   let mut stroke_dash = "solid"
+  let mut path = ""
   let mut visible = true
   let mut constraint = "lt"
   let mut flip = "none"
@@ -207,6 +208,7 @@ fn parse_node_obj(
         if sp.stroke_dash != "" {
           stroke_dash = sp.stroke_dash
         }
+        path = sp.path
         visible = sp.visible
         pos = send
       } else {
@@ -307,6 +309,7 @@ fn parse_node_obj(
       font_style,
       stroke_dash,
       visible,
+      path,
     },
     constraint,
   }
@@ -667,7 +670,7 @@ fn char_code2(s : String, i : Int32) -> Int32 {
 /// 解析 style 子对象：返回 (fill, stroke, stroke_width, corner_radius, opacity,
 ///                          font_size, text_color, font_weight, shadow, rotate,
 ///                          blur, blend, line_height, tracking, flip,
-///                          text_align, font_style, stroke_dash, visible)
+///                          text_align, font_style, stroke_dash, path, visible)
 struct StyleParse {
   fill : String
   has_fills : Bool
@@ -688,6 +691,7 @@ struct StyleParse {
   text_align : String
   font_style : String
   stroke_dash : String
+  path : String
   visible : Bool
 }
 
@@ -725,6 +729,7 @@ fn parse_style_obj(obj : String) -> StyleParse {
   let mut text_align = ""
   let mut font_style = ""
   let mut stroke_dash = ""
+  let mut path = ""
   let mut visible = true
   let n = obj.length()
   let mut pos = 1 // 跳过 {
@@ -758,6 +763,7 @@ fn parse_style_obj(obj : String) -> StyleParse {
         "text_align" => text_align = vt
         "font_style" => font_style = vt
         "stroke_dash" => stroke_dash = vt
+        "path" => path = vt
         _ => ()
       }
     } else if key_t == "fills" {
@@ -824,6 +830,7 @@ fn parse_style_obj(obj : String) -> StyleParse {
     text_align,
     font_style,
     stroke_dash,
+    path,
     visible,
   }
 }

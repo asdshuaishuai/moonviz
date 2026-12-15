@@ -657,6 +657,185 @@ fn sk_shape_group_primitive(
 }
 
 ///|
+/// Sketch curvePoint 的坐标串 "{x, y}" → (x, y)（归一化坐标，可超出 0..1）。
+fn sk_point_xy(s : String) -> (Double, Double)? {
+  let n = s.length()
+  let mut p = 0
+  let mut found = false
+  while p < n && !found {
+    match s.get_char(p) {
+      Some(c) =>
+        if vec_is_num_start(c.to_int()) {
+          found = true
+        } else {
+          p = p + 1
+        }
+      None => p = n
+    }
+  }
+  if p >= n {
+    return None
+  }
+  let (x, p1) = match vec_read_number(s, p) {
+    Some(pair) => pair
+    None => return None
+  }
+  let mut q = p1
+  let mut found2 = false
+  while q < n && !found2 {
+    match s.get_char(q) {
+      Some(c) =>
+        if vec_is_num_start(c.to_int()) {
+          found2 = true
+        } else {
+          q = q + 1
+        }
+      None => q = n
+    }
+  }
+  if q >= n {
+    return None
+  }
+  match vec_read_number(s, q) {
+    Some((y, _)) => Some((x, y))
+    None => None
+  }
+}
+
+///|
+/// shapePath / line / triangle / polygon / star 都是 curvePoint 轮廓。
+fn sk_is_path_class(cls : String) -> Bool {
+  cls == "shapePath" ||
+  cls == "line" ||
+  cls == "triangle" ||
+  cls == "polygon" ||
+  cls == "star"
+}
+
+///|
+/// curvePoint 数组 → 子路径。坐标按 (w,h) 放大并加 (ox,oy) 偏移。
+fn sk_layer_points_subpath(
+  layer : @json.Json,
+  w : Double,
+  h : Double,
+  ox : Double,
+  oy : Double,
+) -> VecSubpath? {
+  let pts_json = sk_jarr(layer, "points")
+  if pts_json.length() == 0 {
+    return None
+  }
+  let pts : Array[VecPoint] = []
+  for p in pts_json.iter() {
+    let xy = match sk_point_xy(sk_jstr(p, "point")) {
+      Some(v) => v
+      None => return None
+    }
+    let from = match sk_point_xy(sk_jstr(p, "curveFrom")) {
+      Some(v) => v
+      None => xy
+    }
+    let to = match sk_point_xy(sk_jstr(p, "curveTo")) {
+      Some(v) => v
+      None => xy
+    }
+    let has_out = sk_jbool(p, "hasCurveFrom", fallback=false)
+    let has_in = sk_jbool(p, "hasCurveTo", fallback=false)
+    pts.push({
+      x: ox + xy.0 * w,
+      y: oy + xy.1 * h,
+      in_x: ox + to.0 * w,
+      in_y: oy + to.1 * h,
+      has_in,
+      out_x: ox + from.0 * w,
+      out_y: oy + from.1 * h,
+      has_out,
+    })
+  }
+  let closed = sk_jbool(layer, "isClosed", fallback=false)
+  vec_subpath_from_points(pts, closed)
+}
+
+///|
+fn sk_layer_points_d(
+  layer : @json.Json,
+  w : Double,
+  h : Double,
+  ox : Double,
+  oy : Double,
+) -> String? {
+  match sk_layer_points_subpath(layer, w, h, ox, oy) {
+    Some(sub) => Some(vec_subpaths_to_d([sub]))
+    None => None
+  }
+}
+
+///|
+/// shapeGroup → 复合路径：全部子层都是 curvePoint 轮廓且布尔运算为
+/// union（-1/0）时，把各子层轮廓拼成多子路径。单子层按原样提取；
+/// 多子层按 nonzero 填充近似 union（与 Sketch 的并集语义一致）。
+fn sk_shape_group_path(
+  layer : @json.Json,
+  scale : Double,
+) -> String? {
+  let kids = sk_jarr(layer, "layers")
+  if kids.length() == 0 {
+    return None
+  }
+  let subs : Array[VecSubpath] = []
+  for k in kids.iter() {
+    if !sk_is_path_class(sk_jclass(k)) {
+      return None
+    }
+    let bo = sk_jnum(k, "booleanOperation", fallback=0.0).to_int()
+    if bo != 0 && bo != -1 {
+      return None
+    }
+    let (kx, ky, kw, kh) = sk_frame(k)
+    if kw <= 0.0 || kh <= 0.0 {
+      return None
+    }
+    match sk_layer_points_subpath(k, kw * scale, kh * scale, kx * scale, ky * scale) {
+      Some(sub) => subs.push(sub)
+      None => return None
+    }
+  }
+  if subs.length() == 0 {
+    return None
+  }
+  // 复合路径按 nonzero 填充：子层轮廓方向不一致会在并集里挖洞，
+  // 统一到首个非零面积子路径的方向。
+  let mut target = 0.0
+  for sub in subs.iter() {
+    let a = vec_subpath_area(sub)
+    if target == 0.0 && (a > 0.01 || a < -0.01) {
+      target = if a > 0.0 { 1.0 } else { -1.0 }
+    }
+  }
+  if target != 0.0 {
+    let mut i = 0
+    for sub in subs.iter() {
+      let a = vec_subpath_area(sub)
+      if (a > 0.01 && target < 0.0) || (a < -0.01 && target > 0.0) {
+        subs[i] = vec_subpath_reverse(sub)
+      }
+      i = i + 1
+    }
+  }
+  Some(vec_subpaths_to_d(subs))
+}
+
+///|
+fn sk_points_have_corner_radius(layer : @json.Json) -> Bool {
+  for p in sk_jarr(layer, "points").iter() {
+    if sk_jnum(p, "cornerRadius", fallback=0.0) > 0.0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn sk_import_layer(
   archive : SketchArchive,
   doc : Document,
@@ -767,6 +946,21 @@ fn sk_import_layer(
   let primitive_is_oval = match shape_primitive {
     Some(k) => sk_jclass(k) == "oval"
     None => false
+  }
+  // 自由路径：shapePath 等 curvePoint 图层直接取轮廓；shapeGroup 只有单个
+  // curvePoint 子层时同样可表达（多子层布尔运算仍按不支持上报）。
+  let shape_path_d = if cls == "shapeGroup" {
+    sk_shape_group_path(layer, gs)
+  } else {
+    None
+  }
+  let path_d = match shape_path_d {
+    Some(d) => Some(d)
+    None => if sk_is_path_class(cls) {
+      sk_layer_points_d(layer, w, h, 0.0, 0.0)
+    } else {
+      None
+    }
   }
   // 只有本应成为 Group 的容器才尝试栈投影；shapeGroup 等已是 Rect 降级。
   // symbolInstance 自身与克隆子树禁止投影：实例的布局语义在 master，
@@ -881,10 +1075,22 @@ fn sk_import_layer(
     if radius > 0.0 {
       style = { ..style, corner_radius: radius, }
     }
-    if cls == "shapeGroup" &&
-      sk_jarr(layer, "layers").length() > 0 &&
-      shape_primitive is None {
-      lossy.push("sketch_shape_unsupported: " + name)
+    if cls == "shapeGroup" && shape_primitive is None {
+      match path_d {
+        Some(d) => style = { ..style, path: d, }
+        None =>
+          if sk_jarr(layer, "layers").length() > 0 {
+            lossy.push("sketch_shape_unsupported: " + name)
+          }
+      }
+    }
+  } else if sk_is_path_class(cls) {
+    match path_d {
+      Some(d) => style = { ..style, path: d, }
+      None => lossy.push("sketch_shape_unsupported: " + name)
+    }
+    if sk_points_have_corner_radius(layer) {
+      lossy.push("sketch_path_corner_radius: " + name)
     }
   } else if cls == "bitmap" {
     // 图片 override 优先于 master 原图：命中即用，不再回退原 ref。
@@ -1061,7 +1267,10 @@ fn sk_import_layer(
         sk_override_report_unexpanded(all, name, lossy)
       }
     }
-  } else if cls != "group" && cls != "artboard" && cls != "page" {
+  } else if cls != "group" &&
+    cls != "artboard" &&
+    cls != "page" &&
+    !sk_is_path_class(cls) {
     lossy.push("sketch_unknown_layer: " + cls + " " + name)
   }
   // 路径感知 override：style_* → textStyle → 显式字段；text/image/visible

@@ -689,6 +689,7 @@ fn query_node_json(id : String, n : Node, r : Rect, parent : String) -> String {
   out.write_string("\"align\":\"" + n.style.text_align + "\",")
   out.write_string("\"italic\":\"" + n.style.font_style + "\",")
   out.write_string("\"dash\":\"" + n.style.stroke_dash + "\",")
+  out.write_string("\"path\":\"" + json_escape_field(n.style.path) + "\",")
   out.write_string(
     "\"visible\":" + (if n.style.visible { "true" } else { "false" }),
   )

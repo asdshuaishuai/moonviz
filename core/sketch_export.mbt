@@ -532,6 +532,117 @@ fn sk_export_group_layout(
 }
 
 ///|
+/// VecPoint → Sketch curvePoint JSON（坐标按 frame 尺寸归一化）。
+fn sk_path_point_json(p : VecPoint, w : Double, h : Double) -> String {
+  let nw = if w > 0.0 { w } else { 1.0 }
+  let nh = if h > 0.0 { h } else { 1.0 }
+  let pt = "{" + sk_num(p.x / nw) + ", " + sk_num(p.y / nh) + "}"
+  let from = "{" + sk_num(p.out_x / nw) + ", " + sk_num(p.out_y / nh) + "}"
+  let to = "{" + sk_num(p.in_x / nw) + ", " + sk_num(p.in_y / nh) + "}"
+  "{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"curveFrom\":\"" +
+  from +
+  "\",\"curveMode\":4,\"curveTo\":\"" +
+  to +
+  "\",\"hasCurveFrom\":" +
+  (if p.has_out { "true" } else { "false" }) +
+  ",\"hasCurveTo\":" +
+  (if p.has_in { "true" } else { "false" }) +
+  ",\"point\":\"" +
+  pt +
+  "\"}"
+}
+
+///|
+/// 单条子路径 → shapePath 图层 JSON。
+fn sk_shape_path_layer_json(
+  node : Node,
+  sub : VecSubpath,
+  uuid : String,
+  frame : String,
+  w : Double,
+  h : Double,
+  style_json : String,
+  tail : String,
+  boolean_op : Int,
+) -> String {
+  let pts = vec_subpath_points(sub)
+  let points : Array[String] = []
+  for p in pts.iter() {
+    points.push(sk_path_point_json(p, w, h))
+  }
+  "{\"_class\":\"shapePath\",\"do_objectID\":\"" +
+  uuid +
+  "\",\"booleanOperation\":" +
+  boolean_op.to_string() +
+  ",\"name\":\"" +
+  json_escape(node.name) +
+  "\",\"frame\":" +
+  frame +
+  ",\"style\":" +
+  style_json +
+  ",\"edited\":true,\"isClosed\":" +
+  (if sub.closed { "true" } else { "false" }) +
+  ",\"isVisible\":true,\"isLocked\":false,\"pointRadiusBehaviour\":1,\"points\":[" +
+  points.join(",") +
+  "],\"windingRule\":1" +
+  tail +
+  "}"
+}
+
+///|
+/// shapePath 子层：空 style（fills/borders 归组承载）。
+fn sk_empty_style_json() -> String {
+  "{\"_class\":\"style\",\"fills\":[],\"borders\":[],\"shadows\":[],\"contextSettings\":{\"_class\":\"graphicsContextSettings\",\"blendMode\":0,\"opacity\":1}}"
+}
+
+///|
+/// 多子路径 → shapeGroup（子层布尔 union；组承载节点 style）。
+fn sk_shape_group_path_json(
+  node : Node,
+  subs : Array[VecSubpath],
+  uuid : String,
+  frame : String,
+  w : Double,
+  h : Double,
+  style_json : String,
+  tail : String,
+) -> String {
+  let children : Array[String] = []
+  let child_frame = sk_frame_json(0.0, 0.0, w, h)
+  let mut i = 0
+  for sub in subs.iter() {
+    let child_uuid = sketch_uuid(node.id + ":p" + i.to_string())
+    children.push(
+      sk_shape_path_layer_json(
+        node,
+        sub,
+        child_uuid,
+        child_frame,
+        w,
+        h,
+        sk_empty_style_json(),
+        "",
+        0,
+      ),
+    )
+    i = i + 1
+  }
+  "{\"_class\":\"shapeGroup\",\"do_objectID\":\"" +
+  uuid +
+  "\",\"booleanOperation\":-1,\"name\":\"" +
+  json_escape(node.name) +
+  "\",\"frame\":" +
+  frame +
+  ",\"style\":" +
+  style_json +
+  ",\"hasClickThrough\":false,\"windingRule\":1,\"layers\":[" +
+  children.join(",") +
+  "]" +
+  tail +
+  "}"
+}
+
+///|
 fn sk_export_node(
   doc : Document,
   id : String,
@@ -628,19 +739,88 @@ fn sk_export_node(
           "}"
       }
     }
-    Rect =>
-      "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
-      uuid +
-      "\",\"name\":\"" +
-      json_escape(node.name) +
-      "\",\"frame\":" +
-      frame +
-      ",\"fixedRadius\":" +
-      sk_num(node.style.corner_radius) +
-      ",\"style\":" +
-      sk_style_json(node.style, warnings, lossy, node.name, tokens=Some(tok), images=Some(images), image_order=Some(image_order)) +
-      tail +
-      "}"
+    Rect => {
+      let style_json = sk_style_json(
+        node.style,
+        warnings,
+        lossy,
+        node.name,
+        tokens=Some(tok),
+        images=Some(images),
+        image_order=Some(image_order),
+      )
+      let rect_json = "{\"_class\":\"rectangle\",\"do_objectID\":\"" +
+        uuid +
+        "\",\"name\":\"" +
+        json_escape(node.name) +
+        "\",\"frame\":" +
+        frame +
+        ",\"fixedRadius\":" +
+        sk_num(node.style.corner_radius) +
+        ",\"style\":" +
+        style_json +
+        tail +
+        "}"
+      if node.style.path == "" {
+        rect_json
+      } else {
+        match vec_path_parse(node.style.path) {
+          Some(subs) =>
+            if subs.length() == 1 {
+              let pts = vec_subpath_points(subs[0])
+              if pts.length() < 2 {
+                lossy.push("sketch_path_export_unsupported: " + node.name)
+                rect_json
+              } else {
+                sk_shape_path_layer_json(
+                  node,
+                  subs[0],
+                  uuid,
+                  frame,
+                  fw,
+                  fh,
+                  style_json,
+                  tail,
+                  -1,
+                )
+              }
+            } else if subs.length() > 1 {
+              // 多子路径以 shapeGroup union 导出：正反 winding 混合时原稿
+              // 可能依赖 nonzero 挖洞，union 会把洞填实（显式上报）。
+              let mut pos = false
+              let mut neg = false
+              for sub in subs.iter() {
+                let a = vec_subpath_area(sub)
+                if a > 0.01 {
+                  pos = true
+                } else if a < -0.01 {
+                  neg = true
+                }
+              }
+              if pos && neg {
+                lossy.push("sketch_path_compound_union: " + node.name)
+              }
+              sk_shape_group_path_json(
+                node,
+                subs,
+                uuid,
+                frame,
+                fw,
+                fh,
+                style_json,
+                tail,
+              )
+            } else {
+              lossy.push("sketch_path_export_unsupported: " + node.name)
+              rect_json
+            }
+          None => {
+            lossy.push("sketch_path_export_unsupported: " + node.name)
+            rect_json
+          }
+        }
+      }
+    }
     Group | Frame => {
       // 导入后的 symbolInstance/symbolMaster 都是普通 Group（实例已按 master
       // 展开为子层）；导出不重建符号，也不写 symbolID/overrideValues。

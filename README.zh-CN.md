@@ -21,7 +21,7 @@
   `Frame`+`StackLayout`（可完整表达时回写 Smart Layout）；symbol 实例按
   跨页 master 索引展开（实例 `scale`、路径感知 override（文本/图片/显隐/
   颜色/文本样式/图层样式/嵌套 swap）、背景色、循环/深度/节点预算守卫），
-  定义子树里的嵌套实例保持静态；自由路径/约束仍按 `lossy` 上报并后置；fills[]（渐变/图片/多填充/每层 alpha·blend/disabled）已按 paint 栈完整往返。同时提供 MCP `import_sketch`/
+  定义子树里的嵌套实例保持静态；自由路径（`shapePath` curvePoint / shapeGroup 并集）已按 SVG path 矢量往返，布尔差集/蒙版与约束仍按 `lossy` 上报并后置；fills[]（渐变/图片/多填充/每层 alpha·blend/disabled）已按 paint 栈完整往返。同时提供 MCP `import_sketch`/
   `export_sketch`/`patch_sketch` 与 SDK `@sdk.import_sketch`/`export_sketch`/
   `patch_sketch`。
 - **0.2.0 评审修复**——
@@ -34,7 +34,7 @@
   - `generate_from_doc` 按声明 `platform_class` 落画布尺寸与设备标签；
     `generate`/`generate_multi` 新增可选 `width`/`height`/`device_tag`，
     经 `resize_canvas` 强制对齐。
-- 测试矩阵：默认目标 578 / `--target native` 603，全绿。
+- 测试矩阵：默认目标 591 / `--target native` 616，全绿。
 
 ## 0.2.0 新特性
 

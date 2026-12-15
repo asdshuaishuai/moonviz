@@ -195,6 +195,7 @@ fn is_edit_key(k : String) -> Bool {
     | "align"
     | "italic"
     | "dash"
+    | "path"
     | "visible"
     | "width_mode"
     | "height_mode"
@@ -211,7 +212,7 @@ fn is_edit_key(k : String) -> Bool {
 
 ///|
 /// 人类编辑：key=value 批量更新节点属性。
-/// 支持键：w h text fill text_color stroke radius opacity font_size weight
+/// 支持键：w h text fill text_color stroke radius opacity font_size weight path
 pub fn Project::edit_node(
   self : Project,
   artboard~ : String,
@@ -257,25 +258,52 @@ pub fn Project::edit_node(
           match k {
             // w/h 接受数字（Fixed）或 "fill"/"hug" 简写（与 @decl.fill/@decl.hug 同义）
             "w" => {
-              cur = {
-                ..cur,
-                width: match v {
-                  "fill" => Fill
-                  "hug" => Hug
-                  _ => Fixed(d)
-                },
+              let next_w = match v {
+                "fill" => Fill
+                "hug" => Hug
+                _ => Fixed(d)
               }
+              // 矢量节点跟框缩放：路径坐标是节点局部像素，改宽必须同步 x
+              if cur.style.path != "" && d > 0.0 {
+                let ow = match cur.width {
+                  Fixed(x) => x
+                  _ => 0.0
+                }
+                if ow > 0.0 && d != ow {
+                  cur = {
+                    ..cur,
+                    style: {
+                      ..cur.style,
+                      path: vec_scale_path(cur.style.path, d / ow, 1.0),
+                    },
+                  }
+                }
+              }
+              cur = { ..cur, width: next_w, }
               applied.push("w")
             }
             "h" => {
-              cur = {
-                ..cur,
-                height: match v {
-                  "fill" => Fill
-                  "hug" => Hug
-                  _ => Fixed(d)
-                },
+              let next_h = match v {
+                "fill" => Fill
+                "hug" => Hug
+                _ => Fixed(d)
               }
+              if cur.style.path != "" && d > 0.0 {
+                let oh = match cur.height {
+                  Fixed(x) => x
+                  _ => 0.0
+                }
+                if oh > 0.0 && d != oh {
+                  cur = {
+                    ..cur,
+                    style: {
+                      ..cur.style,
+                      path: vec_scale_path(cur.style.path, 1.0, d / oh),
+                    },
+                  }
+                }
+              }
+              cur = { ..cur, height: next_h, }
               applied.push("h")
             }
             "text" => {
@@ -389,6 +417,12 @@ pub fn Project::edit_node(
               let ds = if v == "dashed" || v == "dotted" { v } else { "solid" }
               cur = { ..cur, style: { ..cur.style, stroke_dash: ds, }, }
               applied.push("dash")
+            }
+            // 自由路径（SVG path data，节点局部坐标）；空串/none 清除
+            "path" => {
+              let ps = if v == "none" { "" } else { v }
+              cur = { ..cur, style: { ..cur.style, path: ps }, }
+              applied.push("path")
             }
             "visible" => {
               let vis = !(v == "false" ||

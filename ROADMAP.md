@@ -28,21 +28,21 @@
 
 ### Sketch v1
 
-`.sketch` ↔ Project（artboard/group/text/rect/oval/bitmap/tap flow），CLI
+`.sketch` ↔ Project（artboard/group/text/rect/oval/bitmap/shapePath 矢量/tap flow），CLI
 `sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64` /
 `sketch-patch-b64`；确定性 ZIP 导出 + 原稿补丁回写（未知字段保留）；识别
 `design_spec`/`spec_gaps` 与组件候选。Smart Layout/Flex 静态映射为
 `Frame`+`StackLayout`，可表达时回写 Inferred `groupLayout`；symbol 实例按
 跨页 master 展开（scale/路径感知 override（文本/图片/显隐/颜色/文本样式/
 图层样式/嵌套 swap）/背景，循环/深度/预算守卫），paint 栈（多填充/渐变/
-图片/每层 alpha·blend）完整往返，自由路径仍按 lossy 降级。
+图片/每层 alpha·blend）完整往返，自由路径（`shapePath` curvePoint / shapeGroup 并集）已按 `style.path` 矢量往返。
 
 - **补丁回写修复（P1）**：真正空白的页不再消耗导入画板序号（后续页
   `sk_board_<n>` 配对不错位、画板不被误删）；新增组内/新增画板上的 bitmap
   字节写入归档（`images/` 条目，命名避开原稿重名），补丁再导入不再出现
   悬空图片。
 
-测试矩阵：默认目标 578 / `--target native` 603，全绿。
+测试矩阵：默认目标 591 / `--target native` 616，全绿。
 
 ## 0.1.9 · 组件规范（norms）——弱模型的"能用但不精致"三类根因
 

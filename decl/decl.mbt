@@ -139,6 +139,7 @@ pub fn generic_node(
   stroke_dash~ : String = "solid",
   visible~ : Bool = true,
   name~ : String = "",
+  path~ : String = "",
 ) -> @core.Node {
   let node_kind = match kind {
     "text" => @core.Text
@@ -183,6 +184,7 @@ pub fn generic_node(
       font_style,
       stroke_dash,
       visible,
+      path,
     },
   }
 }

@@ -388,3 +388,49 @@ test "decl: paint-list fill 经 MBT 往返不截断" {
     None => abort("artboard missing after MBT roundtrip")
   }
 }
+
+///|
+test "canonical 往返：path 样式保留且未设置时不输出" {
+  let page = prototype(name="path_rt", width=200.0, height=250.0)
+  page.add(
+    generic_node(
+      id="icon",
+      component="rect",
+      kind="rect",
+      width=fixed(200.0),
+      height=fixed(250.0),
+      path="M 0 0 L 200 0 L 200 250 Z",
+    ),
+  )
+  page.add(
+    generic_node(
+      id="plain",
+      component="rect",
+      kind="rect",
+      width=fixed(10.0),
+      height=fixed(10.0),
+    ),
+  )
+  let text = page.to_decl_text()
+  assert_true(text.contains("path=\"M 0 0 L 200 0 L 200 250 Z\""))
+  // 未设置 path 的节点不输出该参数（canonical 字节面稳定）
+  let plain_line = match text.find("id=\"plain\"") {
+    Some(i) => i
+    None => abort("plain 缺失")
+  }
+  let plain_tail = text[plain_line:text.length()].to_owned()
+  assert_true(!plain_tail.contains("path="))
+  let parsed : Prototype = match parse_decl(text) {
+    Ok(p) => p
+    Err(e) => abort("往返解析失败：\{e.describe()}")
+  }
+  let doc = parsed.build()
+  match doc.nodes.get("icon") {
+    Some(n) => assert_eq(n.style.path, "M 0 0 L 200 0 L 200 250 Z")
+    None => abort("icon missing")
+  }
+  match doc.nodes.get("plain") {
+    Some(n) => assert_eq(n.style.path, "")
+    None => abort("plain missing")
+  }
+}

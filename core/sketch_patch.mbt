@@ -1038,6 +1038,88 @@ fn sk_patch_group_layout(
 }
 
 ///|
+/// 节点 style.path → Sketch points JSON（单条子路径；多子路径不支持）。
+/// 目标 shapePath 的 frame 尺寸 (w,h)、组内偏移 (ox,oy) 用于归一化。
+fn sk_patch_subpath_points_json(
+  sub : VecSubpath,
+  w : Double,
+  h : Double,
+  ox : Double,
+  oy : Double,
+) -> (Array[@json.Json], Bool)? {
+  let pts = vec_subpath_points(sub)
+  if pts.length() < 2 {
+    return None
+  }
+  let nw = if w > 0.0 { w } else { 1.0 }
+  let nh = if h > 0.0 { h } else { 1.0 }
+  let out : Array[@json.Json] = []
+  for p in pts.iter() {
+    let shifted = {
+      ..p,
+      x: p.x - ox,
+      y: p.y - oy,
+      in_x: p.in_x - ox,
+      in_y: p.in_y - oy,
+      out_x: p.out_x - ox,
+      out_y: p.out_y - oy,
+    }
+    let raw = sk_path_point_json(shifted, nw, nh)
+    let j = @json.parse(raw) catch {
+      _ => @json.Json::null()
+    }
+    out.push(j)
+  }
+  Some((out, sub.closed))
+}
+
+///|
+fn sk_patch_points_json(
+  n : Node,
+  w : Double,
+  h : Double,
+  ox : Double,
+  oy : Double,
+) -> (Array[@json.Json], Bool)? {
+  if n.style.path == "" {
+    return None
+  }
+  let subs = match vec_path_parse(n.style.path) {
+    Some(v) => v
+    None => return None
+  }
+  if subs.length() != 1 {
+    return None
+  }
+  sk_patch_subpath_points_json(subs[0], w, h, ox, oy)
+}
+
+///|
+/// shapeGroup 子层的路径归一化目标：子层 frame 与原组 frame 对齐时跟随
+/// 节点当前尺寸（resize 后仍与组同大小），否则保留子层自身 frame/偏移。
+fn sk_patch_group_child_target(
+  kx : Double,
+  ky : Double,
+  kw : Double,
+  kh : Double,
+  layer : @json.Json,
+  rw : Double,
+  rh : Double,
+) -> (Double, Double, Double, Double) {
+  let (_, _, gw, gh) = sk_frame(layer)
+  if sk_near(kx, 0.0, eps=0.5) &&
+    sk_near(ky, 0.0, eps=0.5) &&
+    sk_near(kw, gw, eps=0.5) &&
+    sk_near(kh, gh, eps=0.5) &&
+    gw > 0.0 &&
+    gh > 0.0 {
+    (rw, rh, 0.0, 0.0)
+  } else {
+    (kw, kh, kx, ky)
+  }
+}
+
+///|
 fn sk_patch_layer(
   doc : Document,
   rects : Map[String, Rect],
@@ -1131,6 +1213,105 @@ fn sk_patch_layer(
           image_order=Some(image_order),
         ),
       )
+      // 自由路径回写：shapePath 等 curvePoint 层按节点 path 重算 points；
+      // 单路径 shapeGroup 写回其唯一 shapePath 子层（样式仍归组）。
+      if n.style.path != "" {
+        let cls = sk_jclass(layer)
+        if sk_is_path_class(cls) {
+          match sk_patch_points_json(n, rw, rh, 0.0, 0.0) {
+            Some((pts, closed)) => {
+              m.set("points", @json.Json::array(pts))
+              m.set("isClosed", @json.Json::boolean(closed))
+            }
+            None =>
+              lossy.push("sketch_patch_path_unsupported: " + n.name)
+          }
+        } else if cls == "shapeGroup" {
+          let kids = sk_jarr(layer, "layers")
+          let subs = match vec_path_parse(n.style.path) {
+            Some(v) => v
+            None => []
+          }
+          let all_paths = if kids.length() == 0 || subs.length() == 0 {
+            false
+          } else {
+            let mut ok = true
+            for k in kids.iter() {
+              if !sk_is_path_class(sk_jclass(k)) {
+                ok = false
+              }
+            }
+            ok
+          }
+          if all_paths && kids.length() == subs.length() {
+            // 一子层一子路径：原位替换 points/isClosed，保留子层未知字段。
+            let out : Array[@json.Json] = []
+            let mut ok = true
+            let mut i = 0
+            for k in kids.iter() {
+              let child = sk_patch_obj_copy(Some(k))
+              let (kx, ky, kw, kh) = sk_frame(k)
+              let (gw, gh, gox, goy) = sk_patch_group_child_target(
+                kx,
+                ky,
+                kw,
+                kh,
+                layer,
+                rw,
+                rh,
+              )
+              match sk_patch_subpath_points_json(subs[i], gw, gh, gox, goy) {
+                Some((pts, closed)) => {
+                  child.set("points", @json.Json::array(pts))
+                  child.set("isClosed", @json.Json::boolean(closed))
+                  if gox == 0.0 && goy == 0.0 && (gw != kw || gh != kh) {
+                    child.set("frame", sk_patch_frame(None, 0.0, 0.0, gw, gh))
+                  }
+                  out.push(@json.Json::object(child))
+                }
+                None => {
+                  ok = false
+                  break
+                }
+              }
+              i = i + 1
+            }
+            if ok {
+              m.set("layers", @json.Json::array(out))
+            } else {
+              lossy.push("sketch_patch_path_unsupported: " + n.name)
+            }
+          } else if subs.length() > 0 {
+            // 子路径数量变化：重建 shapePath 子层（union），组样式保留。
+            let out : Array[@json.Json] = []
+            let child_frame = sk_frame_json(0.0, 0.0, rw, rh)
+            let mut i = 0
+            for sub in subs.iter() {
+              let raw = sk_shape_path_layer_json(
+                n,
+                sub,
+                sketch_uuid(n.id + ":patch:" + i.to_string()),
+                child_frame,
+                rw,
+                rh,
+                sk_empty_style_json(),
+                "",
+                0,
+              )
+              let j = @json.parse(raw) catch {
+                _ => @json.Json::null()
+              }
+              out.push(j)
+              i = i + 1
+            }
+            m.set("layers", @json.Json::array(out))
+          } else {
+            lossy.push("sketch_patch_path_unsupported: " + n.name)
+          }
+        } else {
+          lossy.push("sketch_patch_path_unsupported: " + n.name)
+        }
+      }
       // 既有 bitmap：Project 改图后重写 image 引用与归档字节
       match n.kind {
         Image => {
@@ -1254,59 +1435,23 @@ fn sk_patch_rebase_frame(
 }
 
 ///|
-fn sk_patch_artboard(
+/// 画板 / 整页导入板的根层回写：按 Project root.children 顺序发射，
+/// 未知字段保留、删除项丢弃、新增节点即时导出；__free__ 伪容器内联。
+fn sk_patch_root_layers(
   project : Project,
+  ab : ArtboardMeta,
   bid : String,
-  board_object_ids : Map[String, String],
   layer : @json.Json,
+  flow_map : Map[String, String],
   images : Map[String, Bytes],
   image_order : Array[String],
   counters : Array[Int],
   warnings : Array[String],
   lossy : Array[String],
-  entry_board : String,
-) -> @json.Json {
-  let ab = project.artboards.get(bid).unwrap()
-  let flow_map = sk_patch_flow_map(project, bid, board_object_ids, lossy)
-  let m = sk_patch_obj_copy(Some(layer))
-  // 显式入口：目标板 true，其余板 false；未显式指定则保留原稿标记。
-  if entry_board != "" {
-    m.set("isFlowHome", @json.Json::boolean(bid == entry_board))
-  }
-  // 画板尺寸以 Project 为准；x/y 保留原稿排布
-  let frame_old = sk_patch_value(layer, "frame")
-  let fx = match frame_old {
-    Some(f) => sk_jnum(f, "x", fallback=0.0)
-    None => 0.0
-  }
-  let fy = match frame_old {
-    Some(f) => sk_jnum(f, "y", fallback=0.0)
-    None => 0.0
-  }
-  m.set("frame", sk_patch_frame(frame_old, fx, fy, ab.width, ab.height))
+) -> Array[@json.Json] {
   let root = match ab.doc.nodes.get(ab.doc.root_id) {
     Some(r) => r
-    None => return @json.Json::object(m)
-  }
-  let root_paint = PaintList::parse_load(root.style.fill).resolve_tokens(project.tokens)
-  let root_vis = root_paint.visible()
-  if root_vis.length() == 0 {
-    m.set("hasBackgroundColor", @json.Json::boolean(false))
-    m.set("includeBackgroundColorInExport", @json.Json::boolean(false))
-  } else if root_vis.length() == 1 &&
-    paint_kind_eq(root_vis[0].kind, PaintSolid) &&
-    sk_hex_rgb(root_vis[0].color) is Some(_) {
-    match sk_patch_color(root_vis[0].color) {
-      Some(c) => {
-        m.set("hasBackgroundColor", @json.Json::boolean(true))
-        m.set("backgroundColor", c)
-        m.set("includeBackgroundColorInExport", @json.Json::boolean(true))
-      }
-      None => lossy.push("sketch_artboard_paint_unsupported: " + ab.name)
-    }
-  } else {
-    // Sketch 画板背景只支持单实色：多 paint/渐变/image 保留原稿并上报。
-    lossy.push("sketch_artboard_paint_unsupported: " + ab.name)
+    None => return []
   }
   let rects = solve(ab.doc).rects
   // 每板独立分配 id：同一 do_objectID 出现在两块板时应各自命中导入时的
@@ -1408,7 +1553,77 @@ fn sk_patch_artboard(
       }
     }
   }
-  m.set("layers", @json.Json::array(out))
+  out
+}
+
+///|
+fn sk_patch_artboard(
+  project : Project,
+  bid : String,
+  board_object_ids : Map[String, String],
+  layer : @json.Json,
+  images : Map[String, Bytes],
+  image_order : Array[String],
+  counters : Array[Int],
+  warnings : Array[String],
+  lossy : Array[String],
+  entry_board : String,
+) -> @json.Json {
+  let ab = project.artboards.get(bid).unwrap()
+  let flow_map = sk_patch_flow_map(project, bid, board_object_ids, lossy)
+  let m = sk_patch_obj_copy(Some(layer))
+  // 显式入口：目标板 true，其余板 false；未显式指定则保留原稿标记。
+  if entry_board != "" {
+    m.set("isFlowHome", @json.Json::boolean(bid == entry_board))
+  }
+  // 画板尺寸以 Project 为准；x/y 保留原稿排布
+  let frame_old = sk_patch_value(layer, "frame")
+  let fx = match frame_old {
+    Some(f) => sk_jnum(f, "x", fallback=0.0)
+    None => 0.0
+  }
+  let fy = match frame_old {
+    Some(f) => sk_jnum(f, "y", fallback=0.0)
+    None => 0.0
+  }
+  m.set("frame", sk_patch_frame(frame_old, fx, fy, ab.width, ab.height))
+  let root = match ab.doc.nodes.get(ab.doc.root_id) {
+    Some(r) => r
+    None => return @json.Json::object(m)
+  }
+  let root_paint = PaintList::parse_load(root.style.fill).resolve_tokens(project.tokens)
+  let root_vis = root_paint.visible()
+  if root_vis.length() == 0 {
+    m.set("hasBackgroundColor", @json.Json::boolean(false))
+    m.set("includeBackgroundColorInExport", @json.Json::boolean(false))
+  } else if root_vis.length() == 1 &&
+    paint_kind_eq(root_vis[0].kind, PaintSolid) &&
+    sk_hex_rgb(root_vis[0].color) is Some(_) {
+    match sk_patch_color(root_vis[0].color) {
+      Some(c) => {
+        m.set("hasBackgroundColor", @json.Json::boolean(true))
+        m.set("backgroundColor", c)
+        m.set("includeBackgroundColorInExport", @json.Json::boolean(true))
+      }
+      None => lossy.push("sketch_artboard_paint_unsupported: " + ab.name)
+    }
+  } else {
+    // Sketch 画板背景只支持单实色：多 paint/渐变/image 保留原稿并上报。
+    lossy.push("sketch_artboard_paint_unsupported: " + ab.name)
+  }
+  let layers = sk_patch_root_layers(
+    project,
+    ab,
+    bid,
+    layer,
+    flow_map,
+    images,
+    image_order,
+    counters,
+    warnings,
+    lossy,
+  )
+  m.set("layers", @json.Json::array(layers))
   @json.Json::object(m)
 }
 
@@ -1620,18 +1835,62 @@ pub fn sketch_patch_export(
         None => counters[2] = counters[2] + sk_patch_original_artboard_count(layer)
       }
     }
-    // 整页导入（无 artboard 且有图层）的板：不原地改写，报缺口并占位。
-    // 空页在导入侧不建板（sketch_import 仅 layers.length() > 0 时整页建板），
-    // 这里同样不消耗序号，否则后续页的 sk_board 配对整体错位、画板被误删。
+    // 整页导入（无 artboard 且有图层）的板：导入时整页作为一块隐式画板，
+    // 补丁按同一序号配对，把根层原地写回页面 layers（无板 frame/背景，
+    // 页面未知字段保留）。空页在导入侧不建板，这里也不消耗序号。
     if !found_artboard && sk_jarr(page, "layers").length() > 0 {
+      // symbols-only 页是符号定义页，不是可编辑画板：配对占位但保持原稿
+      // 字节不动（新增板也不会追加到该页，见 target_page_file 规则）。
+      let page_layers = sk_jarr(page, "layers")
+      let mut symbols_only = page_layers.length() > 0
+      let mut has_master = false
+      for l in page_layers.iter() {
+        if sk_jclass(l) == "symbolMaster" {
+          has_master = true
+        } else {
+          symbols_only = false
+        }
+      }
       match imported.get(artboard_index) {
         Some(bid) => {
           used.set(bid, true)
           artboard_index = artboard_index + 1
+          if !symbols_only && !has_master {
+            match project.artboards.get(bid) {
+              Some(ab) => {
+                let flow_map = sk_patch_flow_map(
+                  project,
+                  bid,
+                  board_object_ids,
+                  lossy,
+                )
+                let layers = sk_patch_root_layers(
+                  project,
+                  ab,
+                  bid,
+                  page,
+                  flow_map,
+                  images,
+                  image_order,
+                  counters,
+                  warnings,
+                  lossy,
+                )
+                m.set("layers", @json.Json::array(layers))
+                counters[0] = counters[0] + 1
+              }
+              None =>
+                warnings.push("sketch_patch_page_without_artboard: " + page_name)
+            }
+          } else if has_master {
+            // 混合页含 symbolMaster：导入已摊平定义点，补丁不能把定义
+            // 扁平化成普通图层，整页保持原稿。
+            warnings.push("sketch_patch_page_without_artboard: " + page_name)
+          }
         }
-        None => ()
+        None =>
+          warnings.push("sketch_patch_page_without_artboard: " + page_name)
       }
-      warnings.push("sketch_patch_page_without_artboard: " + page_name)
     }
     m.set("layers", @json.Json::array(out))
     patched.set(file, @json.Json::object(m).stringify())

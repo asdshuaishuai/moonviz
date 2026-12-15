@@ -345,7 +345,7 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
     // 全局 :focus-visible 焦点环（键盘可达性此前被这条覆盖）
     "  g.mv-live:active{transform:scale(.96)}\n" +
     "  g.mv-live:focus-visible{filter:drop-shadow(0 0 0 var(--mv-primary)) drop-shadow(0 0 3px var(--mv-primary))}\n" +
-    "  g[id^=n_] rect,g[id^=n_] text{transition:fill var(--mv-dur) var(--mv-out)}\n" +
+    "  g[id^=n_] rect,g[id^=n_] path,g[id^=n_] text{transition:fill var(--mv-dur) var(--mv-out)}\n" +
     // toast：HUD 反相胶囊（前景色作底 + 磨砂），明暗主题自动反相
     "  #mv-toast{position:fixed;left:50%;bottom:max(10%,env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);background:color-mix(in srgb,var(--mv-fg) 88%,transparent);color:var(--mv-bg);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);padding:10px 22px;border-radius:99px;font-size:14px;font-weight:500;opacity:0;transition:opacity var(--mv-dur) var(--mv-out),transform var(--mv-dur) var(--mv-spring);pointer-events:none;z-index:9}\n" +
     "  #mv-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}\n" +
@@ -461,7 +461,7 @@ pub fn Project::export_html(self : Project, lang~ : String = "zh") -> String {
               css_ident_escape(dom) +
               ".st-" +
               css_ident_escape(state_name)
-            sb.write_string("  \{sel} rect,\{sel} text{\{decl}}\n")
+            sb.write_string("  \{sel} rect,\{sel} path,\{sel} text{\{decl}}\n")
           }
         }
         None => ()
@@ -867,6 +867,42 @@ fn write_react_paint_layers(
 }
 
 ///|
+/// 自由路径描边：CSS border 不随轮廓走，用内联 SVG 覆盖层画 stroke。
+fn write_react_path_stroke(
+  sb : StringBuilder,
+  n : Node,
+  r : Rect,
+  tokens : DesignTokens,
+  indent : Int32,
+) -> Unit {
+  let pad = repeat_str("  ", indent)
+  let w = r.width.to_int()
+  let h = r.height.to_int()
+  let sw = if n.style.stroke_width > 0.0 {
+    n.style.stroke_width
+  } else {
+    1.0
+  }
+  sb.write_string(
+    "\{pad}<svg viewBox=\"0 0 \{w} \{h}\" preserveAspectRatio=\"none\" style={{position:'absolute',left:0,top:0,width:'100%',height:'100%',overflow:'visible',pointerEvents:'none'}}>\n",
+  )
+  sb.write_string(
+    "\{pad}  <path d=\"" +
+    react_prop_escape(n.style.path) +
+    "\" fill=\"none\" stroke=\"" +
+    react_prop_escape(tokens.resolve_color(n.style.stroke)) +
+    "\" strokeWidth=\"" +
+    paint_num(sw) +
+    "\"",
+  )
+  match dash_array(n.style.stroke_dash) {
+    Some(da) => sb.write_string(" strokeDasharray=\"" + da + "\"")
+    None => ()
+  }
+  sb.write_string(" />\n\{pad}</svg>\n")
+}
+
+///|
 fn write_react_node(
   sb : StringBuilder,
   doc : Document,
@@ -880,14 +916,34 @@ fn write_react_node(
     (Some(n), Some(r)) => {
       let style = "position:'absolute',left:\{r.x.to_int()},top:\{r.y.to_int()},width:\{r.width.to_int()},height:\{r.height.to_int()}"
       let layers = react_needs_layers(n, tokens)
+      let has_path = match n.kind {
+        Rect => n.style.path != ""
+        _ => false
+      }
       // 多层时外层不承载 fill，但 border/文字样式/radius/opacity 仍必须保留；
       // 否则 React 与 SVG/HTML 在同节点上不一致。
-      let mut extra_style = react_style(n, tokens, include_fill=!layers)
+      let mut extra_style = react_style(
+        n,
+        tokens,
+        include_fill=!layers,
+        path_shape=has_path,
+      )
       if layers {
         extra_style = if extra_style == "" {
           "isolation:'isolate'"
         } else {
           extra_style + ",isolation:'isolate'"
+        }
+      }
+      // 自由路径：CSS clip-path 把 paint 层裁成轮廓；描边用内联 SVG 覆盖层。
+      if has_path {
+        extra_style = if extra_style == "" {
+          "clipPath:'path(\"" + react_prop_escape(n.style.path) + "\")'"
+        } else {
+          extra_style +
+          ",clipPath:'path(\"" +
+          react_prop_escape(n.style.path) +
+          "\")'"
         }
       }
       let full_style = if extra_style != "" {
@@ -914,7 +970,7 @@ fn write_react_node(
             )
           }
         _ =>
-          if n.children.length() == 0 && !layers {
+          if n.children.length() == 0 && !layers && !has_path {
             sb.write_string(
               "\{pad}<div data-id=\"\{n.id}\" style={{\{full_style}}} />\n",
             )
@@ -924,6 +980,9 @@ fn write_react_node(
             )
             if layers {
               write_react_paint_layers(sb, n, tokens, indent + 1)
+            }
+            if has_path && n.style.stroke != "none" {
+              write_react_path_stroke(sb, n, r, tokens, indent + 1)
             }
             for cid in n.children.iter() {
               write_react_node(sb, doc, cid, layout, indent + 1, tokens)
@@ -1150,19 +1209,20 @@ fn react_style(
   n : Node,
   tokens : DesignTokens,
   include_fill~ : Bool = true,
+  path_shape~ : Bool = false,
 ) -> String {
   let parts : Array[String] = []
   if include_fill {
     react_fill_css(parts, n, tokens)
   }
-  if n.style.corner_radius > 0 {
+  if !path_shape && n.style.corner_radius > 0 {
     parts.push("borderRadius:\{n.style.corner_radius.to_int()}")
   }
   if n.style.font_size != 14.0 {
     parts.push("fontSize:\{n.style.font_size.to_int()}")
   }
   react_text_css(parts, n, tokens)
-  if n.style.stroke != "none" && n.style.stroke != "" {
+  if !path_shape && n.style.stroke != "none" && n.style.stroke != "" {
     parts.push(
       "border:'1px solid " +
       react_prop_escape(tokens.resolve_color(n.style.stroke)) +

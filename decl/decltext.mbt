@@ -376,6 +376,10 @@ fn node_call(n : @core.Node) -> String {
   parts.push("text_align=\"\{decl_escape(n.style.text_align)}\"")
   parts.push("font_style=\"\{decl_escape(n.style.font_style)}\"")
   parts.push("stroke_dash=\"\{decl_escape(n.style.stroke_dash)}\"")
+  // 自由路径只在设置时输出，未设置保持既有 canonical 字节面稳定
+  if n.style.path != "" {
+    parts.push("path=\"\{decl_escape(n.style.path)}\"")
+  }
   parts.push("visible=\{n.style.visible}")
   // 节点级开场动效仅在实际设置时输出（未设置不写 motion=，保持既有
   // canonical 字节面稳定）
@@ -751,6 +755,10 @@ fn apply_decl_style(
       cur = { ..cur, style: { ..cur.style, stroke_dash: str_val(v), }, }
     None => ()
   }
+  match opt_param(params, "path") {
+    Some(v) => cur = { ..cur, style: { ..cur.style, path: str_val(v), }, }
+    None => ()
+  }
   match opt_param(params, "visible") {
     Some(v) =>
       cur = { ..cur, style: { ..cur.style, visible: str_val(v) != "false", }, }
@@ -967,6 +975,10 @@ fn build_node(
         Some(v) => str_val(v)
         None => "solid"
       }
+      let path = match opt_param(params, "path") {
+        Some(v) => str_val(v)
+        None => ""
+      }
       let visible = match opt_param(params, "visible") {
         Some(v) => str_val(v) != "false"
         None => true
@@ -1016,6 +1028,7 @@ fn build_node(
             stroke_dash~,
             visible~,
             name=node_name,
+            path~,
           ),
           params,
           line,

@@ -174,7 +174,7 @@ pub fn list_tools() -> Array[AgentTool] {
     s("artboard", "artboard id"),
     s("node_id", "node id"),
     s(
-      "args", "k=v keys: w h text fill text_color stroke stroke_width radius opacity font_size weight shadow rotate blur blend line_height tracking flip text_align font_style stroke_dash visible constraint. Image src goes in text=<url>",
+      "args", "k=v keys: w h text fill text_color stroke stroke_width radius opacity font_size weight shadow rotate blur blend line_height tracking flip text_align font_style stroke_dash path visible constraint. Image src goes in text=<url>",
     ),
   ])
   add("move_node", "Move a node to absolute x/y.", [

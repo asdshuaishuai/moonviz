@@ -174,6 +174,9 @@ fn render_node(
               }
             }
             _ => {
+              if n.style.path != "" {
+                render_path_shape(sb, n, r, ns, tok)
+              } else {
               // Frame / Group / Rect
               let paints = svg_paint_list(n.style.fill, tok)
               let vis = paints.visible()
@@ -246,6 +249,7 @@ fn render_node(
                 write_shape_filter(sb, n, ns)
                 write_shape_transform(sb, n, r)
                 sb.write_string("/>")
+              }
               }
               // 带文字的形状（按钮 / 输入框占位符）：默认水平垂直居中，
               // align=left/right 时改为左/右对齐到内边距
@@ -376,6 +380,13 @@ fn split_lines(s : String) -> Array[String] {
 
 ///|
 fn svg_kind_of(n : Node) -> String {
+  let is_rect = match n.kind {
+    Rect => true
+    _ => false
+  }
+  if is_rect && n.style.path != "" {
+    return "path"
+  }
   match n.kind {
     Frame => "frame"
     Group => "group"
@@ -741,6 +752,65 @@ fn collect_paint_def(
 }
 
 ///|
+/// 自由路径节点：局部坐标 path，套 translate(x y) 组后按节点框输出。
+/// 多 paint 栈/渐变/图片填充/描边与矩形同语义；圆角对路径不生效。
+fn render_path_shape(
+  sb : StringBuilder,
+  n : Node,
+  r : Rect,
+  ns : String,
+  tok : DesignTokens,
+) -> Unit {
+  let lr = Rect::new(0.0, 0.0, r.width, r.height)
+  let d = n.style.path
+  sb.write_string("<g transform=\"translate(\{r.x} \{r.y})\"")
+  if n.style.opacity != 1.0 {
+    sb.write_string(" opacity=\"\{n.style.opacity}\"")
+  }
+  write_shape_filter(sb, n, ns)
+  sb.write_string("><g")
+  write_shape_transform(sb, n, lr)
+  sb.write_string(">")
+  let paints = svg_paint_list(n.style.fill, tok)
+  let vis = paints.visible()
+  if paints.needs_stack() {
+    for i in 0..<vis.length() {
+      write_paint_layer(sb, vis[i], lr, 0.0, n.id, i, ns, tok, path_d=d)
+    }
+    if n.style.stroke != "none" {
+      write_stroke_rect(sb, n, lr, 0.0, tok, path_d=d)
+    }
+  } else {
+    let fill = if vis.length() == 0 {
+      "none"
+    } else {
+      svg_paint_ref(n.style.fill, n.id, ns, tok)
+    }
+    sb.write_string("<path d=\"" + xml_attr_escape(d) + "\" fill=\"" + fill + "\"")
+    if n.style.stroke != "none" {
+      let sw = if n.style.stroke_width > 0.0 {
+        n.style.stroke_width
+      } else {
+        1.0
+      }
+      sb.write_string(
+        " stroke=\"" +
+        xml_attr_escape(tokens_resolve(tok, n.style.stroke)) +
+        "\" stroke-width=\"" +
+        sw.to_string() +
+        "\"",
+      )
+      match dash_array(n.style.stroke_dash) {
+        Some(da) => sb.write_string(" stroke-dasharray=\"" + da + "\"")
+        None => ()
+      }
+    }
+    sb.write_string("/>")
+  }
+  sb.write_string("</g></g>")
+}
+
+///|
 /// 写出单层 paint（bottom→top 中的一层）。
 fn write_paint_layer(
   sb : StringBuilder,
@@ -751,7 +821,9 @@ fn write_paint_layer(
   index : Int32,
   ns : String,
   tok : DesignTokens,
+  path_d~ : String = "",
 ) -> Unit {
+  let is_path = path_d != ""
   let blend_attr = if p.blend == "normal" {
     ""
   } else {
@@ -794,19 +866,25 @@ fn write_paint_layer(
             " clip-path=\"url(#" + cid + ")\"",
             "<clipPath id=\"" +
             cid +
-            "\"><rect x=\"" +
-            r.x.to_string() +
-            "\" y=\"" +
-            r.y.to_string() +
-            "\" width=\"" +
-            r.width.to_string() +
-            "\" height=\"" +
-            r.height.to_string() +
-            "\" rx=\"" +
-            rr.to_string() +
-            "\" ry=\"" +
-            rr.to_string() +
-            "\"/></clipPath>",
+            "\">" +
+            (if is_path {
+              "<path d=\"" + xml_attr_escape(path_d) + "\"/>"
+            } else {
+              "<rect x=\"" +
+              r.x.to_string() +
+              "\" y=\"" +
+              r.y.to_string() +
+              "\" width=\"" +
+              r.width.to_string() +
+              "\" height=\"" +
+              r.height.to_string() +
+              "\" rx=\"" +
+              rr.to_string() +
+              "\" ry=\"" +
+              rr.to_string() +
+              "\"/>"
+            }) +
+            "</clipPath>",
           )
         } else {
           ("xMidYMid slice", "", "")
@@ -842,26 +920,39 @@ fn write_paint_layer(
       }
     }
     PaintSolid => {
-      sb.write_string(
-        "<rect x=\"" +
-        r.x.to_string() +
-        "\" y=\"" +
-        r.y.to_string() +
-        "\" width=\"" +
-        r.width.to_string() +
-        "\" height=\"" +
-        r.height.to_string() +
-        "\" rx=\"" +
-        rr.to_string() +
-        "\" ry=\"" +
-        rr.to_string() +
-        "\" fill=\"" +
-        xml_attr_escape(p.color) +
-        "\"" +
-        alpha_attr +
-        blend_attr +
-        "/>",
-      )
+      if is_path {
+        sb.write_string(
+          "<path d=\"" +
+          xml_attr_escape(path_d) +
+          "\" fill=\"" +
+          xml_attr_escape(p.color) +
+          "\"" +
+          alpha_attr +
+          blend_attr +
+          "/>",
+        )
+      } else {
+        sb.write_string(
+          "<rect x=\"" +
+          r.x.to_string() +
+          "\" y=\"" +
+          r.y.to_string() +
+          "\" width=\"" +
+          r.width.to_string() +
+          "\" height=\"" +
+          r.height.to_string() +
+          "\" rx=\"" +
+          rr.to_string() +
+          "\" ry=\"" +
+          rr.to_string() +
+          "\" fill=\"" +
+          xml_attr_escape(p.color) +
+          "\"" +
+          alpha_attr +
+          blend_attr +
+          "/>",
+        )
+      }
     }
     PaintLinear | PaintRadial => {
       let id = svg_paint_def_id(
@@ -903,12 +994,24 @@ fn write_stroke_rect(
   r : Rect,
   rr : Double,
   tok : DesignTokens,
+  path_d~ : String = "",
 ) -> Unit {
   let sw = if n.style.stroke_width > 0.0 {
     n.style.stroke_width
   } else {
     1.0
   }
+  if path_d != "" {
+    sb.write_string(
+      "<path d=\"" +
+      xml_attr_escape(path_d) +
+      "\" fill=\"none\" stroke=\"" +
+      xml_attr_escape(tok.resolve_color(n.style.stroke)) +
+      "\" stroke-width=\"" +
+      sw.to_string() +
+      "\"",
+    )
+  } else {
   sb.write_string(
     "<rect x=\"" +
     r.x.to_string() +
@@ -928,6 +1031,7 @@ fn write_stroke_rect(
     sw.to_string() +
     "\"",
   )
+  }
   match dash_array(n.style.stroke_dash) {
     Some(da) => sb.write_string(" stroke-dasharray=\"" + da + "\"")
     None => ()
