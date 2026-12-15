@@ -92,6 +92,82 @@ pub fn diff_docs(before : Document, after : Document) -> DocDiff {
               "font: \{nb.style.font_size}→\{na.style.font_size}",
             )
           }
+          if nb.style.stroke != na.style.stroke {
+            style_changes.push("stroke: \{nb.style.stroke}→\{na.style.stroke}")
+          }
+          if nb.style.stroke_width != na.style.stroke_width {
+            style_changes.push(
+              "stroke_width: \{nb.style.stroke_width}→\{na.style.stroke_width}",
+            )
+          }
+          if nb.style.opacity != na.style.opacity {
+            style_changes.push(
+              "opacity: \{nb.style.opacity}→\{na.style.opacity}",
+            )
+          }
+          if nb.style.text_color != na.style.text_color {
+            style_changes.push(
+              "text_color: \{nb.style.text_color}→\{na.style.text_color}",
+            )
+          }
+          if nb.style.font_weight != na.style.font_weight {
+            style_changes.push(
+              "font_weight: \{nb.style.font_weight}→\{na.style.font_weight}",
+            )
+          }
+          if nb.style.shadow != na.style.shadow {
+            style_changes.push("shadow: \{nb.style.shadow}→\{na.style.shadow}")
+          }
+          if nb.style.rotate != na.style.rotate {
+            style_changes.push(
+              "rotate: \{nb.style.rotate}→\{na.style.rotate}",
+            )
+          }
+          if nb.style.blur != na.style.blur {
+            style_changes.push("blur: \{nb.style.blur}→\{na.style.blur}")
+          }
+          if nb.style.blend != na.style.blend {
+            style_changes.push("blend: \{nb.style.blend}→\{na.style.blend}")
+          }
+          if nb.style.line_height != na.style.line_height {
+            style_changes.push(
+              "line_height: \{nb.style.line_height}→\{na.style.line_height}",
+            )
+          }
+          if nb.style.tracking != na.style.tracking {
+            style_changes.push(
+              "tracking: \{nb.style.tracking}→\{na.style.tracking}",
+            )
+          }
+          if nb.style.flip != na.style.flip {
+            style_changes.push("flip: \{nb.style.flip}→\{na.style.flip}")
+          }
+          if nb.style.text_align != na.style.text_align {
+            style_changes.push(
+              "text_align: \{nb.style.text_align}→\{na.style.text_align}",
+            )
+          }
+          if nb.style.font_style != na.style.font_style {
+            style_changes.push(
+              "font_style: \{nb.style.font_style}→\{na.style.font_style}",
+            )
+          }
+          if nb.style.stroke_dash != na.style.stroke_dash {
+            style_changes.push(
+              "stroke_dash: \{nb.style.stroke_dash}→\{na.style.stroke_dash}",
+            )
+          }
+          if nb.style.visible != na.style.visible {
+            style_changes.push(
+              "visible: \{nb.style.visible}→\{na.style.visible}",
+            )
+          }
+          if nb.style.path != na.style.path {
+            style_changes.push("path changed")
+          }
+          if nb.style.motion != na.style.motion {
+            style_changes.push("motion: \{nb.style.motion}→\{na.style.motion}")
+          }
           if nb.text != na.text {
             style_changes.push("text: \"\{nb.text}\"→\"\{na.text}\"")
           }
@@ -107,7 +183,11 @@ pub fn diff_docs(before : Document, after : Document) -> DocDiff {
           let la_layout = na.layout
           let layout_changed = match (lb_layout, la_layout) {
             (None, None) => false
-            (Some(b), Some(a)) => dir_neq(b.dir, a.dir) || b.gap != a.gap
+            (Some(b), Some(a)) =>
+              dir_neq(b.dir, a.dir) ||
+              b.gap != a.gap ||
+              justify_neq(b.justify, a.justify) ||
+              padding_neq(b.padding, a.padding)
             _ => true
           }
           if layout_changed {
@@ -131,6 +211,24 @@ pub fn diff_docs(before : Document, after : Document) -> DocDiff {
     }
   }
   diff
+}
+
+///|
+fn justify_neq(a : Justify, b : Justify) -> Bool {
+  match (a, b) {
+    (Start, Start) => false
+    (Center, Center) => false
+    (End, End) => false
+    _ => true
+  }
+}
+
+///|
+fn padding_neq(a : Padding, b : Padding) -> Bool {
+  a.top != b.top ||
+  a.right != b.right ||
+  a.bottom != b.bottom ||
+  a.left != b.left
 }
 
 ///|

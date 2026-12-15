@@ -376,8 +376,8 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       let kv : Map[String, String] = Map([])
       let raw_args = extract_arg_string(request_line, "args")
       if raw_args != "" {
-        for part_view in raw_args.split(" ") {
-          let part = part_view.to_owned()
+        for part_view in @core.split_cmd(raw_args).iter() {
+          let part = part_view
           if part == "" {
             continue
           }
@@ -933,8 +933,8 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
         return err_json("missing args (space-separated k=v)")
       }
       let kvs : Array[(String, String)] = []
-      for part_view in raw.split(" ") {
-        let part = part_view.to_owned()
+      for part_view in @core.split_cmd(raw).iter() {
+        let part = part_view
         if part == "" {
           continue
         }
@@ -1038,8 +1038,8 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       }
       let raw = extract_arg_string(request_line, "args")
       let kvs : Array[(String, String)] = []
-      for part_view in raw.split(" ") {
-        let part = part_view.to_owned()
+      for part_view in @core.split_cmd(raw).iter() {
+        let part = part_view
         if part == "" {
           continue
         }
@@ -1102,8 +1102,10 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       let mut text : String? = None
       let mut radius : Double? = None
       let mut font_size : Double? = None
-      for part_view in raw.split(" ") {
-        let part = part_view.to_owned()
+      let mut gap : Double? = None
+      let mut name : String? = None
+      for part_view in @core.split_cmd(raw).iter() {
+        let part = part_view
         if part == "" {
           continue
         }
@@ -1120,6 +1122,8 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
               "text" => text = Some(v)
               "radius" => radius = Some(d)
               "font_size" => font_size = Some(d)
+              "gap" => gap = Some(d)
+              "name" => name = Some(v)
               _ => ()
             }
           }
@@ -1131,6 +1135,8 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
         text_color,
         stroke,
         text,
+        name,
+        layout_gap: gap,
         corner_radius: radius,
         font_size,
       }

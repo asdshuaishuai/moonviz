@@ -351,15 +351,47 @@ pub fn Project::place_component(
               // 全无效且返回 ok:true）。这里在插入前以 edit 词表落到节点：
               // 未知键显式拒绝（返回 place_unknown_key:<k>），motion 走
               // 白名单校验；用户组件参数槽不受影响（上方分支）
+              // 顺序敏感键先落：layout 必须先于 gap/justify/padding
+              // （Map 迭代序不稳定，否则 place layout=... gap=... 可能丢 gap）。
               let kv_patch : Array[(String, String)] = []
+              let ordered : Array[String] = []
+              for k in [
+                "layout",
+                "gap",
+                "justify",
+                "padding",
+                "width_mode",
+                "height_mode",
+                "x_mode",
+                "y_mode",
+              ] {
+                if args.contains(k) {
+                  ordered.push(k)
+                }
+              }
               for k in args.keys() {
+                if !args.contains(k) {
+                  continue
+                }
+                let mut seen = false
+                for o in ordered.iter() {
+                  if o == k {
+                    seen = true
+                  }
+                }
+                if !seen {
+                  ordered.push(k)
+                }
+              }
+              for k in ordered.iter() {
                 match args.get(k) {
                   Some(v) => kv_patch.push((k, v))
                   None => ()
                 }
               }
               for pair in kv_patch.iter() {
-                let (k, v) = pair
+                let (raw_k, v) = pair
+                let k = normalize_edit_key(raw_k)
                 if k == "motion" {
                   match validate_node_motion(v) {
                     Err(e) => return Err(e)
@@ -368,7 +400,7 @@ pub fn Project::place_component(
                 } else if !is_edit_key(k) {
                   return Err(
                     "place_unknown_key:" +
-                    k +
+                    raw_k +
                     "（place k=v 仅接受 edit 词表键：text/fill/stroke/text_color/radius/opacity/motion/…）",
                   )
                 } else if k == "fill" || k == "text_color" {
@@ -394,9 +426,18 @@ pub fn Project::place_component(
                 "root" => {
                   let _ = ab.doc.insert_node(placed, "root")
                   apply_place_size(ab.doc, instance_id, w, h)
-                  self.revision = self.revision + 1
-                  for pair in kv_patch.iter() {
-                    self.apply_place_kv(ab.doc, instance_id, [pair])
+                  if kv_patch.length() > 0 {
+                    match
+                      self.edit_node(
+                        artboard~,
+                        node_id=instance_id,
+                        kvs=kv_patch,
+                      ) {
+                      Ok(_) => ()
+                      Err(e) => return Err(e)
+                    }
+                  } else {
+                    self.revision = self.revision + 1
                   }
                   Ok(
                     "{\"ok\":true,\"op\":\"place\",\"node\":\"\{instance_id}\",\"x\":\{safe_x},\"y\":\{safe_y},\"artboard\":\"\{artboard}\"}",
@@ -406,10 +447,19 @@ pub fn Project::place_component(
                   match ab.doc.insert_node(placed, pid) {
                     true => {
                       apply_place_size(ab.doc, instance_id, w, h)
-                      for pair in kv_patch.iter() {
-                        self.apply_place_kv(ab.doc, instance_id, [pair])
+                      if kv_patch.length() > 0 {
+                        match
+                          self.edit_node(
+                            artboard~,
+                            node_id=instance_id,
+                            kvs=kv_patch,
+                          ) {
+                          Ok(_) => ()
+                          Err(e) => return Err(e)
+                        }
+                      } else {
+                        self.revision = self.revision + 1
                       }
-                      self.revision = self.revision + 1
                       Ok(
                         "{\"ok\":true,\"op\":\"place\",\"node\":\"\{instance_id}\",\"x\":\{safe_x},\"y\":\{safe_y},\"parent\":\"\{pid}\"}",
                       )
@@ -644,6 +694,14 @@ fn query_node_json(id : String, n : Node, r : Rect, parent : String) -> String {
       }) +
       "\",\"padding\":" +
       l.padding.top.to_string() +
+      ",\"padding_top\":" +
+      l.padding.top.to_string() +
+      ",\"padding_right\":" +
+      l.padding.right.to_string() +
+      ",\"padding_bottom\":" +
+      l.padding.bottom.to_string() +
+      ",\"padding_left\":" +
+      l.padding.left.to_string() +
       "}"
     None => "null"
   }
@@ -683,12 +741,13 @@ fn query_node_json(id : String, n : Node, r : Rect, parent : String) -> String {
   out.write_string("\"motion\":\"" + json_escape_field(n.style.motion) + "\",")
   out.write_string("\"rotate\":" + n.style.rotate.to_string() + ",")
   out.write_string("\"blur\":" + n.style.blur.to_string() + ",")
-  out.write_string("\"blend\":\"" + n.style.blend + "\",")
+  out.write_string("\"blend\":\"" + json_escape_field(n.style.blend) + "\",")
   out.write_string("\"line\":" + n.style.line_height.to_string() + ",")
   out.write_string("\"tracking\":" + n.style.tracking.to_string() + ",")
-  out.write_string("\"align\":\"" + n.style.text_align + "\",")
-  out.write_string("\"italic\":\"" + n.style.font_style + "\",")
-  out.write_string("\"dash\":\"" + n.style.stroke_dash + "\",")
+  out.write_string("\"align\":\"" + json_escape_field(n.style.text_align) + "\",")
+  out.write_string("\"italic\":\"" + json_escape_field(n.style.font_style) + "\",")
+  out.write_string("\"flip\":\"" + json_escape_field(n.style.flip) + "\",")
+  out.write_string("\"dash\":\"" + json_escape_field(n.style.stroke_dash) + "\",")
   out.write_string("\"path\":\"" + json_escape_field(n.style.path) + "\",")
   out.write_string(
     "\"visible\":" + (if n.style.visible { "true" } else { "false" }),
@@ -1080,46 +1139,3 @@ fn sanitize_id(name : String) -> String {
   sb.to_string()
 }
 
-///|
-/// place k=v 的单键落点（与 edit 词表同语义）：键合法性已由
-/// place_component 预检（unknown 拒绝 / motion 白名单），这里只赋值。
-fn Project::apply_place_kv(
-  self : Project,
-  doc : Document,
-  node_id : String,
-  kvs : Array[(String, String)],
-) -> Unit {
-  let _ = doc.update_node(node_id, n => {
-    let mut cur = n
-    for pair in kvs.iter() {
-      let (k, v) = pair
-      let d = parse_double(v)
-      match k {
-        "text" => cur = { ..cur, text: v, }
-        "fill" =>
-          cur = {
-            ..cur,
-            style: { ..cur.style, fill: self.tokens.resolve_paint(v), },
-          }
-        "stroke" =>
-          cur = {
-            ..cur,
-            style: { ..cur.style, stroke: self.tokens.resolve_color(v), },
-          }
-        "text_color" =>
-          cur = {
-            ..cur,
-            style: { ..cur.style, text_color: self.tokens.resolve_paint(v), },
-          }
-        "radius" => cur = { ..cur, style: { ..cur.style, corner_radius: d, }, }
-        "opacity" => cur = { ..cur, style: { ..cur.style, opacity: d, }, }
-        "font_size" => cur = { ..cur, style: { ..cur.style, font_size: d, }, }
-        "weight" => cur = { ..cur, style: { ..cur.style, font_weight: v, }, }
-        "shadow" => cur = { ..cur, style: { ..cur.style, shadow: v, }, }
-        "motion" => cur = { ..cur, style: { ..cur.style, motion: v, }, }
-        _ => ()
-      }
-    }
-    cur
-  })
-}

@@ -196,3 +196,254 @@ test "project_json: save/load 往返保留引号与转义" {
     None => assert_true(false, msg="load 后画板缺失: " + id)
   }
 }
+
+///|
+/// 回归：place 的 k=v 曾只应用 text/fill/... 少数键，rotate/stroke_width/
+/// path/flip/dash/blend/排版键在预检通过后被静默丢弃。现在统一走 edit_node。
+test "place k=v：全 edit 词表键真实落到节点" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="kv_all")
+  let args : Map[String, String] = Map([])
+  args.set("rotate", "15")
+  args.set("stroke_width", "2")
+  args.set("path", "M 0 0 L 100 0 L 100 50 Z")
+  args.set("flip", "h")
+  args.set("dash", "dashed")
+  args.set("blend", "multiply")
+  args.set("line_height", "2")
+  args.set("text_align", "center")
+  args.set("font_style", "italic")
+  args.set("font_weight", "600")
+  args.set("layout", "vertical")
+  args.set("gap", "8")
+  args.set("padding", "10")
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="kv_btn",
+      args=args,
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.artboards.get(ab) {
+    Some(a) =>
+      match a.doc.get("kv_btn") {
+        Some(n) => {
+          assert_eq(n.style.rotate, 15.0)
+          assert_eq(n.style.stroke_width, 2.0)
+          assert_eq(n.style.path, "M 0 0 L 100 0 L 100 50 Z")
+          assert_eq(n.style.flip, "h")
+          assert_eq(n.style.stroke_dash, "dashed")
+          assert_eq(n.style.blend, "multiply")
+          assert_eq(n.style.line_height, 2.0)
+          assert_eq(n.style.text_align, "center")
+          assert_eq(n.style.font_style, "italic")
+          assert_eq(n.style.font_weight, "600")
+          match n.layout {
+            Some(l) => {
+              match l.dir {
+                Vertical => ()
+                Horizontal => assert_true(false, msg="layout.dir 应为 vertical")
+              }
+              assert_eq(l.gap, 8.0)
+              assert_eq(l.padding.top, 10.0)
+            }
+            None => assert_true(false, msg="layout 未应用")
+          }
+        }
+        None => assert_true(false, msg="节点缺失")
+      }
+    None => assert_true(false, msg="画板缺失")
+  }
+}
+
+///|
+/// 回归：update_node 工具描述使用字段长名（flip/line_height/text_align/
+/// font_style/stroke_dash），实现此前只认短名并报 unknown_key。
+test "edit aliases：flip/line_height/text_align/font_style/stroke_dash 生效" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="aliases")
+  let _ = p.place_component(
+    artboard=ab,
+    component_id="button",
+    instance_id="alias_btn",
+  )
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="alias_btn",
+      kvs=[
+        ("flip", "h"),
+        ("line_height", "2"),
+        ("text_align", "center"),
+        ("font_style", "italic"),
+        ("font_weight", "600"),
+        ("stroke_dash", "dashed"),
+      ],
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.artboards.get(ab) {
+    Some(a) =>
+      match a.doc.get("alias_btn") {
+        Some(n) => {
+          assert_eq(n.style.flip, "h")
+          assert_eq(n.style.line_height, 2.0)
+          assert_eq(n.style.text_align, "center")
+          assert_eq(n.style.font_style, "italic")
+          assert_eq(n.style.font_weight, "600")
+          assert_eq(n.style.stroke_dash, "dashed")
+        }
+        None => assert_true(false)
+      }
+    None => assert_true(false)
+  }
+}
+
+///|
+/// 回归：project_json 曾只存 artboards + platform_spec，save/load 后
+/// flows/entry/theme/tokens/design_spec/node layout+motion/node_states 全丢。
+test "project_json：全量项目状态 save/load 往返" {
+  let p = Project::new()
+  let a = p.create_artboard(name="pa")
+  let b = p.create_artboard(name="pb")
+  p.add_flow(from=a, to=b, trigger="tap:card")
+  p.entry_board = a
+  match p.apply_theme("nord") {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.set_token("primary", "#123456") {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  p.design_spec = "{\"style\":\"nord\"}"
+  let _ = p.place_component(
+    artboard=a,
+    component_id="card",
+    instance_id="pc",
+    args=Map([
+      ("layout", "vertical"),
+      ("gap", "8"),
+      ("padding", "10"),
+    ]),
+  )
+  let _ = p.edit_node(artboard=a, node_id="pc", kvs=[("motion", "fade_in")])
+  match
+    p.define_component_state(
+      artboard=a,
+      node_id="pc",
+      state_name="pressed",
+      patch={ ..NodePatch::empty(), fill: Some("#FF0000") },
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  let saved = p.to_project_json()
+  let parsed = @json.parse(saved) catch {
+    _ => {
+      assert_true(false, msg="to_project_json 非合法 JSON")
+      @json.Json::null()
+    }
+  }
+  ignore(parsed)
+  let q = Project::new()
+  match q.from_project_json(saved) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  assert_eq(q.flows.length(), 1)
+  assert_eq(q.flows[0].from, a)
+  assert_eq(q.entry_board, a)
+  assert_eq(q.active_theme, "nord")
+  match q.tokens.colors.get("primary") {
+    Some(v) => assert_eq(v, "#123456")
+    None => assert_true(false, msg="primary token 丢失")
+  }
+  assert_eq(q.design_spec, "{\"style\":\"nord\"}")
+  match q.artboards.get(a) {
+    Some(ab) =>
+      match ab.doc.get("pc") {
+        Some(n) => {
+          match n.layout {
+            Some(l) => {
+              match l.dir {
+                Vertical => ()
+                Horizontal => assert_true(false, msg="layout.dir 往返应为 vertical")
+              }
+              assert_eq(l.gap, 8.0)
+              assert_eq(l.padding.left, 10.0)
+            }
+            None => assert_true(false, msg="layout 未往返")
+          }
+          assert_eq(n.style.motion, "fade_in")
+        }
+        None => assert_true(false, msg="节点未往返")
+      }
+    None => assert_true(false, msg="画板未往返")
+  }
+  match q.node_states.get("pc") {
+    Some(def) => assert_true(def.states.contains("pressed"), msg="状态未重建")
+    None => assert_true(false, msg="node_states 未重建")
+  }
+}
+
+///|
+/// 回归：resize_canvas 只改 frame 宽高，矢量 path 不缩放会让轮廓与框脱节。
+test "resize_canvas：stretch 约束同步缩放矢量 path" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="rz", width=300.0, height=300.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("rz_vec", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        x: Fixed(0.0),
+        y: Fixed(0.0),
+        constraint: "ss",
+        style: {
+          ..NodeStyle::default(),
+          fill: "#00FF00",
+          path: "M 0 0 L 100 0 L 100 50 Z",
+        },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => assert_true(false)
+  }
+  match p.resize_canvas(artboard=ab, width=600.0, height=600.0) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.artboards.get(ab) {
+    Some(a) =>
+      match a.doc.get("rz_vec") {
+        Some(n) => {
+          match n.width {
+            Fixed(w) => assert_eq(w, 400.0)
+            _ => assert_true(false)
+          }
+          match n.height {
+            Fixed(h) => assert_eq(h, 350.0)
+            _ => assert_true(false)
+          }
+          match vec_path_parse(n.style.path) {
+            Some(subs) => {
+              assert_eq(subs.length(), 1)
+              let pts = vec_subpath_points(subs[0])
+              assert_eq(pts.length(), 3)
+              assert_eq(pts[1].x, 400.0)
+              assert_eq(pts[2].y, 350.0)
+            }
+            None => assert_true(false, msg="path 解析失败: " + n.style.path)
+          }
+        }
+        None => assert_true(false)
+      }
+    None => assert_true(false)
+  }
+}

@@ -1586,7 +1586,8 @@ fn cli_help() -> String {
   "      w h text fill text_color stroke stroke_width radius opacity font_size\n" +
   "      weight shadow rotate blur blend line tracking constraint align italic\n" +
   "      dash visible layout gap justify padding width_mode height_mode\n" +
-  "      x_mode y_mode name\n" +
+  "      x_mode y_mode name path flip motion\n" +
+  "      aliases: line_height text_align font_style font_weight stroke_dash\n" +
   "      (align left|center|right; dash solid|dashed|dotted; visible true|false;\n" +
   "       layout vertical|horizontal|none; width_mode/height_mode hug|fill;\n" +
   "       x_mode/y_mode center|start; w/h also accept fill|hug)\n" +

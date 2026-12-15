@@ -167,6 +167,20 @@ pub fn Project::move_node(
 }
 
 ///|
+/// 文档/工具面使用的长键名 → edit 内部规范键。两种写法都接受，
+/// 内部 match 只维护规范键一套落点，避免同义分支漂移。
+fn normalize_edit_key(k : String) -> String {
+  match k {
+    "line_height" => "line"
+    "stroke_dash" => "dash"
+    "text_align" => "align"
+    "font_style" => "italic"
+    "font_weight" => "weight"
+    _ => k
+  }
+}
+
+///|
 /// update/edit k=v 的合法键词汇表（edit_node 预检的单一事实源）。
 /// 此前未识别 key 被静默丢弃仍返回 ok:true/fields:0——typo（如 colr=）
 /// 得到成功响应却什么都没改。新增键必须两处同步（match 臂 + 本表），
@@ -188,13 +202,19 @@ fn is_edit_key(k : String) -> Bool {
     | "blur"
     | "blend"
     | "line"
+    | "line_height"
     | "tracking"
     | "constraint"
     | "name"
     | "stroke_width"
     | "align"
+    | "text_align"
     | "italic"
+    | "font_style"
+    | "font_weight"
     | "dash"
+    | "stroke_dash"
+    | "flip"
     | "path"
     | "visible"
     | "width_mode"
@@ -228,9 +248,10 @@ pub fn Project::edit_node(
       // 未识别 key 显式拒绝（不落任何字段）——与 restyle 的 no_kv_pairs
       // 防御对称：typo 必须报错，而不是成功响应 + fields:0
       for kv in kvs.iter() {
-        let (k, _) = kv
+        let (raw_k, _) = kv
+        let k = normalize_edit_key(raw_k)
         if !is_edit_key(k) {
-          return Err("mbt_operation_unknown_key:" + k)
+          return Err("mbt_operation_unknown_key:" + raw_k)
         }
         // motion 前置白名单校验（update 闭包返回 Node 不能报错——
         // 非法预设必须在进入闭包前拒绝）
@@ -253,7 +274,8 @@ pub fn Project::edit_node(
       let _ = ab.doc.update_node(node_id, n => {
         let mut cur = n
         for kv in kvs.iter() {
-          let (k, v) = kv
+          let (raw_k, v) = kv
+          let k = normalize_edit_key(raw_k)
           let d = parse_double(v)
           match k {
             // w/h 接受数字（Fixed）或 "fill"/"hug" 简写（与 @decl.fill/@decl.hug 同义）
@@ -412,11 +434,24 @@ pub fn Project::edit_node(
               applied.push("italic")
             }
             // 节点级开场动效：与 canonical motion= 同一写面（白名单校验在 core）
-            "motion" => cur = { ..cur, style: { ..cur.style, motion: v, }, }
+            "motion" => {
+              cur = { ..cur, style: { ..cur.style, motion: v, }, }
+              applied.push("motion")
+            }
             "dash" => {
               let ds = if v == "dashed" || v == "dotted" { v } else { "solid" }
               cur = { ..cur, style: { ..cur.style, stroke_dash: ds, }, }
               applied.push("dash")
+            }
+            "flip" => {
+              let f = match v {
+                "h" | "horizontal" => "h"
+                "v" | "vertical" => "v"
+                "both" => "both"
+                _ => "none"
+              }
+              cur = { ..cur, style: { ..cur.style, flip: f, }, }
+              applied.push("flip")
             }
             // 自由路径（SVG path data，节点局部坐标）；空串/none 清除
             "path" => {

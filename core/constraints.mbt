@@ -157,6 +157,36 @@ pub fn Project::resize_canvas(
             }
             _ => ()
           }
+          // 矢量节点随框缩放：路径坐标是节点局部像素，宽高被约束改变后
+          // 必须同步缩放，否则 resize 后 path 与 frame 脱节。
+          let ow = match n.width {
+            Fixed(v) => v
+            _ => 0.0
+          }
+          let oh = match n.height {
+            Fixed(v) => v
+            _ => 0.0
+          }
+          let nw = match out.width {
+            Fixed(v) => v
+            _ => ow
+          }
+          let nh = match out.height {
+            Fixed(v) => v
+            _ => oh
+          }
+          if out.style.path != "" &&
+            ow > 0.0 &&
+            oh > 0.0 &&
+            (nw != ow || nh != oh) {
+            out = {
+              ..out,
+              style: {
+                ..out.style,
+                path: vec_scale_path(out.style.path, nw / ow, nh / oh),
+              },
+            }
+          }
           out
         })
       }
