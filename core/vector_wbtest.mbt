@@ -41,6 +41,31 @@ test "vector: SVG path 相对/平滑/二次命令归一到 MLCZ 且可再解析"
 }
 
 ///|
+test "vector: 椭圆弧 A 转三次贝塞尔并可结构化导出" {
+  let d = "M 100 100 A 50 50 0 0 1 200 100"
+  let subs = match vec_path_parse(d) {
+    Some(v) => v
+    None => fail("圆弧解析失败")
+  }
+  assert_eq(subs.length(), 1)
+  assert_eq(subs[0].segs.length(), 2)
+  let canon = vec_subpaths_to_d(subs)
+  assert_true(canon.contains("C "))
+  let again = match vec_path_parse(canon) {
+    Some(v) => v
+    None => fail("圆弧规范化再解析失败")
+  }
+  assert_eq(vec_subpaths_to_d(again), canon)
+  // 半圆终点回到 (200,100)，控制点应落在上半圆（y<100）
+  let pts = vec_subpath_points(subs[0])
+  let last = pts[pts.length() - 1]
+  assert_true(last.x > 199.9 && last.x < 200.1)
+  assert_true(last.y > 99.9 && last.y < 100.1)
+  assert_true(pts[0].has_out)
+  assert_true(pts[0].out_y < 100.0)
+}
+
+///|
 test "vector: 隐式重复命令（裸坐标对）按上一命令解析" {
   let d = "M 0 0 100 0 100 100 Z"
   let subs = match vec_path_parse(d) {

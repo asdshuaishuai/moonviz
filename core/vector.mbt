@@ -5,7 +5,8 @@
 /// M/L/C/H/V/S/Q/T/Z 子集在这里互转：
 /// - 导入：curvePoint → VecSubpath → 规范化 d（只产出 M/L/C/Z）
 /// - 导出/补丁：d → VecSubpath → curvePoint（缺失的控制柄按端点补齐）
-/// 圆弧 A 不参与互转（SVG 渲染原样保留；Sketch 导出按不支持上报）。
+/// 圆弧 A 按 SVG 规范转换为三次贝塞尔（≤90° 分段），因此 d → 点集
+/// 对常见图标路径（含圆角/环形）同样成立。
 /// 路径是确定性文本：数值统一 4 位小数并裁尾零，同输入必得同字节。
 
 ///|
@@ -236,6 +237,109 @@ fn vec_is_command(code : Int) -> Bool {
 }
 
 ///|
+/// SVG 椭圆弧 → 三次贝塞尔段（端点参数化，SVG 规范 F.6）。
+/// 弧长按 ≤90° 分段，每段 alpha=4/3*tan(delta/4)。
+fn vec_arc_segs(
+  x1 : Double,
+  y1 : Double,
+  rx0 : Double,
+  ry0 : Double,
+  phi_deg : Double,
+  large : Bool,
+  sweep : Bool,
+  x2 : Double,
+  y2 : Double,
+) -> Array[VecSeg] {
+  let out : Array[VecSeg] = []
+  let mut rx = if rx0 < 0.0 { -rx0 } else { rx0 }
+  let mut ry = if ry0 < 0.0 { -ry0 } else { ry0 }
+  if rx == 0.0 || ry == 0.0 {
+    out.push(VecLine(x2, y2))
+    return out
+  }
+  if vec_near(x1, x2) && vec_near(y1, y2) {
+    return out
+  }
+  let pi = 3.141592653589793
+  let phi = phi_deg * pi / 180.0
+  let cphi = @math.cos(phi)
+  let sphi = @math.sin(phi)
+  let dx2 = (x1 - x2) / 2.0
+  let dy2 = (y1 - y2) / 2.0
+  let x1p = cphi * dx2 + sphi * dy2
+  let y1p = -sphi * dx2 + cphi * dy2
+  // 半径过小：按规范等比放大
+  let lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+  if lam > 1.0 {
+    let k = Double::sqrt(lam)
+    rx = rx * k
+    ry = ry * k
+  }
+  let rx2 = rx * rx
+  let ry2 = ry * ry
+  let num = rx2 * ry2 - rx2 * y1p * y1p - ry2 * x1p * x1p
+  let den = rx2 * y1p * y1p + ry2 * x1p * x1p
+  let mut coef = 0.0
+  if den > 0.0 {
+    let base = num / den
+    coef = Double::sqrt(if base > 0.0 { base } else { 0.0 })
+    if large == sweep {
+      coef = -coef
+    }
+  }
+  let cxp = coef * (rx * y1p / ry)
+  let cyp = coef * (-ry * x1p / rx)
+  let cx = cphi * cxp - sphi * cyp + (x1 + x2) / 2.0
+  let cy = sphi * cxp + cphi * cyp + (y1 + y2) / 2.0
+  let ux = (x1p - cxp) / rx
+  let uy = (y1p - cyp) / ry
+  let vx = (-x1p - cxp) / rx
+  let vy = (-y1p - cyp) / ry
+  let theta1 = @math.atan2(uy, ux)
+  let theta2 = @math.atan2(vy, vx)
+  let mut dtheta = theta2 - theta1
+  if !sweep && dtheta > 0.0 {
+    dtheta = dtheta - 2.0 * pi
+  } else if sweep && dtheta < 0.0 {
+    dtheta = dtheta + 2.0 * pi
+  }
+  let abs_d = if dtheta < 0.0 { -dtheta } else { dtheta }
+  let segs_f = @math.ceil(abs_d / (pi / 2.0))
+  let segs = if segs_f < 1.0 { 1 } else { segs_f.to_int() }
+  let delta = dtheta / segs.to_double()
+  let alpha = 4.0 / 3.0 * @math.tan(delta / 4.0)
+  let mut i = 0
+  while i < segs {
+    let t1 = theta1 + delta * i.to_double()
+    let t2 = theta1 + delta * (i + 1).to_double()
+    let c1 = @math.cos(t1)
+    let s1 = @math.sin(t1)
+    let c2 = @math.cos(t2)
+    let s2 = @math.sin(t2)
+    let p1x = cx + rx * cphi * c1 - ry * sphi * s1
+    let p1y = cy + rx * sphi * c1 + ry * cphi * s1
+    let p2x = cx + rx * cphi * c2 - ry * sphi * s2
+    let p2y = cy + rx * sphi * c2 + ry * cphi * s2
+    let d1x = -rx * cphi * s1 - ry * sphi * c1
+    let d1y = -rx * sphi * s1 + ry * cphi * c1
+    let d2x = -rx * cphi * s2 - ry * sphi * c2
+    let d2y = -rx * sphi * s2 + ry * cphi * c2
+    out.push(
+      VecCubic(
+        p1x + alpha * d1x,
+        p1y + alpha * d1y,
+        p2x - alpha * d2x,
+        p2y - alpha * d2y,
+        p2x,
+        p2y,
+      ),
+    )
+    i = i + 1
+  }
+  out
+}
+
+///|
 fn vec_upper_char(c : Char) -> Char {
   match c {
     'a' => 'A'
@@ -269,8 +373,8 @@ fn vec_upper_char(c : Char) -> Char {
 }
 
 ///|
-/// 解析 SVG path data。只接受无圆弧子集（M/L/H/V/C/S/Q/T/Z），
-/// 其他命令返回 None（渲染仍由浏览器原样处理，互转场景显式不支持）。
+/// 解析 SVG path data（M/L/H/V/C/S/Q/T/A/Z）。未知命令/参数不足返回
+/// None；圆弧转三次后与其余段统一为直线/三次两种。
 pub fn vec_path_parse(d : String) -> Array[VecSubpath]? {
   let n = d.length()
   let subs : Array[VecSubpath] = []
@@ -481,8 +585,25 @@ pub fn vec_path_parse(d : String) -> Array[VecSubpath]? {
         }
       }
     } else if upper == 'A' {
-      // 圆弧不支持结构化互转
-      return None
+      match vec_take_nums(d, p, 7) {
+        Some((vals, np)) => {
+          let rx = vals[0]
+          let ry = vals[1]
+          let rot = vals[2]
+          let large = vals[3] != 0.0
+          let sweep = vals[4] != 0.0
+          let ex = if rel { cx + vals[5] } else { vals[5] }
+          let ey = if rel { cy + vals[6] } else { vals[6] }
+          for seg in vec_arc_segs(cx, cy, rx, ry, rot, large, sweep, ex, ey).iter() {
+            segs.push(seg)
+          }
+          cx = ex
+          cy = ey
+          prev_kind = 0
+          p = np
+        }
+        None => return None
+      }
     } else {
       return None
     }
