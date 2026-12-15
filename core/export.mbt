@@ -1266,8 +1266,7 @@ fn react_text_css(parts : Array[String], n : Node, tokens : DesignTokens) -> Uni
     return
   }
   if vis.length() == 1 && paint_kind_eq(vis[0].kind, PaintSolid) {
-    if vis[0].legacy == "" && paint_hex_rgba(vis[0].color) is Some(_) &&
-      (vis[0].color != "#111111" || n.style.text_color != "#111111") {
+    if vis[0].legacy == "" && paint_hex_rgba(vis[0].color) is Some(_) {
       parts.push("color:'" + react_prop_escape(vis[0].color) + "'")
     }
     return
@@ -1304,9 +1303,10 @@ fn react_text_css(parts : Array[String], n : Node, tokens : DesignTokens) -> Uni
 ///|
 /// 文字自身的样式（无 fill/边框/圆角）；用于多层 paint 的 Text 内层 span。
 fn react_text_typography(parts : Array[String], n : Node, tokens : DesignTokens) -> Unit {
-  if n.style.font_size != 14.0 {
-    parts.push("fontSize:\{n.style.font_size.to_int()}")
-  }
+  // 导出片段没有全局 reset：浏览器默认 16px / line-height normal / 黑字，
+  // 省略“默认值”会让组件单独渲染时与 SVG 不一致。字号/行高/颜色必须
+  // 无条件写出，不能按引擎默认值做省略优化。
+  parts.push("fontSize:\{n.style.font_size.to_int()}")
   react_text_css(parts, n, tokens)
   if n.style.font_weight != "normal" && n.style.font_weight != "" {
     parts.push("fontWeight:'" + react_prop_escape(n.style.font_weight) + "'")
@@ -1317,9 +1317,7 @@ fn react_text_typography(parts : Array[String], n : Node, tokens : DesignTokens)
   if n.style.text_align != "left" && n.style.text_align != "" {
     parts.push("textAlign:'" + react_prop_escape(n.style.text_align) + "'")
   }
-  if n.style.line_height != 1.5 {
-    parts.push("lineHeight:" + paint_num(n.style.line_height))
-  }
+  parts.push("lineHeight:" + paint_num(n.style.line_height))
   if n.style.tracking != 0.0 {
     parts.push(
       "letterSpacing:'" +

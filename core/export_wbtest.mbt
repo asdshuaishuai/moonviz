@@ -1182,3 +1182,27 @@ test "export_react：样式补全、隐藏跳过、形状标签与图片背景" 
     msg=tsx,
   )
 }
+
+///|
+/// 回归：React 片段没有全局 reset，省略“引擎默认值”（14px/1.5/#111111）
+/// 会让组件单独渲染时落到浏览器 16px/line-height normal/黑字。
+test "export_react：默认文字样式必须显式写出" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="rdef")
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let txt = {
+        ..Node::make("rdef_txt", Text),
+        width: Fixed(200.0),
+        height: Fixed(24.0),
+        text: "Default",
+      }
+      let _ = a.doc.insert_node(txt, "root")
+    }
+    None => assert_true(false)
+  }
+  let tsx = p.export_react()
+  assert_true(tsx.contains("fontSize:14"), msg=tsx)
+  assert_true(tsx.contains("color:'#111111'"), msg=tsx)
+  assert_true(tsx.contains("lineHeight:1.5"), msg=tsx)
+}
