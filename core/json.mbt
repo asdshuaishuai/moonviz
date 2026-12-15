@@ -46,13 +46,18 @@ pub fn Document::to_json(self : Document) -> String {
   sb.write_string(
     "{\"revision\":\{self.revision},\"root_id\":\"\{json_escape(self.root_id)}\",\"nodes\":",
   )
-  write_node_json(sb, self, self.root_id)
+  write_node_json(sb, self, self.root_id, include_extras=true)
   sb.write_string("}")
   sb.to_string()
 }
 
 ///|
-fn write_node_json(sb : StringBuilder, doc : Document, id : String) -> Unit {
+fn write_node_json(
+  sb : StringBuilder,
+  doc : Document,
+  id : String,
+  include_extras~ : Bool = false,
+) -> Unit {
   match doc.nodes.get(id) {
     None => sb.write_string("null")
     Some(n) => {
@@ -63,19 +68,60 @@ fn write_node_json(sb : StringBuilder, doc : Document, id : String) -> Unit {
         Text => "text"
         Image => "image"
       }
+      // layout/motion 只在完整文档投影中输出：Sketch 符号签名用
+      // include_extras=false，保持既有签名字节稳定（layout 由 sig_extra 补）。
+      let extras_prefix = if include_extras {
+        let layout_json = match n.layout {
+          Some(l) =>
+            "{\"dir\":\"" +
+            (match l.dir {
+              Vertical => "vertical"
+              Horizontal => "horizontal"
+            }) +
+            "\",\"gap\":" +
+            l.gap.to_string() +
+            ",\"justify\":\"" +
+            (match l.justify {
+              Start => "start"
+              Center => "center"
+              End => "end"
+            }) +
+            "\",\"padding\":{\"top\":" +
+            l.padding.top.to_string() +
+            ",\"right\":" +
+            l.padding.right.to_string() +
+            ",\"bottom\":" +
+            l.padding.bottom.to_string() +
+            ",\"left\":" +
+            l.padding.left.to_string() +
+            "}}"
+          None => "null"
+        }
+        "\"layout\":" + layout_json + ","
+      } else {
+        ""
+      }
+      let motion_field = if include_extras {
+        "\"motion\":\"" + json_escape(n.style.motion) + "\","
+      } else {
+        ""
+      }
       sb.write_string(
         "{\"id\":\"\{json_escape(n.id)}\",\"kind\":\"\{kind}\",\"name\":\"\{json_escape(n.name)}\"," +
         "\"component\":\"\{json_escape(n.component)}\"," +
         "\"width\":\{size_spec_json(n.width)},\"height\":\{size_spec_json(n.height)}," +
         "\"x\":\{pos_spec_json(n.x)},\"y\":\{pos_spec_json(n.y)},\"text\":\"\{json_escape(n.text)}\"," +
         "\"constraint\":\"\{json_escape(n.constraint)}\"," +
-        "\"style\":{\"fill\":\"\{json_escape(n.style.fill)}\",\"stroke\":\"\{json_escape(n.style.stroke)}\",\"stroke_width\":\{n.style.stroke_width},\"corner_radius\":\{n.style.corner_radius},\"opacity\":\{n.style.opacity},\"font_size\":\{n.style.font_size},\"text_color\":\"\{json_escape(n.style.text_color)}\",\"font_weight\":\"\{json_escape(n.style.font_weight)}\",\"shadow\":\"\{json_escape(n.style.shadow)}\",\"rotate\":\{n.style.rotate},\"blur\":\{n.style.blur},\"blend\":\"\{json_escape(n.style.blend)}\",\"line_height\":\{n.style.line_height},\"tracking\":\{n.style.tracking},\"flip\":\"\{json_escape(n.style.flip)}\",\"text_align\":\"\{json_escape(n.style.text_align)}\",\"font_style\":\"\{json_escape(n.style.font_style)}\",\"stroke_dash\":\"\{json_escape(n.style.stroke_dash)}\",\"path\":\"\{json_escape(n.style.path)}\",\"visible\":\{n.style.visible}},\"children\":[",
+        extras_prefix +
+        "\"style\":{\"fill\":\"\{json_escape(n.style.fill)}\",\"stroke\":\"\{json_escape(n.style.stroke)}\",\"stroke_width\":\{n.style.stroke_width},\"corner_radius\":\{n.style.corner_radius},\"opacity\":\{n.style.opacity},\"font_size\":\{n.style.font_size},\"text_color\":\"\{json_escape(n.style.text_color)}\",\"font_weight\":\"\{json_escape(n.style.font_weight)}\",\"shadow\":\"\{json_escape(n.style.shadow)}\",\"rotate\":\{n.style.rotate},\"blur\":\{n.style.blur},\"blend\":\"\{json_escape(n.style.blend)}\",\"line_height\":\{n.style.line_height},\"tracking\":\{n.style.tracking},\"flip\":\"\{json_escape(n.style.flip)}\",\"text_align\":\"\{json_escape(n.style.text_align)}\",\"font_style\":\"\{json_escape(n.style.font_style)}\",\"stroke_dash\":\"\{json_escape(n.style.stroke_dash)}\",\"path\":\"\{json_escape(n.style.path)}\"," +
+        motion_field +
+        "\"visible\":\{n.style.visible}},\"children\":[",
       )
       for i in 0..<n.children.length() {
         if i > 0 {
           sb.write_string(",")
         }
-        write_node_json(sb, doc, n.children[i])
+        write_node_json(sb, doc, n.children[i], include_extras~)
       }
       sb.write_string("]}")
     }

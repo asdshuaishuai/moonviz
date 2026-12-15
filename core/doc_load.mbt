@@ -117,6 +117,8 @@ fn parse_node_obj(
   let mut visible = true
   let mut constraint = "lt"
   let mut flip = "none"
+  let mut motion = ""
+  let mut layout : StackLayout? = None
   let kids : Array[Node] = []
   let mut seen_children = false
   let n = s.length()
@@ -210,6 +212,7 @@ fn parse_node_obj(
         }
         path = sp.path
         visible = sp.visible
+        motion = sp.motion
         pos = send
       } else {
         return ParseFail("style_not_object")
@@ -217,6 +220,15 @@ fn parse_node_obj(
     } else if key_t == "fills" {
       if char_at2(s, pos) == "[" || char_at2(s, pos) == "{" {
         pos = skip_object(s, pos)
+      }
+    } else if key_t == "layout" {
+      if char_at2(s, pos) == "{" {
+        let lend = skip_object(s, pos)
+        layout = Some(parse_layout_obj(s[pos:lend].to_owned()))
+        pos = lend
+      } else if char_at2(s, pos) == "n" {
+        // null：无栈布局（缺省）
+        pos = pos + 4
       }
     } else if char_at2(s, pos) == "\"" {
       let (v, p2) = parse_string(s, pos)
@@ -310,8 +322,10 @@ fn parse_node_obj(
       stroke_dash,
       visible,
       path,
+      motion,
     },
     constraint,
+    layout,
   }
   // 注册到 store（父在子之前解析，children 顺序保持）
   let real_id = node.id
@@ -667,6 +681,59 @@ fn char_code2(s : String, i : Int32) -> Int32 {
 }
 
 ///|
+/// 从 Document JSON 的 layout 子对象还原 StackLayout。
+/// padding 同时兼容数字（四边相等）与 {top,right,bottom,left} 对象。
+fn parse_layout_obj(obj : String) -> StackLayout {
+  let (dir_raw, _) = parse_string_after_key(obj, 0, "dir")
+  let dir : StackDir = match unescape_json(dir_raw) {
+    "horizontal" => Horizontal
+    _ => Vertical
+  }
+  let (justify_raw, _) = parse_string_after_key(obj, 0, "justify")
+  let justify : Justify = match unescape_json(justify_raw) {
+    "center" => Center
+    "end" => End
+    _ => Start
+  }
+  {
+    dir,
+    gap: load_number(obj, "gap"),
+    justify,
+    padding: parse_layout_padding(obj),
+  }
+}
+
+///|
+fn parse_layout_padding(obj : String) -> Padding {
+  let marker = "\"padding\":"
+  match obj.find(marker) {
+    Some(i) => {
+      let rest = obj[i + marker.length():].to_owned()
+      let mut p = 0
+      let n = rest.length()
+      while p < n &&
+        (char_at2(rest, p) == " " ||
+          char_at2(rest, p) == "\n" ||
+          char_at2(rest, p) == "\t") {
+        p = p + 1
+      }
+      if p < n && char_at2(rest, p) == "{" {
+        {
+          top: load_number(rest, "top"),
+          right: load_number(rest, "right"),
+          bottom: load_number(rest, "bottom"),
+          left: load_number(rest, "left"),
+        }
+      } else {
+        let end = value_end(rest, p)
+        Padding::uniform(parse_num_str(rest[p:end].to_owned()))
+      }
+    }
+    None => Padding::uniform(0.0)
+  }
+}
+
+///|
 /// 解析 style 子对象：返回 (fill, stroke, stroke_width, corner_radius, opacity,
 ///                          font_size, text_color, font_weight, shadow, rotate,
 ///                          blur, blend, line_height, tracking, flip,
@@ -693,6 +760,7 @@ struct StyleParse {
   stroke_dash : String
   path : String
   visible : Bool
+  motion : String
 }
 
 ///|
@@ -731,6 +799,7 @@ fn parse_style_obj(obj : String) -> StyleParse {
   let mut stroke_dash = ""
   let mut path = ""
   let mut visible = true
+  let mut motion = ""
   let n = obj.length()
   let mut pos = 1 // 跳过 {
   while pos < n {
@@ -764,6 +833,7 @@ fn parse_style_obj(obj : String) -> StyleParse {
         "font_style" => font_style = vt
         "stroke_dash" => stroke_dash = vt
         "path" => path = vt
+        "motion" => motion = vt
         _ => ()
       }
     } else if key_t == "fills" {
@@ -832,6 +902,7 @@ fn parse_style_obj(obj : String) -> StyleParse {
     stroke_dash,
     path,
     visible,
+    motion,
   }
 }
 

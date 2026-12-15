@@ -363,3 +363,81 @@ test "主题：enable_auto_dark 从 active_theme 推导并对齐状态三元组"
     None => assert_true(false)
   }
 }
+
+///|
+/// 回归：Document JSON 曾不序列化 layout/motion，save→open 后栈布局、
+/// motion 与四边 padding 全部丢失（画布塌成默认布局）。
+test "文档 JSON：layout/motion 四边 padding 往返" {
+  let doc = Document::new({ width: 320.0, height: 480.0, })
+  let _ = doc.update_node("root", fn(r) {
+    {
+      ..r,
+      layout: Some({
+        dir: Vertical,
+        gap: 12.0,
+        justify: Center,
+        padding: { top: 1.0, right: 2.0, bottom: 3.0, left: 4.0 },
+      }),
+    }
+  })
+  let child = {
+    ..Node::make("child", Rect),
+    width: Fixed(100.0),
+    height: Fixed(40.0),
+    style: { ..NodeStyle::default(), motion: "fade_in" },
+    layout: Some({
+      dir: Horizontal,
+      gap: 7.0,
+      justify: End,
+      padding: { top: 5.0, right: 6.0, bottom: 7.0, left: 8.0 },
+    }),
+  }
+  let _ = doc.insert_node(child, "root")
+  match Document::from_json(doc.to_json()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(back) => {
+      match back.get("root") {
+        Some(r) =>
+          match r.layout {
+            Some(l) => {
+              match l.dir {
+                Vertical => ()
+                Horizontal => assert_true(false, msg="root dir 应 vertical")
+              }
+              match l.justify {
+                Center => ()
+                _ => assert_true(false, msg="root justify 应 center")
+              }
+              assert_eq(l.gap, 12.0)
+              assert_eq(l.padding.right, 2.0)
+              assert_eq(l.padding.left, 4.0)
+            }
+            None => assert_true(false, msg="root layout 丢失")
+          }
+        None => assert_true(false, msg="root 丢失")
+      }
+      match back.get("child") {
+        Some(n) => {
+          match n.layout {
+            Some(l) => {
+              match l.dir {
+                Horizontal => ()
+                Vertical => assert_true(false, msg="child dir 应 horizontal")
+              }
+              match l.justify {
+                End => ()
+                _ => assert_true(false, msg="child justify 应 end")
+              }
+              assert_eq(l.gap, 7.0)
+              assert_eq(l.padding.bottom, 7.0)
+              assert_eq(l.padding.left, 8.0)
+            }
+            None => assert_true(false, msg="child layout 丢失")
+          }
+          assert_eq(n.style.motion, "fade_in")
+        }
+        None => assert_true(false, msg="child 丢失")
+      }
+    }
+  }
+}
