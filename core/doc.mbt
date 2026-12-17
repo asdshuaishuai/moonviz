@@ -99,6 +99,10 @@ pub fn Document::register(self : Document, node : Node) -> Bool {
 }
 
 ///|
+/// **internal-only 低层写面**（无校验，不维护 `path_error` / `path_frame_*`）：
+/// 只供引擎内部构造/克隆节点使用。用户面与 Agent 面写入必须走
+/// `Project::edit_node` / `Project::place_component` / `validate_edit_kvs`
+/// （路径宿主/语法/退化/越界/Hug/零尺寸与原子性校验都在那里）。
 pub fn Document::update_node(
   self : Document,
   id : String,

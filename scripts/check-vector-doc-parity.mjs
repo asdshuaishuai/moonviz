@@ -89,7 +89,8 @@ for (const [needle, why] of [
   ["render_plan_report()", "RenderPlan report entry (implemented)"],
   ["render_plan_unsupported", "RenderPlan unsupported list (implemented)"],
   ["直角 bbox", "path RenderPlan takes a square bbox"],
-  ["不补边", "PNG path degradation must not fake a border (declared boundary)"],
+  ["不补边", "PNG/terminal path degradation must not fake a border (implemented)"],
+  ["vec_path_drawable", "shared path drawable predicate (SVG/PNG/terminal)"],
 ]) {
   expect(std, needle, why);
 }
@@ -128,10 +129,10 @@ expect(
   "render_plan_unsupported",
   "render_plan_unsupported code must be documented",
 );
-expect(
+reject(
   "docs/10-render-pipeline.md",
   "尚未实现，属边界",
-  "PNG path degradation target must stay declared as an open boundary",
+  "PNG path degradation is implemented; stale boundary wording must not return",
 );
 reject(
   "docs/10-render-pipeline.md",

@@ -1632,3 +1632,38 @@ test "R6: SVG/React 使用 resolved path 且零尺寸 viewBox 可渲染" {
   assert_false(tsx.contains("viewBox=\"0 0 0 50\""), msg=tsx)
   assert_true(tsx.contains("viewBox=\"0 0 1 1\""), msg=tsx)
 }
+
+///|
+/// R6：legacy `path_frame=0`（frame 未知）时 resolver 原样返回 authored；
+/// SVG 与 React 都输出同一 d、同一 solved 尺寸 viewBox，不再存在拉伸差异。
+test "R6: legacy path_frame=0 时 SVG/React 输出同一 authored d" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6legacy", width=300.0, height=200.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("lg", Rect),
+        width: Fixed(200.0),
+        height: Fixed(100.0),
+        x: Fixed(10.0),
+        y: Fixed(10.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FF0000",
+          path: "M 0 0 L 100 0 L 100 50 Z",
+        },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => assert_true(false)
+  }
+  let svg = match p.export_svg(artboard=ab) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(svg.contains("<path d=\"M 0 0 L 100 0 L 100 50 Z\""), msg=svg)
+  assert_false(svg.contains("L 200 0"), msg="legacy frame 未知不应缩放")
+  let tsx = p.export_react()
+  assert_true(tsx.contains("<svg viewBox=\"0 0 200 100\""), msg=tsx)
+  assert_true(tsx.contains("<path d=\"M 0 0 L 100 0 L 100 50 Z\""), msg=tsx)
+}

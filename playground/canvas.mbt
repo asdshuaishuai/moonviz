@@ -256,18 +256,21 @@ fn draw_world_rect(
       screen_set(buf, col, row, '·', fill)
     }
   }
-  for col in col0..<col1 {
-    screen_set(buf, col, row0, '─', border)
-    screen_set(buf, col, row1 - 1, '─', border)
+  // R10：border="" 表示不画边框（path 节点 stroke=none 不补边）
+  if border != "" {
+    for col in col0..<col1 {
+      screen_set(buf, col, row0, '─', border)
+      screen_set(buf, col, row1 - 1, '─', border)
+    }
+    for row in row0..<row1 {
+      screen_set(buf, col0, row, '│', border)
+      screen_set(buf, col1 - 1, row, '│', border)
+    }
+    screen_set(buf, col0, row0, '┌', border)
+    screen_set(buf, col1 - 1, row0, '┐', border)
+    screen_set(buf, col0, row1 - 1, '└', border)
+    screen_set(buf, col1 - 1, row1 - 1, '┘', border)
   }
-  for row in row0..<row1 {
-    screen_set(buf, col0, row, '│', border)
-    screen_set(buf, col1 - 1, row, '│', border)
-  }
-  screen_set(buf, col0, row0, '┌', border)
-  screen_set(buf, col1 - 1, row0, '┐', border)
-  screen_set(buf, col0, row1 - 1, '└', border)
-  screen_set(buf, col1 - 1, row1 - 1, '┘', border)
   // 标签画在容器内部第 2 行（放大时可见）
   let at = col0 + 2
   let label_row = row0 + 1
@@ -323,6 +326,19 @@ fn draw_tree(
           } else {
             paints.representative_color()
           }
+          // R10：path 节点降级为直角 bbox；stroke=none 不补边（仅高亮态
+          // 仍用告警边框，属于编辑器 UI 而非假描边）。
+          let is_path = match n.kind {
+            @core.Rect => @core.vec_path_drawable(n.style.path)
+            _ => false
+          }
+          let no_stroke = is_path &&
+            (n.style.stroke == "none" || n.style.stroke == "")
+          let rect_border : String = if no_stroke && highlight is None {
+            ""
+          } else {
+            border
+          }
           draw_world_rect(
             buf,
             camera,
@@ -330,7 +346,7 @@ fn draw_tree(
             r.y,
             r.width,
             r.height,
-            border,
+            rect_border,
             fill_hex,
             pick_label(n),
             label_color_of(n),

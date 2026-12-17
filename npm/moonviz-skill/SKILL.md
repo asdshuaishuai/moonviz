@@ -178,7 +178,8 @@ fill/text_color only accepts one solid and rejects multi/gradient/image.
   `invalid_number:<field>` (strict numeric keys; zero Fixed `w`/`h` on a path
   node); a failed batch leaves the document unchanged. Canonical form is
   `M/L/C/Z` with 4-decimal numbers. v1 vector geometry is guaranteed only on
-  SVG/HTML/React; PNG/terminal/RenderPlan fall back to the node bbox. Full
+  SVG/HTML/React; PNG/terminal/RenderPlan fall back to the node bbox (path
+  nodes: square bbox, no corner_radius, no fake border). Full
   standard: `docs/15-vector-standard.md`.
 
 Interaction and state (mutating):
@@ -383,9 +384,9 @@ Vector paths, provenance, strict numbers, and RenderPlan:
   and `RenderPlanReport::to_json` emits canonical JSON (fixed command encoding).
   `RenderPlan` / `RenderCommand` are unchanged (no `CmdPath`); path nodes emit a
   square bbox `CmdRect` (radius 0.0, `corner_radius` not applied). PNG/terminal
-  still draw node bbox with `corner_radius` applied and still stroke
-  `stroke=none` nodes (open R10 boundary); PNG/terminal pixel assertions are not
-  implemented.
+  also draw path nodes as a square bbox with no `corner_radius` and no fake
+  border when `stroke=none` (non-path nodes keep radius/default stroke);
+  sampled pixel/terminal assertions anchor this behavior.
 
 ## DDP
 

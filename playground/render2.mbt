@@ -498,7 +498,13 @@ fn render_node_hires(
           } else {
             paints.representative_color()
           }
-          let radius = n.style.corner_radius
+          // R10：path 节点在 PNG 上降级为直角 bbox——不应用节点
+          // corner_radius，stroke=none 不补假边；非 path 节点保持既有行为。
+          let is_path = match n.kind {
+            @core.Rect => @core.vec_path_drawable(n.style.path)
+            _ => false
+          }
+          let radius = if is_path { 0.0 } else { n.style.corner_radius }
           // 填充
           if fill_hex != "" && fill_hex != "#FFFFFF" {
             fill_rounded_rect(
@@ -511,21 +517,26 @@ fn render_node_hires(
               color_from_hex(fill_hex),
             )
           }
-          // 边框
-          let border_c : Int32 = if n.style.stroke != "none" {
-            color_from_hex(n.style.stroke)
+          // 边框：path + stroke=none 不补边；其它节点沿用默认描边
+          if is_path && (n.style.stroke == "none" || n.style.stroke == "") {
+            ()
           } else {
-            color_from_hex("#C8CDD6")
+            let border_c : Int32 = if n.style.stroke != "none" &&
+              n.style.stroke != "" {
+              color_from_hex(n.style.stroke)
+            } else {
+              color_from_hex("#C8CDD6")
+            }
+            stroke_rounded_rect(
+              buf,
+              r.x,
+              r.y,
+              r.width,
+              r.height,
+              radius,
+              border_c,
+            )
           }
-          stroke_rounded_rect(
-            buf,
-            r.x,
-            r.y,
-            r.width,
-            r.height,
-            radius,
-            border_c,
-          )
           // 文字（取 id 的大写首字母段或 n.text 的 ASCII 部分）
           let label : String = if n.text != "" {
             ascii_only(n.text)

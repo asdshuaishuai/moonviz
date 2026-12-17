@@ -238,7 +238,7 @@ a failed batch leaves the document unchanged.
 Canonical form is `M/L/C/Z` with 4-decimal numbers; closing straight segments are
 omitted. Filling is always nonzero; SVG/HTML/React render the same `d` through
 solid/gradient/image/tile paints (consuming the resolved path), while
-PNG/terminal/RenderPlan fall back to the node bbox (no vector geometry). `place
+PNG/terminal/RenderPlan fall back to the node bbox (no vector geometry; path nodes use a square bbox, no corner_radius, stroke=none draws no border). `place
 ... path=...` is transactional: `validate_edit_kvs` checks every k=v on the staged
 node (unknown key -> `place_unknown_key:<key>`; position slots strict ->
 `place_invalid_arg:<token>`) before a single insert, so a failed path inserts
@@ -412,7 +412,7 @@ The render path is:
 
 Markdown is available as a source-reading view. It is never converted to HTML as the visual source of truth. SVG and RenderPlan are derived display outputs only.
 
-Vector `style.path` is rendered faithfully only by SVG/HTML/React. `RenderPlan` has no path command and its `RenderPlan`/`RenderCommand` structures are unchanged: path nodes appear as a square bbox `CmdRect` (radius=0.0, `corner_radius` not applied; other nodes keep their radius), and PNG/terminal also draw the node bbox (PNG still applies `corner_radius` and still strokes `stroke=none` nodes — the R10 target of square bbox / no radius / no stroke is not implemented yet). `render_plan_report()` is implemented and returns `RenderPlanReport{plan,unsupported,protocol}` (protocol `render_plan_report:v1`), with `unsupported` listing `render_plan_unsupported:<node_id>` for path nodes (empty `[]` when none) and `RenderPlanReport::to_json` emitting canonical JSON; `plan` is the same command stream as `render_plan()`. Invalid or degenerate paths fall back to the node rectangle in SVG-like backends and are reported by the separate `vector_issues` diagnostics, not by `render_svg`.
+Vector `style.path` is rendered faithfully only by SVG/HTML/React. `RenderPlan` has no path command and its `RenderPlan`/`RenderCommand` structures are unchanged: path nodes appear as a square bbox `CmdRect` (radius=0.0, `corner_radius` not applied; other nodes keep their radius); PNG/terminal draw the same square bbox for path nodes with no corner_radius and no fake border when `stroke=none` (other nodes keep radius and default stroke). `render_plan_report()` is implemented and returns `RenderPlanReport{plan,unsupported,protocol}` (protocol `render_plan_report:v1`), with `unsupported` listing `render_plan_unsupported:<node_id>` for path nodes (empty `[]` when none) and `RenderPlanReport::to_json` emitting canonical JSON; `plan` is the same command stream as `render_plan()`. Invalid or degenerate paths fall back to the node rectangle in SVG-like backends and are reported by the separate `vector_issues` diagnostics, not by `render_svg`.
 
 ## DDP
 

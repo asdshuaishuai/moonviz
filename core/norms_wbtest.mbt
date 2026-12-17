@@ -1349,3 +1349,48 @@ test "R1: Document::path_debts 逐节点返回错误码且合法路径为空" {
   assert_eq(back.get("nt").unwrap().style.path, "")
   assert_eq(back.path_debts().length(), 1)
 }
+
+///|
+/// R6：`vector_path_paint_invalid` 正例——path 节点可见 paint 含非有限值
+/// （宽松载入的 JSON/宿主直接构造可携带；文本 DSL 写面会拒绝并被 canon 化）。
+test "R6: vector_path_paint_invalid 正例（非有限 angle）" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6paint", width=200.0, height=200.0)
+  let huge = "1" + "0".repeat(400)
+  let fill = "linear:#FFFFFF:#000000@" + huge
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("badpaint", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: { ..NodeStyle::default(), fill, path: "M 0 0 L 100 0 L 100 50 Z" },
+      }
+      let _ = a.doc.insert_node(n, "root")
+      // 非 path 节点同 fill 不报 vector_path_paint_invalid
+      let plain = {
+        ..Node::make("plainpaint", Rect),
+        width: Fixed(20.0),
+        height: Fixed(20.0),
+        style: { ..NodeStyle::default(), fill },
+      }
+      let _ = a.doc.insert_node(plain, "root")
+    }
+    None => assert_true(false)
+  }
+  let doc = p.artboards.get(ab).unwrap().doc
+  let layout = solve(doc)
+  let issues = vector_issues(doc, layout)
+  let mut bad_found = false
+  let mut plain_flagged = false
+  for it in issues.iter() {
+    if it.rule == "vector_path_paint_invalid" && it.node_id == "badpaint" {
+      bad_found = true
+    }
+    if it.node_id == "plainpaint" {
+      plain_flagged = true
+    }
+  }
+  assert_true(bad_found, msg=vector_issues_json(doc, layout))
+  assert_false(plain_flagged, msg="非 path 节点不应报 vector_path_paint_invalid")
+}

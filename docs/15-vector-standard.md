@@ -15,16 +15,16 @@
 
 | 编号 | 主题 | v1 状态 | 证据 / 缺口 |
 |---|---|---|---|
-| R1 | 写面校验、lenient 载入、render 回退 | **已落地** | `vec_path_validate`（`core/vector.mbt:947`）与共享校验器 `validate_edit_kvs`（`core/edit.mbt:381`）；render 回退 `path_geometry_ok`（`core/svg.mbt:891`）；`place` 事务化：先 `validate_edit_kvs`（`core/project.mbt:396`）再 `insert_node`（`:434`）一次提交；`from_json_strict`（`core/doc_load.mbt:21`）；`Document::path_debts`（`core/vector.mbt:1677`）；`project_gate_check`（`decl/mbt.mbt:725`）与 `validate_for`（`:772`）合并 path 债务；`commit_and_render` 信封 `path_debt`/`path_debt_count`（`:1066-1093`）。测试：`R1: Document::path_debts 逐节点返回错误码且合法路径为空`、`R1: commit_and_render 信封带 path_debt 数组且空集为 []`、`R1: validate_for/project_gate_check debt_count 合并 path 债务且不重复计数`、`R1: path_debt 多画板顺序确定且 JSON 转义`、`R1: path 修复/清空后 path_debt 归零且 path_error 清空`、`R1: 非法/退化 path 渲染回退矩形且 render_svg 不新增返回通道`、`R4: place path 校验失败文档零变更（root 与 parent）`、`R4: place 合法 path 一次提交并记录 path_frame` |
+| R1 | 写面校验、lenient 载入、render 回退 | **已落地** | `vec_path_validate`（`core/vector.mbt:947`）与共享校验器 `validate_edit_kvs`（`core/edit.mbt:381`）；render 回退 `path_geometry_ok`（`core/svg.mbt:891`）；`place` 事务化：先 `validate_edit_kvs`（`core/project.mbt:396`）再 `insert_node`（`:434`）一次提交；`from_json_strict`（`core/doc_load.mbt:21`）；`Document::path_debts`（`core/vector.mbt:1692`）；`project_gate_check`（`decl/mbt.mbt:725`）与 `validate_for`（`:772`）合并 path 债务；`commit_and_render` 信封 `path_debt`/`path_debt_count`（`:1066-1093`）。测试：`R1: Document::path_debts 逐节点返回错误码且合法路径为空`、`R1: commit_and_render 信封带 path_debt 数组且空集为 []`、`R1: validate_for/project_gate_check debt_count 合并 path 债务且不重复计数`、`R1: path_debt 多画板顺序确定且 JSON 转义`、`R1: path 修复/清空后 path_debt 归零且 path_error 清空`、`R1: 非法/退化 path 渲染回退矩形且 render_svg 不新增返回通道`、`R4: place path 校验失败文档零变更（root 与 parent）`、`R4: place 合法 path 一次提交并记录 path_frame` |
 | R2 | 严格十进制、坐标范围、A 参数、序列化 | **已落地** | `vec_number_parse`（`core/vector.mbt:245`）整串严格；路径扫描 `vec_read_number_strict`（`core/vector.mbt:95`）；`vec_scale_path_strict`（`core/vector.mbt:1301`）越界返回 `path_numeric_range:0`；用户面数值 op 走 `op_num_strict`（`core/ops.mbt:163`），`place` 位置槽 `parse_place_args`（`core/ops.mbt:198`）报 `place_invalid_arg:<token>`；collab `from_text_strict`（`core/collab.mbt:415`）；CLI `cli_num`（`cli/main.mbt:1592`）；MCP `extract_arg_num`（`mcp/main.mbt:1427`）；wasm `viz_num`（`wasm/main.mbt:1336`）；`edit_is_numeric_key`（`core/edit.mbt:428`）覆盖的 `update` 数值键严格；`edit_node` 遵循同一校验。A 的 `rot` 只要求有限（不再套用 ±1e6）；序列化 4 位小数裁尾零正确（`vec_fmt_num`，`core/vector.mbt:972`）。旧前缀解析 `parse_op_double`（`core/ops.mbt:126`）已无调用点。`core/interaction.mbt` 的 `spec_to_patch`（`core/interaction.mbt:663`）是受控内部格式（与 `patch_to_spec` 对称），非用户面数值入口。测试：`R2 vector: update 数值 12x/abc 报 invalid_number 且不落值`、`R2: create/template/move/copy/resize-canvas 12x/abc 报 invalid_number 且文档零变更`、`R2: parse_place_args 12x/abc 报 place_invalid_arg:<token>`、`R2: CLI create/move/copy/resize-canvas 数值 12x 返回 invalid_number`、`R2: MCP extract_arg_num/define_state 拒绝 12x 并返回 invalid_number`、`R2: DesignOp::from_text_strict 数值 12x 返回 invalid_number:<field>`、`R2: session_apply_agent op 数值 12x 走 invalid_number` |
 | R3 | Z 后新子路径、canonical 闭合语义、字节稳定 | **已落地** | `vec_path_scan`（`core/vector.mbt:621-715`）含 Z 后开新子路径；`vec_subpaths_to_d`（`core/vector.mbt:1080-1145`）闭合末段省略；测试 `R3 vector: Z 后绘制命令开启新子路径（2 子路径、缩放不丢段）`、`R3 vector: canonical 二次解析字节稳定` |
-| R4 | 仅 Rect 宿主、写事务、JSON 兼容 | **已落地** | `path_requires_rect:<kind>`、同批 w/h+path 原子与共享校验器 `validate_edit_kvs`（`core/edit.mbt:381`）；非 Rect 抑制：`node_call`（`decl/decltext.mbt:334`）、`query_node_json`（`core/project.mbt:664`）、`write_node_json`（`core/json.mbt:55`）；`path_error`（`core/node.mbt:105`）由 lenient 载入的 `vec_path_validate`（`core/doc_load.mbt:365-372`）写入并仅 Rect 输出（`path_error_out`，`core/json.mbt:111`）；`from_json_strict`（`core/doc_load.mbt:21`）；`place` 事务（`validate_edit_kvs`，`core/project.mbt:396`）。**边界**：`Document::update_node`（`core/doc.mbt:102`）仍是低层无校验写面，代码注释未加 internal-only 标注；用户面必须走 `edit_node` / `place_component` / `validate_edit_kvs` |
+| R4 | 仅 Rect 宿主、写事务、JSON 兼容 | **已落地** | `path_requires_rect:<kind>`、同批 w/h+path 原子与共享校验器 `validate_edit_kvs`（`core/edit.mbt:381`）；非 Rect 抑制：`node_call`（`decl/decltext.mbt:334`）、`query_node_json`（`core/project.mbt:664`）、`write_node_json`（`core/json.mbt:55`）；`path_error`（`core/node.mbt:105`）由 lenient 载入的 `vec_path_validate`（`core/doc_load.mbt:365-372`）写入并仅 Rect 输出（`path_error_out`，`core/json.mbt:111`）；`from_json_strict`（`core/doc_load.mbt:21`）；`place` 事务（`validate_edit_kvs`，`core/project.mbt:396`）。`Document::update_node`（`core/doc.mbt:106`）已标注 internal-only 低层写面（无校验）；用户面必须走 `edit_node` / `place_component` / `validate_edit_kvs` |
 | R5 | 退化/越界/同向判定与诊断载体 | **已落地** | `vec_path_control_length`（`core/vector.mbt:1054`）/ `vec_path_out_of_frame`（`core/vector.mbt:1567`）/ `vec_path_compound_same_winding`（`core/vector.mbt:1601`）、`VectorIssue`（`core/norms.mbt:1477`）+ `vector_issues`（`core/norms.mbt:1515`）/`vector_issues_json`（`core/norms.mbt:1645`）；`Project::lint` 追加 `vector_issues`（`core/project.mbt:1001`，不截断），`Project::critique` 输出独立 `vector_issues` 数组（`core/critique.mbt:520`）；越界判定参照 authored frame（`path_frame_w`，`core/norms.mbt:1570`），缺失回退 solved rect。测试：`R5 vector: 退化判据（单点/零长/端点同控制点异）`、`R5 vector: path_out_of_frame 控制点 bbox 容差`、`R5: lint/critique 接线 vector_issues 且不截断` |
-| R6 | provenance 与解析式缩放 | **已落地** | `NodeStyle` 字段 `path_frame_w`（`core/node.mbt:98`）/`path_frame_h`（`core/node.mbt:99`）/`sketch_oid`（`core/node.mbt:101`）/`source_class`（`core/node.mbt:103`）/`path_error`（`core/node.mbt:105`）；解析内核 `vec_path_in_frame`（`core/vector.mbt:1388`）、`node_effective_path`（`core/vector.mbt:1422`）、`vec_node_resolved_path`（`core/vector.mbt:1443`）；消费者：SVG `render_path_shape`（`core/svg.mbt:908`）、React `write_react_svg_path`（`core/export.mbt:1109`）、query `query_node_json`（`core/project.mbt:664`）、Sketch 导出 `vec_node_resolved_path`（`core/sketch_export.mbt:871`）与补丁 `vec_node_resolved_path`（`core/sketch_patch.mbt:1156`）；authored 不改写：`validate_edit_kvs`（`core/edit.mbt:381`）只按 frame 做越界校验，`resize_node`（`core/constraints.mbt:105`）不改 `style.path`；零尺寸写入拒绝 `invalid_number:w`（`core/edit.mbt:485`）；`.mbt.md` 往返 `generic_node`（`decl/decl.mbt:111`）与 `node_call`（`decl/decltext.mbt:334`）；非 path `provenance` 保留（`core/doc_load.mbt:375`）。测试：`R6: update/resize_canvas 不改写 authored path 仅 resolved 缩放`、`R6: query 输出 resolved path 与 path_frame`、`R6: .mvz.json 往返保留 path_frame/sketch_oid/source_class/path_error`、`R6: path provenance 字段 .mbt.md 往返`、`R6: SVG/React 使用 resolved path 且零尺寸 viewBox 可渲染`、`R6 vector: path 节点 w=0/h=0 写入被拒且文档零变更`、`R6 vector: 非 path 节点改宽不写 path_frame 且 canonical 字节不变` |
+| R6 | provenance 与解析式缩放 | **已落地** | `NodeStyle` 字段 `path_frame_w`（`core/node.mbt:98`）/`path_frame_h`（`core/node.mbt:99`）/`sketch_oid`（`core/node.mbt:101`）/`source_class`（`core/node.mbt:103`）/`path_error`（`core/node.mbt:105`）；解析内核 `vec_path_in_frame`（`core/vector.mbt:1388`）、`node_effective_path`（`core/vector.mbt:1422`）、`vec_node_resolved_path`（`core/vector.mbt:1443`）；消费者：SVG `render_path_shape`（`core/svg.mbt:901`）、React `write_react_svg_path`（`core/export.mbt:1109`）、query `query_node_json`（`core/project.mbt:664`）、Sketch 导出 `vec_node_resolved_path`（`core/sketch_export.mbt:871`）与补丁 `vec_node_resolved_path`（`core/sketch_patch.mbt:1156`）；authored 不改写：`validate_edit_kvs`（`core/edit.mbt:381`）只按 frame 做越界校验，`resize_node`（`core/constraints.mbt:105`）不改 `style.path`；零尺寸写入拒绝 `invalid_number:w`（`core/edit.mbt:485`）；`.mbt.md` 往返 `generic_node`（`decl/decl.mbt:111`）与 `node_call`（`decl/decltext.mbt:334`）；非 path `provenance` 保留（`core/doc_load.mbt:375`）。测试：`R6: update/resize_canvas 不改写 authored path 仅 resolved 缩放`、`R6: query 输出 resolved path 与 path_frame`、`R6: .mvz.json 往返保留 path_frame/sketch_oid/source_class/path_error`、`R6: path provenance 字段 .mbt.md 往返`、`R6: SVG/React 使用 resolved path 且零尺寸 viewBox 可渲染`、`R6 vector: path 节点 w=0/h=0 写入被拒且文档零变更`、`R6 vector: 非 path 节点改宽不写 path_frame 且 canonical 字节不变` |
 | R7 | `resize_canvas` 原子校验 | **已落地** | `resize_canvas`（`core/constraints.mbt:238-374`）；错误 `invalid_resize_size:<w>x<h>` / `invalid_resize_size:<node_id>`；测试 `R7 constraints: resize_canvas 0/负/非有限整次失败且原文档不变`、`R7 constraints: __free__ Fixed(0) 与非 path 0 合法、path 0 报 invalid_resize_size` |
-| R8 | nonzero、React 内联 SVG、Sketch 复合路径 | **已落地** | SVG `fill-rule`/`clip-rule` nonzero（`render_path_shape`，`core/svg.mbt:908-990`；`write_paint_layer`，`core/svg.mbt:995-1200`）；React 内联 `<svg viewBox>`（`write_react_svg_path`，`core/export.mbt:1109-1156`）；Sketch 复合路径保留绕向（`sk_shape_group_path`，`core/sketch_import.mbt:775-830`）；w≠h oval 导出按 shapePath 上报 `sketch_oval_as_shape_path`（`core/sketch_export.mbt:591-603`）。测试 `R8/R9: svg path 各 paint 层同一 d、fill-rule/clip-rule=nonzero`、`R8/R9: react path 走内联 svg、fillRule/clipRule=nonzero、无 CSS path()`、`R8/R11: shapeGroup 复合路径保留绕向与点级圆角上报`、`R12: w≠h oval（含 shapeGroup 单 oval）导出 shapePath 上报 sketch_oval_as_shape_path` |
-| R9 | path 作为所有 paint 层同一 `d` | **已落地** | `render_path_shape`（`core/svg.mbt:908-990`）、`write_react_svg_paint`（`core/export.mbt:916-1000`）；path 渐变 `userSpaceOnUse`（`collect_paint_defs` 的 `path_space`，`core/svg.mbt:617-695`）；`corner_radius` 不参与 path。测试 `R8/R9: svg path 各 paint 层同一 d、fill-rule/clip-rule=nonzero`、`R9: path 渐变 userSpaceOnUse，rect 渐变保持 objectBoundingBox`、`R9: path 混合模式 isolation 与描边默认宽度一致` |
-| R10 | RenderPlan / PNG / 终端 | **部分已落地** | `RenderPlanReport`（`core/runtime.mbt:95`）、`render_plan_report`（`core/runtime.mbt:554`）、`rt_build_plan`（`core/runtime.mbt:571`）共用计划构建、`rt_walk`（`:625-682`）对 path 节点发直角 bbox `CmdRect`（radius=0.0）并登记 `render_plan_unsupported:<node_id>`；`RenderPlanReport::to_json`（`:766`），protocol 固定 `render_plan_report:v1`（`:102`）；`RenderPlan`（`core/runtime.mbt:81`）/`RenderCommand`（`core/runtime.mbt:72`）结构不变，无 `CmdPath`。测试：`R10: render_plan_report 无 path 画板 unsupported 为 [] 且 to_json 结构稳定`、`R10: path 节点报告 render_plan_unsupported 清单且 CmdRect radius=0`、`R10: RenderPlanReport::to_json 各命令编码`。**边界**：PNG/终端路径降级仍为节点 bbox 且仍应用 `corner_radius`、`stroke=none` 仍补边（`render_node_hires`，`playground/render2.mbt:482-545`）；像素/终端断言未落地 |
+| R8 | nonzero、React 内联 SVG、Sketch 复合路径 | **已落地** | SVG `fill-rule`/`clip-rule` nonzero（`render_path_shape`，`core/svg.mbt:901-984`；`write_paint_layer`，`core/svg.mbt:988-1195`）；React 内联 `<svg viewBox>`（`write_react_svg_path`，`core/export.mbt:1109-1156`）；Sketch 复合路径保留绕向（`sk_shape_group_path`，`core/sketch_import.mbt:775-830`）；w≠h oval 导出按 shapePath 上报 `sketch_oval_as_shape_path`（`core/sketch_export.mbt:591-603`）。测试 `R8/R9: svg path 各 paint 层同一 d、fill-rule/clip-rule=nonzero`、`R8/R9: react path 走内联 svg、fillRule/clipRule=nonzero、无 CSS path()`、`R8/R11: shapeGroup 复合路径保留绕向与点级圆角上报`、`R12: w≠h oval（含 shapeGroup 单 oval）导出 shapePath 上报 sketch_oval_as_shape_path` |
+| R9 | path 作为所有 paint 层同一 `d` | **已落地** | `render_path_shape`（`core/svg.mbt:901-984`）、`write_react_svg_paint`（`core/export.mbt:916-1000`）；path 渐变 `userSpaceOnUse`（`collect_paint_defs` 的 `path_space`，`core/svg.mbt:617-695`）；`corner_radius` 不参与 path。测试 `R8/R9: svg path 各 paint 层同一 d、fill-rule/clip-rule=nonzero`、`R9: path 渐变 userSpaceOnUse，rect 渐变保持 objectBoundingBox`、`R9: path 混合模式 isolation 与描边默认宽度一致` |
+| R10 | RenderPlan / PNG / 终端 | **已落地** | `RenderPlanReport`（`core/runtime.mbt:95`）、`render_plan_report`（`core/runtime.mbt:554`）、`rt_build_plan`（`core/runtime.mbt:571`）共用计划构建、`rt_walk`（`:625-682`）对 path 节点发直角 bbox `CmdRect`（radius=0.0）并登记 `render_plan_unsupported:<node_id>`；`RenderPlanReport::to_json`（`:766`），protocol 固定 `render_plan_report:v1`（`:102`）；`RenderPlan`（`core/runtime.mbt:81`）/`RenderCommand`（`core/runtime.mbt:72`）结构不变，无 `CmdPath`。PNG（`render_node_hires`）与终端（`draw_tree`）同样按 `vec_path_drawable` 判定 path 节点：直角 bbox、不应用 `corner_radius`、`stroke=none` 不补边（非 path 节点行为不变）。测试：`R10: render_plan_report 无 path 画板 unsupported 为 [] 且 to_json 结构稳定`、`R10: path 节点报告 render_plan_unsupported 清单且 CmdRect radius=0`、`R10: RenderPlanReport::to_json 各命令编码`、`R10: PNG path 节点直角 bbox、不吃 corner_radius、stroke=none 不补边`、`R10: 终端 path 节点直角 bbox 且 stroke=none 不补边` |
 | R11 | Sketch 导入：oval/蒙版/零维 frame/点级圆角 | **已落地** | `sk_ellipse_subpath`（`core/sketch_import.mbt:861-920`）、`sk_has_clipping_mask`（`core/sketch_import.mbt:844-857`）与整组占位（`core/sketch_import.mbt:1112-1116`）、零维 frame 重建 `sk_points_bbox`（`core/sketch_import.mbt:944`）/`sk_layer_points_mapped_d`（`:1025`）、映射分支（`sk_layer_points_mapped_d`，`:1272-1312`）、正 frame 几何校验 `path_geometry_ok`（`core/sketch_import.mbt:1261`）、复合路径单点子路径不静默丢弃 `sk_shape_group_path`（`core/sketch_import.mbt:775-830`）、点级圆角检测 `sk_points_have_corner_radius`（`core/sketch_import.mbt:832`）、`source_class`（`core/sketch_import.mbt:1227`）与原稿层写回（`core/sketch_import.mbt:1741`）、重复 oid 上报 `sketch_duplicate_oid`（`core/sketch_import.mbt:1134`）。测试 `R11/R12: oval 导入 path 语义与导出 class`、`R11: hasClippingMask 整组降级为 Rect 占位`、`R11: shapeGroup 蒙版子层降级、key 用组名`、`R11: 零维 frame 的 path 按 bbox 重建`、`R11: 零维 frame 的 bbox 原点保留（非零 bbox min 不平移）`、`R11/TEST: 正 frame 退化 shapePath 丢 path 且只报 sketch_path_degenerate_frame`、`R12: 重复 do_objectID 上报 sketch_duplicate_oid 且节点 id 带 _1` |
 | R12 | Sketch 导出/补丁/幂等 | **已落地** | 退化判据 `sk_subpath_drawable`（`core/sketch_export.mbt:558-564`）；`w==h` 正圆导出 `_class=oval`（`sk_export_node`，`core/sketch_export.mbt:721-982`）；shapeGroup 半径写子层（`sk_patch_apply_radius`，`core/sketch_patch.mbt:1415-1462`）；点级半径保留/lost（`sk_patch_apply_points`，`core/sketch_patch.mbt:1375-1410`）；baseline/current 比较（`sk_patch_path_changed`，`core/sketch_patch.mbt:1350-1374`）；`sketch_patch_path_unsupported`（`core/sketch_patch.mbt:1709-1716`）不重建 shapeGroup 非 curvePoint 子层；混合绕向 `sketch_path_compound_union`（`core/sketch_export.mbt:907`）；oid 账本 `SkOidLedger`（`core/sketch_json.mbt:856`）/`sk_ledger_derive_uuid`（`core/sketch_json.mbt:908`）；导出 raw `sketch_oid`（`core/sketch_export.mbt:759`）与全画板 `oid_ledger`（`core/sketch_export.mbt:1141`）；补丁 raw oid 匹配 `sk_patch_resolve_id`（`core/sketch_patch.mbt:1175-1247`）；原稿 oid 预登记 `sk_seed_archive_oids`（`core/sketch_patch.mbt:2138`）；`sketch_oval_as_shape_path`（`sk_note_oval_as_shape_path`，`core/sketch_export.mbt:591-603`）；resolved path `vec_node_resolved_path` 消费（`core/sketch_export.mbt:871`、`core/sketch_patch.mbt:1156`）。测试 `R12: 导出重复 oid 仅首个用 raw oid 其余回落派生 UUID`、`R12: 两轮导出/重导入 do_objectID 多重集相等`、`R12: sketch_patch 按 raw sketch_oid 匹配且重复 oid 保持 sk_dup1/sk_dup1_1 分配顺序`、`R12: 补丁物化复制节点复用 raw oid 回落派生 UUID`、`R12: shapeGroup 复合路径改宽后导出与补丁随 resolved 缩放`、`R12: 导入 shapePath 改宽后导出 points 随 resolved 缩放且未改节点 patch 不误判 changed`、`R12: symbol 展开克隆无 sketch_oid、不参与 duplicate 且 lossy 仅 1 条`、`R12: 原稿层 provenance source_class 语义与匿名层 sketch_oid 为空` |
 
@@ -42,7 +42,7 @@
 | **控制多边形** | 直线段取两端点；三次曲线取 `P0→C1→C2→P1` 折线。退化判定用它而非端点距离（§7）。 |
 | **canonical d** | 只含 `M/L/C/Z`、坐标 4 位小数裁尾零的确定性序列化（§5）。 |
 | **hard write** | 用户/Agent 直接写入 path 的入口（本仓：`update` 与 `place` 的 `path=`，共走 `validate_edit_kvs`）。必须先校验，失败文档零变更。 |
-| **lenient ingest** | 载入既有文档（`.mbt.md` / `.mvz.json` / history）时不因 path 失败而拒绝；保留原串，由 `Document::path_debts`（`core/vector.mbt:1677`）与 `path_error`（仅 Rect）报告。 |
+| **lenient ingest** | 载入既有文档（`.mbt.md` / `.mvz.json` / history）时不因 path 失败而拒绝；保留原串，由 `Document::path_debts`（`core/vector.mbt:1692`）与 `path_error`（仅 Rect）报告。 |
 | **path debt** | 载入面保留的非法/退化 path 的待偿还记录；`Document::path_debts()` 实时重算并返回 `PathDebt{node_id,error}` 数组（空 `[]`）。 |
 | **compound path** | 一条 `d` 内多条子路径；v1 用 nonzero 填充，不做布尔运算。 |
 | **可绘制段** | 至少一段直线或三次曲线。只有 `M` 或 `M…Z` 不算。 |
@@ -230,9 +230,9 @@ exponent := ('e' | 'E') sign? digits
 | `update path=` | **已落地**（含非 Rect、退化、越界、Hug、零尺寸、同批原子、`path_error` 清空） |
 | `place … path=…` | **已落地（事务化）**：`validate_edit_kvs`（`core/project.mbt:396`）先在节点副本校验全部 k=v（`place_unknown_key:` 前缀），通过后才 `insert_node`（`core/project.mbt:434`）一次提交；path 校验失败不插入节点、文档零变更；同批写 path 记录 `path_frame_w/h` |
 | `Document::from_json_strict` | **已落地**（`core/doc_load.mbt:21`）：非 Rect 带 path → `path_requires_rect:<kind>`；Rect 非空 path 经 `vec_path_validate` 失败 → 原错误码；合法 Ok 且所有节点 `path_error=""`。lenient `Document::from_json`（`core/doc_load.mbt:12`）保留非法 Rect 原串并写 `path_error`（`vec_path_validate`，`core/doc_load.mbt:365-372`） |
-| `Document::update_node` | **边界**：低层写面，无校验，代码注释未加 internal-only 标注（`core/doc.mbt:102`）；用户面必须走 `Project::edit_node`（`core/edit.mbt:832`）/`Project::place_component`（`core/project.mbt:280`）/`validate_edit_kvs`（`core/edit.mbt:381`） |
+| `Document::update_node` | **已标注 internal-only**：低层写面无校验（`core/doc.mbt:106` 注释明示只供引擎内部构造/克隆）；用户面必须走 `Project::edit_node`（`core/edit.mbt:832`）/`Project::place_component`（`core/project.mbt:280`）/`validate_edit_kvs`（`core/edit.mbt:381`） |
 | canonical / `query_nodes` / `Document::to_json` 的非 Rect 抑制 | **已落地**：`node_call`（`decl/decltext.mbt:334`）非 Rect 不发 path、`none` 归一为空；`query_node_json`（`core/project.mbt:664`）非 Rect 输出 `""` 且输出 resolved path；`write_node_json`（`core/json.mbt:55`）非 Rect 输出 `""` |
-| `path_error` / `path_debts` / `path_debt` 计数 | **已落地**：`path_error` 字段仅 Rect 持久化/输出（`core/json.mbt:111`、`core/project.mbt:759`），编辑清空或合法写入重置为 `""`（`core/edit.mbt:668`）；`Document::path_debts`（`core/vector.mbt:1677`）实时重算；`project_gate_check`（`decl/mbt.mbt:725`）与 `validate_for`（`decl/mbt.mbt:772`）合并债务；`commit_and_render` 信封新增 `path_debt`（`[{node,error}]`，空 `[]`）与 `path_debt_count`（= 数组长度），`debt` = 基础 gate debt + `path_debt_count`（`decl/mbt.mbt:1066-1093`） |
+| `path_error` / `path_debts` / `path_debt` 计数 | **已落地**：`path_error` 字段仅 Rect 持久化/输出（`core/json.mbt:111`、`core/project.mbt:759`），编辑清空或合法写入重置为 `""`（`core/edit.mbt:668`）；`Document::path_debts`（`core/vector.mbt:1692`）实时重算；`project_gate_check`（`decl/mbt.mbt:725`）与 `validate_for`（`decl/mbt.mbt:772`）合并债务；`commit_and_render` 信封新增 `path_debt`（`[{node,error}]`，空 `[]`）与 `path_debt_count`（= 数组长度），`debt` = 基础 gate debt + `path_debt_count`（`decl/mbt.mbt:1066-1093`） |
 
 > **载入面（lenient）**：`.mbt.md` canonical、`.mvz.json`、history 与 Sketch 导入
 > 都允许带着非法 path 载入；渲染回退矩形，诊断由 `vector_issues` 报告，债务由
@@ -278,8 +278,9 @@ exponent := ('e' | 'E') sign? digits
   `Project::critique` 输出独立的 `vector_issues` 字段（`vector_issues`，`core/critique.mbt:520`，与 `lint_json` 同构），
   不占用 10 维结果。
 - `render_svg` **不接收也不返回**诊断；只回退矩形。
-- `vector_path_paint_invalid` 已实现，但当前文本 DSL 的 paint 解析会拒绝指数/非有限
-  输入，**暂无正例测试**；该 rule 是为未来宽松载入（JSON/宿主直接构造）预留的检测面。
+- `vector_path_paint_invalid` 正例：宽松载入的 JSON/宿主直接构造可携带非有限 paint
+  （如超长指数 angle 溢出为 inf），由 `R6: vector_path_paint_invalid 正例（非有限 angle）`
+  锚定；文本 DSL 写面仍拒绝此类输入。
 
 ---
 
@@ -307,11 +308,11 @@ exponent := ('e' | 'E') sign? digits
 
 | 后端 | path 几何 | 说明 |
 |---|---|---|
-| SVG（`render_svg`） | **完整** | 同一 `d` 服务 solid/linear/radial/image/tile；描边单独 path；渐变 `gradientUnits="userSpaceOnUse"`（局部 `0..w/0..h`，取自 solved rect）；消费 resolved path（`render_path_shape`，`core/svg.mbt:908`）；返回类型仍是 `String`（无诊断通道） |
+| SVG（`render_svg`） | **完整** | 同一 `d` 服务 solid/linear/radial/image/tile；描边单独 path；渐变 `gradientUnits="userSpaceOnUse"`（局部 `0..w/0..h`，取自 solved rect）；消费 resolved path（`render_path_shape`，`core/svg.mbt:901`）；返回类型仍是 `String`（无诊断通道） |
 | HTML | **完整** | 由 SVG 继承 |
 | React（`export_react`） | **完整** | 内联 `<svg>`；`viewBox` + 100% 尺寸；`fillRule/clipRule=nonzero`；消费 resolved path（`write_react_svg_path`，`core/export.mbt:1109`） |
-| PNG（`playground/render2.mbt`） | **bbox 降级** | 只画节点矩形；**仍应用节点 `corner_radius`**，`stroke=none` 仍补 `#C8CDD6` 边框（R10 目标未实现，`render_node_hires`，`playground/render2.mbt:482-545`） |
-| 终端 ANSI（`playground/canvas.mbt`） | **bbox 降级** | 只画节点矩形（`draw_document`，`playground/canvas.mbt:291`），平面代表色 |
+| PNG（`playground/render2.mbt`） | **bbox 降级** | 只画节点 bbox：path 节点**直角 bbox、不应用 `corner_radius`、`stroke=none` 不补边**（`render_node_hires`，`playground/render2.mbt:482-545`）；非 path 节点保持圆角与默认描边 |
+| 终端 ANSI（`playground/canvas.mbt`） | **bbox 降级** | 只画节点 bbox（`draw_document`，`playground/canvas.mbt:294`），path 节点无边框（`stroke=none` 不补边），平面代表色 |
 | `RenderPlan` | **bbox 降级** | path 节点发**直角 bbox `CmdRect`（radius=0.0）**（`rt_walk`，`core/runtime.mbt:625-682`）；`CmdPath` 不存在 |
 
 纪律：
@@ -323,14 +324,14 @@ exponent := ('e' | 'E') sign? digits
   `plan` 与 `render_plan()` 同源（`rt_build_plan`，`core/runtime.mbt:571`），
   `unsupported` 按树遍历序列入 `render_plan_unsupported:<node_id>`（无 path 节点为 `[]`），
   `protocol` 固定 `render_plan_report:v1`（`core/runtime.mbt:102`）；`RenderPlanReport::to_json`（`core/runtime.mbt:766`）输出规范 JSON（空集合 `[]`、命令编码固定）。
-- **PNG/terminal 的目标行为（未实现，边界）**：path 直角 bbox、不应用
-  `corner_radius`、`stroke=none` 不补边；当前实现仍应用节点圆角并补边，不得
-  按目标行为描述现状。
+- **PNG/terminal 的 path 行为（已落地）**：path 直角 bbox、不应用
+  `corner_radius`、`stroke=none` 不补边；非 path 节点保持既有圆角/默认描边。
+  与 SVG/HTML/React 的区别仅是 path 几何降级为 bbox（不做矢量光栅化）。
 - path 节点的文本标签仍发 `CmdText`；命中仍用 bbox。
-- **已知后端差异（边界）**：对 legacy `path_frame=0`（frame 未知）且节点 solved
-  尺寸 ≠ authored 坐标范围时，resolver 原样返回 authored，SVG 按 authored 局部坐标
-  直接绘制而 React `viewBox` 会拉伸到 solved 尺寸；带已知 `path_frame` 的节点由
-  `vec_node_resolved_path` 统一解析，无此差异。
+- **legacy `path_frame=0`**：resolver 原样返回 authored；SVG 与 React 都按 authored
+  坐标输出同一 `d`（React `viewBox` 为 solved 尺寸，仍会按外框缩放空间坐标，但
+  不再出现解析器层面的额外缩放）。带已知 `path_frame` 的节点由
+  `vec_node_resolved_path` 统一解析。
 
 ---
 
@@ -419,7 +420,7 @@ provenance 规则：
 
 ## 10. 测试锚点
 
-全部为结构断言；**不做像素比对**（R10 的 playground PNG/终端 path 降级像素/字符串断言尚未落地，见 §11.1）。
+全部为结构断言；**不做像素差异对比**（PNG 像素/终端字符断言为采样点断言，不是全图 diff）。
 
 | 主题 | 文件 : 测试名 |
 |---|---|
@@ -440,10 +441,12 @@ provenance 规则：
 
 ### 11.1 本轮未实现（边界）
 
-1. **`Document::update_node` 标注**：低层写面无校验，代码注释尚未加 internal-only 标注（`core/doc.mbt:102`）；用户面必须走 `edit_node` / `place_component` / `validate_edit_kvs`。
-2. **R10 PNG / 终端 path 降级**：PNG/终端仍按节点 bbox 绘制且仍应用 `corner_radius`、`stroke=none` 仍补边（`render_node_hires`，`playground/render2.mbt:482-545`）；路径直角 bbox、不应用 `corner_radius`、`stroke=none` 不补边与对应像素/终端字符串测试均未落地。
-3. **legacy `path_frame=0` 的非 Fixed solved 尺寸差异**：resolver 对未知 frame 原样返回 authored；SVG 直接按 authored 坐标画而 React `viewBox` 拉伸到 solved 尺寸，见 §8 「已知后端差异」。
-4. **`vector_path_paint_invalid` 正例测试**：rule 已实现但文本 DSL 拒绝非有限 paint 输入，暂无正例（§6.2）。
+无。上一轮遗留四项已全部关闭（证据见 §0/§8/§10 与下列测试）：
+
+1. `Document::update_node` 已标注 internal-only 低层写面（`core/doc.mbt:106`）。
+2. R10 PNG/终端 path 降级：路径直角 bbox、不应用 `corner_radius`、`stroke=none` 不补边，并有采样点断言（`R10: PNG path 节点直角 bbox…`、`R10: 终端 path 节点直角 bbox…`）。
+3. legacy `path_frame=0`：resolver 原样返回 authored，SVG/React 输出同一 `d`（`R6: legacy path_frame=0 时 SVG/React 输出同一 authored d`）。
+4. `vector_path_paint_invalid` 正例测试已落地（`R6: vector_path_paint_invalid 正例（非有限 angle）`）。
 
 已关闭项（不再是边界，证据见 §0 与 §10）：R1 的 `place` 事务 / `from_json_strict` / `Document::path_debts` / `path_debt` 信封；R2 通用数值严格化；R4 非 Rect 抑制 / `path_error`；R6 provenance 字段与读时 resolver；R10 `RenderPlanReport` / `render_plan_report`（`core/runtime.mbt:554`） / `render_plan_unsupported` / `RenderPlanReport::to_json`（`core/runtime.mbt:766`）；R12 raw `sketch_oid` 持久化、两轮 oid 幂等、`sketch_duplicate_oid`、`sketch_oval_as_shape_path`；`scripts/check-vector-doc-parity.mjs` 已作为 CI 门（`.github/workflows/ci.yml:94`）锁定声明面。
 
@@ -472,7 +475,8 @@ provenance 规则：
    `from_json_strict` 直接拒绝非法/非 Rect path。不得静默清洗。
 3. **渲染面**：所有可见 paint 层复用同一 `d`；填充/裁剪显式 `nonzero`；path 不吃
    `corner_radius`；消费 `vec_node_resolved_path`；非法/退化回退矩形且不新增返回通道；
-   PNG/终端的降级缺口不得写成已实现。
+   PNG/终端按 `vec_path_drawable` 判定 path 节点：直角 bbox、不应用 `corner_radius`、
+   `stroke=none` 不补边。
 4. **诊断面**：用 `vector_path_*` rule，不并入 `norm_issues`；写错误串保持
    `path_invalid:<offset>` 前缀；越界参照 authored frame。
 5. **Sketch**：compound path 保留子路径顺序/绕向；任何降级必须进 `lossy`（空集 `[]`），

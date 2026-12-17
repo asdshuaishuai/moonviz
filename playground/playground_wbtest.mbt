@@ -56,3 +56,41 @@ test "scenario_report：四个场景的关键信息齐全" {
   assert_true(report.contains("视觉债 1 条"))
   assert_true(report.contains("<svg"))
 }
+
+///|
+/// R10：终端 ANSI 后端 path 节点降级为直角 bbox、stroke=none 不补边；
+/// 非 path 节点保持既有边框与默认描边。
+test "R10: 终端 path 节点直角 bbox 且 stroke=none 不补边" {
+  let doc = @core.Document::new({ width: 80.0, height: 40.0, })
+  let pathn = {
+    ..@core.Node::make("pn", @core.Rect),
+    width: @core.Fixed(40.0),
+    height: @core.Fixed(20.0),
+    x: @core.Fixed(10.0),
+    y: @core.Fixed(10.0),
+    text: "",
+    style: {
+      ..@core.NodeStyle::default(),
+      fill: "#FF0000",
+      stroke: "none",
+      corner_radius: 10.0,
+      path: "M 0 0 L 40 0 L 0 20 Z",
+    },
+  }
+  let _ = doc.insert_node(pathn, "root")
+  let cam = Camera::new()
+  let buf = screen_new(80, 20)
+  draw_document(buf, cam, doc, None)
+  // 世界 (10,10) → 屏幕 (10,5)：path 节点左上角无边框，保留底层的填充点
+  match screen_char_at(buf, 10, 5) {
+    Some('·') => ()
+    Some(c) => fail("path 节点左上角不应画边框：\{c}")
+    None => fail("缺少 (10,5) 单元格")
+  }
+  // 内部有填充
+  match screen_char_at(buf, 20, 8) {
+    Some('·') => ()
+    Some(c) => fail("path 节点内部应有填充点：\{c}")
+    None => fail("缺少内部单元格")
+  }
+}

@@ -1645,6 +1645,21 @@ pub fn vec_path_has_geometry(d : String) -> Bool {
   t != "" && t != "none"
 }
 
+///|
+/// 路径可否作为矢量绘制：trim 非空且非 "none"，且 `vec_path_validate` 通过
+/// （语法/范围/非退化）。SVG/HTML/React 的 path 分支与 PNG/终端的 path
+/// 降级判定（R10）共用同一判据。
+pub fn vec_path_drawable(d : String) -> Bool {
+  let t = d.trim()
+  if t == "" || t == "none" {
+    return false
+  }
+  match vec_path_validate(d) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
 // ---------------------------------------------------------------------------
 // R1：lenient 载入的 path 债务面（文档级、实时重算，不信任 path_error）
 // ---------------------------------------------------------------------------

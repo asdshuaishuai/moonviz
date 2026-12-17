@@ -888,16 +888,9 @@ fn collect_paint_def(
 ///|
 /// 路径可否作为矢量绘制：语法合法且至少有一段可绘制几何（R1/R5）。
 /// 非法/退化 path（lenient ingest 保留的原始串）在渲染层回退节点矩形。
+/// 与 `vec_path_drawable` 同一判据（PNG/终端 R10 降级也走它）。
 fn path_geometry_ok(d : String) -> Bool {
-  // R1：只有 trim 空或小写 none 清除 path；其余非空串一律进入校验。
-  let t = d.trim()
-  if t == "" || t == "none" {
-    return false
-  }
-  match vec_path_validate(d) {
-    Ok(_) => true
-    Err(_) => false
-  }
+  vec_path_drawable(d)
 }
 
 ///|
