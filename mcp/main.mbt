@@ -874,6 +874,15 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
       }
       @core.merge_sessions_from_spec(spec)
     }
+    "variants" => {
+      let spec = extract_arg_string(request_line, "command")
+      if spec == "" {
+        return err_json(
+          "missing command: fork <base> <name>[,<name>...] | score | merge <source> <target>",
+        )
+      }
+      @core.variants_command(p, spec)
+    }
     "generate_spec" => {
       if artboard == "" {
         return err_json("missing artboard")

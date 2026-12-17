@@ -1569,6 +1569,15 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
           @core.merge_sessions_from_spec(rest)
         }
       }
+    // 变体探索：variants fork <base> <name>[,<name>...] | score | merge <src> <tgt>
+    "variants" =>
+      match line.find(" ") {
+        None => @core.variants_command(p, "")
+        Some(sp) => {
+          let rest = line[sp + 1:].to_owned().trim().to_owned()
+          @core.variants_command(p, rest)
+        }
+      }
     other => cli_err("unknown_command: " + other)
   }
 }
@@ -1702,6 +1711,18 @@ fn cli_help() -> String {
   "\n" +
   "Layout reasoning:\n" +
   "  constrain <ab> <intent_text>      布局意图：居中|垂直居中|垂直排列|水平排列|等宽|等高|等间距|网格 N|顶部|底部|放大 N|缩小 N|边距 N|间距 N\n" +
+  "\n" +
+  "Variant exploration:\n" +
+  "  variants fork <base> <name>[,<name>...]  Fork an artboard into variants (deep copy + state rebuild, atomic precheck)\n" +
+  "  variants score                           Score every artboard (violations / lint / alignment hints / nodes)\n" +
+  "  variants merge <source> <target>         Replace target with a deep copy of source\n" +
+  "\n" +
+  "Session tools:\n" +
+  "  history ...          Design history (init/commit/log/undo/redo/checkout/diff)\n" +
+  "  protest <ab> <script>  Prototype assertion script (tap/back/swipe/set/noviol/render)\n" +
+  "  anim-list            Animation preset list\n" +
+  "  anim-css <node> <preset>  Node CSS @keyframes for a preset\n" +
+  "  collab-merge <base_rev> <agent>=<op>[+op...] ...  Multi-agent merge (conflicts + auto-resolution)\n" +
   "  exit                 Exit CLI"
 }
 

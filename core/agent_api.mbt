@@ -477,6 +477,18 @@ pub fn list_tools() -> Array[AgentTool] {
       ),
     ],
   )
+  add(
+    "variants",
+    "Variant exploration: fork <base> <name>[,<name>...] duplicates an artboard (deep tree copy + state rebuild, atomic precheck); score ranks all artboards by predicate violations / lint / alignment hints / node count; merge <source> <target> replaces target with a deep copy of source (same_artboard rejected). Errors: unknown_artboard, variant_exists:<name>, variant_duplicate:<name>, variant_names_empty, same_artboard:<id>, variant_usage.",
+    [
+      arg(
+        "command",
+        "string",
+        "variant exploration spec: fork <base> <name>[,<name>...] | score | merge <source> <target>",
+        required=true,
+      ),
+    ],
+  )
   tools
 }
 
