@@ -43,7 +43,7 @@
   - `generate_from_doc` 按声明 `platform_class` 落画布尺寸与设备标签；
     `generate`/`generate_multi` 新增可选 `width`/`height`/`device_tag`，
     经 `resize_canvas` 强制对齐。
-- 测试矩阵：默认目标 699 / `--target native` 729，全绿。
+- 测试矩阵：默认目标 706 / `--target native` 736，全绿。
 
 ## 0.2.0 新特性
 
@@ -80,7 +80,7 @@
   （color/type/radius/motion）——交互节拍必须等于 spec.motion 令牌，
   UI 的设计与交互**完全遵守**设计规范。
 - 测试矩阵：默认目标 407 / `--target native` 426，全绿；双 wasm ABI 断言
-  （classic 78 实导 / gc 77）+ 组件表一致性自校验通过。
+  （classic 87 实导 / gc 86）+ 组件表一致性自校验通过。
 
 ## 0.1.11 新特性
 
@@ -118,7 +118,7 @@
   export_react JSX）、出口面修复（CLI `unflow` 臂、set-state off-by-one、MCP
   JSON-RPC id/通知语义、缺参校验）、norms v2 触控规则与 v1 档位调和、SDK 修复
   （Project 六方法、sessionGenerate、DDP decrypt mode、npm 平台包版本对齐）。
-- **文档与官网全量同步**——全部计数锚定引擎实测（61 工具 / 27 op / 77 wasm
+- **文档与官网全量同步**——全部计数锚定引擎实测（62 工具 / 27 op / 86 wasm
   导出 / 10 维 critique / 52 核心模块），版本示例改 `<ver>` 占位。
 - 测试矩阵增至 298（默认目标）/ 314（`--target native`），全绿。
 
@@ -200,7 +200,7 @@
 │  Agent (任意 LLM)                                            │
 │  发现组件 → 创建画板 → 放置元素 → lint → 修复 → 导出         │
 └──────────────┬────────▲─────────────────────────────────────┘
-               │ Agent Tools API (61 tools, JSON in/out)
+               │ Agent Tools API (62 tools, JSON in/out)
 ┌──────────────▼────────┴─────────────────────────────────────┐
 │  引擎 core/ + decl/（纯 MoonBit 库）                          │
 │  ┌────────────┐ ┌────────────┐ ┌───────────┐ ┌───────────┐ │
@@ -223,9 +223,9 @@
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## Agent 工具清单（61 个，节选）
+## Agent 工具清单（62 个，节选）
 
-下表每个名字都与运行面字典逐字一致（CLI `list-tools` / MCP `tools/list`，61 个）——没有一个占位名。
+下表每个名字都与运行面字典逐字一致（CLI `list-tools` / MCP `tools/list`，62 个）——没有一个占位名。
 
 | 工具 | 语义 |
 | :--- | :--- |
@@ -247,6 +247,7 @@
 | `history` | 设计版本控制：init/commit/log/undo/redo/checkout/diff（时间旅行 + 语义 diff） |
 | `animation_presets` / `animation_css` | 动画预设清单 / 为节点生成 CSS @keyframes |
 | `protest` | 运行原型测试脚本（断言式验证导航/输入/渲染/违规） |
+| `variants` | 变体探索：fork 画板为具名变体（深拷贝 + 状态重建 + 原子预检）、score 全板评分（违规/lint/对齐/节点数）、merge 以源变体深拷贝替换目标（同板拒绝） |
 | `read_mbt` | 从 base64 文档返回 canonical `.mbt.md` 源码 |
 | `render_mbt` | 校验并渲染 canonical `.mbt.md`（完整画板 JSON） |
 | `ddp_view` | 回报 DDP 编解码状态（只读视图） |
@@ -262,7 +263,7 @@
 - **genUI（主通道）**——`generate` 一句话意图 → 完整画板 + 报告
   （autofix/missing/score）；`autofill` 把报告缺失物化为真实节点；
   `batch_apply` 确定精修一次提交。
-- **工具模式（兜底，以前的不抛弃）**——完整逐节点词汇表（61 工具 / 27 op）
+- **工具模式（兜底，以前的不抛弃）**——完整逐节点词汇表（62 工具 / 27 op）
   原样保留：自由形态画板、模板之外的布局、外科手术式修改、探查。阶梯按
   成本排通道、不设权限门槛——配方表达不了你的意图时，逐层下探用工具
   就是正确行为。
@@ -391,7 +392,7 @@ moonviz/
 │   ├── tokens.mbt     设计令牌（Material 3 风格）
 │   ├── component.mbt  组件系统（65 组件×118 变体）
 │   ├── project.mbt    多画板项目 + 导航流 + lint + 修复建议
-│   ├── agent_api.mbt  Agent 工具 API（61 工具 + list-ops 字典）
+│   ├── agent_api.mbt  Agent 工具 API（62 工具 + list-ops 字典）
 │   ├── autofix.mbt    自动修复引擎（溢出缩放/重叠平移）
 │   ├── templates.mbt  页面模板库（登录/仪表盘/设置/个人主页/空状态…）
 │   ├── align.mbt      智能对齐（网格吸附/居中/等距/近似检测）
@@ -419,8 +420,8 @@ moonviz/
 │   └── agent_test.mbt Agent 工作流端到端测试
 ├── decl/              声明 DSL + .mbt.md 往返
 ├── desktop/           自渲染服务（客户端引导：引擎无 UI，渲染面由客户端 webview 承载；无 webview 走系统层兜底返回结果）
-├── mcp/               MCP Server（stdio JSON-RPC，61 工具，工具面同 CLI）
-├── wasm/              WASM 边界——双构建：wasm-gc（JS 宿主，JS String Builtins）+ classic 标准 MVP；各 77 导出（gc/classic 清单逐字相等）：31 个 session_* 有状态 API（i32 句柄，含 session_history 撤销/时间旅行）+ 22 个 session_*_in 槽位变体 + 24 个无状态 API 与槽位辅助（classic 实导 78，含 memory）
+├── mcp/               MCP Server（stdio JSON-RPC，62 工具，工具面同 CLI）
+├── wasm/              WASM 边界——双构建：wasm-gc（JS 宿主，JS String Builtins）+ classic 标准 MVP；各 86 导出（gc/classic 清单逐字相等）：62 个 session_* API（36 个直传 i32 句柄 API，含 session_history 撤销/时间旅行、session_collab_merge、session_animation_presets/css、session_protest、session_variants + 26 个 session_*_in 槽位变体）+ 24 个无状态 API 与槽位辅助（classic 实导 87，含 memory）
 ├── ddp/               Rust ddp_codec：DDP1 加密（Argon2id+XChaCha20-Poly1305）/ DDP2 免密（zstd+CRC32）
 ├── sdk/               MoonBit SDK 门面（mooncakes.io：moon add asdshuaishuai/moonviz）
 ├── sdk/node/          Node SDK「moonviz-engine-sdk」：会话/Project 构建器/DDP 桥（纯传输层）

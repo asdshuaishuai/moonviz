@@ -62,7 +62,7 @@ classes, plus the follow-up fixes from the 0.2.0 review.**
   - `generate_from_doc` now lands the declared `platform_class` canvas size and
     device tag on the generated artboard; `generate` / `generate_multi` accept
     optional `width` / `height` / `device_tag` and resize via `resize_canvas`.
-- Test matrix: default target 699 / `--target native` 729, all green.
+- Test matrix: default target 706 / `--target native` 736, all green.
 
 ## What's New in 0.2.0
 
@@ -108,7 +108,7 @@ and breathing room, and a complete animation + interaction system.**
   generated UI (color/type/radius/motion) — interaction timing must equal the
   spec's motion tokens, so both design and interaction fully obey the spec.
 - Test matrix: default target 407 / `--target native` 426, all green; dual wasm
-  ABI assertions (classic 78 exports incl. memory / gc 77) and the component
+  ABI assertions (classic 87 exports incl. memory / gc 86) and the component
   table consistency self-check pass.
 
 ## What's New in 0.1.11
@@ -159,7 +159,7 @@ and breathing room, and a complete animation + interaction system.**
   SDK repairs (Project methods, `sessionGenerate`, DDP decrypt mode, npm
   platform-package version alignment).
 - **Docs & site full sync** — every count re-anchored to live engine output
-  (61 tools / 27 ops / 77 wasm exports / 10-dimension critique / 52 core
+  (62 tools / 27 ops / 86 wasm exports / 10-dimension critique / 52 core
   modules), version examples moved to `<ver>` placeholders.
 - Test matrix grows to 298 (default target) / 314 (`--target native`), all green.
 
@@ -253,7 +253,7 @@ and breathing room, and a complete animation + interaction system.**
 │  discover components → create artboard → place → lint →      │
 │  fix → export                                                │
 └──────────────┬────────▲─────────────────────────────────────┘
-               │ Agent Tools API (61 tools, JSON in/out)
+               │ Agent Tools API (62 tools, JSON in/out)
 ┌──────────────▼────────┴─────────────────────────────────────┐
 │  Engine core/ + decl/ (pure MoonBit libraries)               │
 │  ┌────────────┐ ┌────────────┐ ┌───────────┐ ┌───────────┐ │
@@ -281,7 +281,7 @@ and breathing room, and a complete animation + interaction system.**
 
 ## Selected Agent Tools (subset)
 
-Every name below is taken verbatim from the live dictionary (`list-tools` on the CLI / `tools/list` on MCP, 61 entries) — nothing here is a placeholder.
+Every name below is taken verbatim from the live dictionary (`list-tools` on the CLI / `tools/list` on MCP, 62 entries) — nothing here is a placeholder.
 
 | Tool | Semantics |
 | :--- | :--- |
@@ -303,6 +303,7 @@ Every name below is taken verbatim from the live dictionary (`list-tools` on the
 | `history` | Design version control: init/commit/log/undo/redo/checkout/diff (time travel + semantic diff) |
 | `animation_presets` / `animation_css` | List the 6 animation presets / generate CSS @keyframes for a node |
 | `protest` | Run a prototype test script (assertion-based navigation/inputs/render/violations) |
+| `variants` | Variant exploration: fork an artboard into named variants (deep copy + state rebuild, atomic precheck), score every artboard (violations/lint/alignment/nodes), merge a source variant into a target (deep copy, same_artboard rejected) |
 | `read_mbt` | Return canonical `.mbt.md` source from a base64 document |
 | `render_mbt` | Validate + render canonical `.mbt.md` (full artboards JSON) |
 | `ddp_view` | Report DDP codec status (read-only view) |
@@ -320,7 +321,7 @@ Two modes, one engine — both fully retained:
   materializes the report's missing elements; `batch_apply` packs a
   refinement pass into one call.
 - **Tool mode (fallback, fully retained)** — the complete per-node
-  vocabulary (all 61 tools / 27 ops) stays unchanged: freeform artboards,
+  vocabulary (all 62 tools / 27 ops) stays unchanged: freeform artboards,
   layouts no template matches, surgical edits, probes. The ladder ranks
   channels by cost, not by permission — falling through to tools is correct
   behavior whenever no recipe expresses your intent.
@@ -449,7 +450,7 @@ moonviz/
 │   ├── tokens.mbt     Design tokens (Material 3 style)
 │   ├── component.mbt  Component system (65 components × 118 variants)
 │   ├── project.mbt    Multi-artboard project + navigation flows + lint + fix suggestions
-│   ├── agent_api.mbt  Agent tool API (61 tools + list-ops op dictionary)
+│   ├── agent_api.mbt  Agent tool API (62 tools + list-ops op dictionary)
 │   ├── autofix.mbt    Auto-fix engine (overflow shrink/overlap shift)
 │   ├── templates.mbt  Page template library (login/dashboard/settings/profile/empty state…)
 │   ├── align.mbt      Smart alignment (grid snap/centering/equal spacing/near-detection)
@@ -478,8 +479,8 @@ moonviz/
 ├── decl/              Declaration DSL + .mbt.md round-trip
 ├── cli/               Agent CLI (newline-framed JSON-lines protocol; one process = one stateful session)
 ├── desktop/           Self-rendering service, client-guided (engine has no UI — the client's webview hosts the rendered artifact; system-layer fallback returns results for webview-less native apps)
-├── mcp/               MCP Server (stdio JSON-RPC; 61 tools mirroring the CLI)
-├── wasm/              WASM boundary — dual builds: wasm-gc (JS hosts, JS String Builtins) + classic standard MVP; 77 exports each (gc/classic lists identical): 31 stateful session_* APIs (i32 handles, incl. session_history undo/redo) + 22 session_*_in slot variants + 24 stateless APIs & slot helpers (classic exports 78 incl. memory)
+├── mcp/               MCP Server (stdio JSON-RPC; 62 tools mirroring the CLI)
+├── wasm/              WASM boundary — dual builds: wasm-gc (JS hosts, JS String Builtins) + classic standard MVP; 86 exports each (gc/classic lists identical): 62 session_* APIs (36 direct i32-handle APIs incl. session_history undo/redo, session_collab_merge, session_animation_presets/css, session_protest, session_variants + 26 session_*_in slot variants) + 24 stateless APIs & slot helpers (classic exports 87 incl. memory)
 ├── ddp/               Rust ddp_codec: DDP1 encryption (Argon2id+XChaCha20-Poly1305) / DDP2 keyless (zstd+CRC32)
 ├── sdk/               MoonBit SDK facade (mooncakes.io: `moon add asdshuaishuai/moonviz` → @sdk.new/apply/render_svg/canonical)
 ├── sdk/node/          Node SDK "moonviz-engine-sdk": sessions/Project builder/DDP bridge (pure transport)

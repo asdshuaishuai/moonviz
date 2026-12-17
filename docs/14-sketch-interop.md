@@ -1026,7 +1026,7 @@ sketch-patch-b64 <base64(.sketch)> [board]  # 原稿 + 会话 Project 补丁回�
 
 - v1 已落 CLI（行协议用 `*_b64` 命令，见 docs/13 §7）+ SDK
   （`@sdk.import_sketch/export_sketch/inspect_sketch/patch_sketch`）+ MCP
-  `import_sketch` / `export_sketch` / `patch_sketch`（工具数 61，
+  `import_sketch` / `export_sketch` / `patch_sketch`（工具数 62，
   README×2 / site / ROADMAP / SKILL 计数同批清扫）；
 - 补丁模式的行协议为 `sketch-patch-b64 <原稿 base64> [entry_board]`（会话 Project
   为改动侧；可选板 id 显式改写 `isFlowHome`）；

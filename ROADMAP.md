@@ -42,7 +42,7 @@
   字节写入归档（`images/` 条目，命名避开原稿重名），补丁再导入不再出现
   悬空图片。
 
-测试矩阵：默认目标 699 / `--target native` 729，全绿。
+测试矩阵：默认目标 706 / `--target native` 736，全绿。
 
 ## 0.1.9 · 组件规范（norms）——弱模型的"能用但不精致"三类根因
 
@@ -166,7 +166,7 @@ Status Dot / Hover Lift……90+ 词汇）。dev 线的深化目标与之对齐�
 | 维度 | 现状 |
 |---|---|
 | 引擎内核 | 100% MoonBit，52 个核心模块、300+ 公开函数；不崩谓词 5 项 + 双门禁 |
-| 工具面 | CLI 76 命令（cli_help 文档化口径，含 generate-doc/spec-extract/comply 强制规范流程）· MCP 61 工具（含 inputSchema 字典）· WASM 双产物 77/77 导出· Node SDK |
+| 工具面 | CLI 82 命令（cli_help 文档化口径，含 generate-doc/spec-extract/comply 强制规范流程与 variants）· MCP 62 工具（含 inputSchema 字典）· WASM 双产物 86/86 导出· Node SDK |
 | 组件与模板 | 65 组件 × 118 变体 · 17 个整页模板（移动 + Web/桌面） |
 | 分发 | npm 7 包 + GitHub Releases 全产物 10 项（4 平台 tarball + 双 wasm + npm 全家族） |
 | 人类体验 | Playground 设计工作台（设计/预览双模式）+ deepDesign Studio 画布 |
@@ -178,17 +178,17 @@ Status Dot / Hover Lift……90+ 词汇）。dev 线的深化目标与之对齐�
 
 ### P0 · 能力平权（核心模块 → 边界全通）
 
-**1. 搁浅模块出井。** collab/history/animation/prototest 已于 0.1.x 补齐 CLI 命令 + MCP 工具边界（见文末附表）；**剩余真实缺口**是 wasm 会话面（仅 history 有 `session_history`，其余三者不可达）与最后的搁浅模块 `core/variants.mbt`（实测 CLI/MCP/WASM 均无调用）：
+**1. 搁浅模块出井（已闭环）。** collab/history/animation/prototest 已补齐 CLI 命令 + MCP 工具边界 + wasm 会话面（`session_collab_merge` / `session_history` / `session_animation_presets` / `session_animation_css` / `session_protest`）；最后的搁浅模块 `core/variants.mbt` 也已全边界打通（CLI `variants`、MCP `variants` 工具、wasm `session_variants`、工具字典 `variants`），并补齐深拷贝/原子预检/状态重建/入口板迁移与专项测试：
 
 | 模块 | 能力 | 已达边界 | 剩余缺口 |
 |---|---|---|---|
-| `core/collab.mbt` | 多 Agent 操作变换（OT）、冲突检测、三方合并 | CLI · MCP | wasm 会话面 |
+| `core/collab.mbt` | 多 Agent 操作变换（OT）、冲突检测、三方合并 | CLI · MCP · WASM(`session_collab_merge`) | —— |
 | `core/history.mbt` | 设计版本控制：时间旅行、分支、变更回放、undo/redo | CLI · MCP · WASM(`session_history`) | —— |
-| `core/animation.mbt` | 属性动画：关键帧、缓动函数、时间线编排、CSS 导出 | CLI · MCP | wasm 会话面 |
-| `core/prototest.mbt` | 原型测试：断言式验证导航/输入/渲染/违规 | CLI · MCP | wasm 会话面 |
-| `core/variants.mbt` | fork/score/merge 变体探索 | ——（无任何外部调用，实测仅 core 内部与测试引用） | CLI + MCP + wasm 会话面（最后搁浅模块） |
+| `core/animation.mbt` | 属性动画：关键帧、缓动函数、时间线编排、CSS 导出 | CLI · MCP · WASM(`session_animation_presets` / `session_animation_css`) | —— |
+| `core/prototest.mbt` | 原型测试：断言式验证导航/输入/渲染/违规 | CLI · MCP · WASM(`session_protest`) | —— |
+| `core/variants.mbt` | fork/score/merge 变体探索 | CLI · MCP · WASM(`session_variants`) · tool 字典 | —— |
 
-交付：按既有模式补齐剩余缺口（collab/animation/prototest 的 wasm 会话面 + variants.mbt 全边界），文档同步，测试锚定。
+交付：全边界已打通（直传 + classic `_in` 槽变体），文档同步，测试锚定（`core/variants_wbtest.mbt`、`wasm/contract_test.mbt`）。
 
 **2. classic wasm 写路径。** Rust/wasmtime 宿主目前只能读（无参调用）。补齐 `session_*` 入参方向：在 wasm 边界导出字符串分配辅助（宿主写入线性内存 → 引擎构造 MoonBit String），打通 `render_mbt` / `apply_*_op` / `session_apply_*` 的双向调用。
 
@@ -200,7 +200,7 @@ Status Dot / Hover Lift……90+ 词汇）。dev 线的深化目标与之对齐�
   「显式声明 A 压 B」需要节点级 layer 声明或 reorder 感知豁免；
   设计约束：声明走双门、序列化/decl 往返保持、不复活视觉债遮蔽。
 
-**4. deepDesign Studio 全面接入新引擎。** 引擎能力面（61 工具/27 op/组件库/交互面板/主题令牌）与 Studio 画布对齐：画布撤销/重做（引擎 revision + journal 已就绪）、组件库拖放、交互面板、源码视图直读 `.mbt.md`。
+**4. deepDesign Studio 全面接入新引擎。** 引擎能力面（62 工具/27 op/组件库/交互面板/主题令牌）与 Studio 画布对齐：画布撤销/重做（引擎 revision + journal 已就绪）、组件库拖放、交互面板、源码视图直读 `.mbt.md`。
 
 **5. Playground 能力补全。** 动画系统接入（`animation.mbt` → 预览模式实时动效）；用户组件编译入口（MCP `component_compile` 已有，Playground 缺 UI）；原型测试面板（`protest.mbt` 断言可视化运行）。
 
@@ -228,14 +228,14 @@ Status Dot / Hover Lift……90+ 词汇）。dev 线的深化目标与之对齐�
 
 ```
 模块                公开函数    CLI            MCP                    WASM
-core/collab.mbt     OT/冲突/合并  ✓(collab-merge) ✓(collab_merge)      ✗
-core/history.mbt    版本控制       ✓(history×7)    ✓(history)           ✗
-core/animation.mbt  动画/CSS导出   ✓(anim-css)     ✓(animation_css)     ✗
-core/prototest.mbt  原型测试断言   ✓(protest)      ✓(protest)           ✗
-core/runtime.mbt    交互运行时     ✓(tap)          ✗                    ✓(session_tap)
-core/reasoning.mbt  自然语言约束   ✓(constrain)    ✗                    ✗
-core/variants.mbt   变体探索       ✗               △(部分)              ✗
+core/collab.mbt     OT/冲突/合并  ✓(collab-merge) ✓(collab_merge)      ✓(session_collab_merge)
+core/history.mbt    版本控制       ✓(history×7)    ✓(history)           ✓(session_history)
+core/animation.mbt  动画/CSS导出   ✓(anim-css)     ✓(animation_css)     ✓(session_animation_css)
+core/prototest.mbt  原型测试断言   ✓(protest)      ✓(protest)           ✓(session_protest)
+core/runtime.mbt    交互运行时     ✓(tap)          ✗                    ✓(session_tap/session_event)
+core/reasoning.mbt  自然语言约束   ✓(constrain)    ✗                    ✓(session_constrain)
+core/variants.mbt   变体探索       ✓(variants)     ✓(variants)          ✓(session_variants)
 ```
 
-> 测量方法：`grep -c "<module>" {cli,mcp,wasm}/main.mbt`。P0-1 已消灭四个 ✗ 行；
+> 测量方法：`grep -c "<module>" {cli,mcp,wasm}/main.mbt`。P0-1 已全部出井（✗ 行清零）；
 > `core/variants.mbt`（fork/score/merge 变体探索）是剩余最后一个搁浅模块，列入下一轮。

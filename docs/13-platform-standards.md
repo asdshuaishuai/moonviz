@@ -600,7 +600,7 @@ Sketch 的格式调研、映射表与 v1 契约归档在 `docs/14-sketch-interop
 **v1 已实现**：`core/sketch_archive/json/import/export/patch` + CLI
 `sketch-import-b64` / `sketch-inspect-b64` / `sketch-export-b64` /
 `sketch-patch-b64`；MCP `import_sketch` / `export_sketch` / `patch_sketch`
-（工具 61）；SDK 同名门面。
+（工具 62）；SDK 同名门面。
 
 - `.sketch` 是适配器，不是第二事实源；`.mbt.md` 仍是唯一事实源；
 - 导入 → 统一设备类识别 → 生成 → 导出/补丁回写，不按平台分叉；
