@@ -17,3 +17,6 @@ pkg.generated.mbti
 
 # 无头视觉回归产物（scripts/visual-audit.mjs）
 artifacts/
+
+# ZCode 本地工作状态（计划/工作流草稿与运行记录，非引擎资产）
+.zcode/
