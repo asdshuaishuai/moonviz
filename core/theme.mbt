@@ -722,9 +722,13 @@ pub fn Project::apply_theme(
               Some(v) =>
                 if role.has_prefix("motion.") {
                   let key = role[7:].to_owned()
-                  let ms = parse_double(v)
-                  if ms > 0.0 {
-                    self.tokens.motion.set(key, ms)
+                  // 严格整串：非法覆盖 token（如 12x）丢弃，不前缀解析落值
+                  match vec_number_parse(v) {
+                    Some(ms) =>
+                      if ms > 0.0 {
+                        self.tokens.motion.set(key, ms)
+                      }
+                    None => ()
                   }
                 } else {
                   self.tokens.colors.set(role, v)
@@ -1189,8 +1193,12 @@ pub fn Project::set_token(
   // key / 非正值直接 Err 且不落值——不许静默写入无效节拍。
   if token_name.has_prefix("motion.") {
     let key = token_name[7:].to_owned()
-    let ms = parse_double(value)
-    if value.trim() == "" || ms <= 0.0 {
+    // R2：严格整串十进制（可选符号/小数/指数）；`12x` 不得前缀解析成 12
+    let ms = match vec_number_parse(value) {
+      Some(v) => v
+      None => return Err("invalid_token_value: " + value)
+    }
+    if ms <= 0.0 {
       return Err("invalid_token_value: " + value)
     }
     let previous = match self.tokens.motion.get(key) {

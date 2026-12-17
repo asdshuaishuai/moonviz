@@ -157,10 +157,10 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
   let source_b64 = extract_arg_string(request_line, "source_b64")
   let intent = extract_arg_string(request_line, "intent")
   let operations_b64 = extract_arg_string(request_line, "operations_b64")
-  let x = extract_arg_num(request_line, "x")
-  let y = extract_arg_num(request_line, "y")
-  let w = extract_arg_num(request_line, "w")
-  let h = extract_arg_num(request_line, "h")
+  let x_r = extract_arg_num(request_line, "x")
+  let y_r = extract_arg_num(request_line, "y")
+  let w_r = extract_arg_num(request_line, "w")
+  let h_r = extract_arg_num(request_line, "h")
   let node_id = extract_arg_string(request_line, "node_id")
   let new_id = extract_arg_string(request_line, "new_id")
   let mode = extract_arg_string(request_line, "mode")
@@ -168,8 +168,8 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
   let trigger = extract_arg_string(request_line, "trigger")
   let action_spec = extract_arg_string(request_line, "action_spec")
   let state_name = extract_arg_string(request_line, "state_name")
-  let width = extract_arg_num(request_line, "width")
-  let height = extract_arg_num(request_line, "height")
+  let width_r = extract_arg_num(request_line, "width")
+  let height_r = extract_arg_num(request_line, "height")
 
   match tool_name {
     "list_templates" => @core.list_templates_json()
@@ -394,7 +394,24 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
         }
       }
       // x/y 是 schema required：缺参报错而非静默落 0（F55）；
-      // w/h 是可选（no() 注册）：缺失保持 ≤0=默认尺寸语义
+      // w/h 是可选（no() 注册）：缺失保持 ≤0=默认尺寸语义。
+      // R2：任一存在但非严格十进制数 → invalid_number:<key>，零变更。
+      let x = match x_r {
+        Ok(v) => v
+        Err(e) => return err_json(e)
+      }
+      let y = match y_r {
+        Ok(v) => v
+        Err(e) => return err_json(e)
+      }
+      let w = match w_r {
+        Ok(v) => v
+        Err(e) => return err_json(e)
+      }
+      let h = match h_r {
+        Ok(v) => v
+        Err(e) => return err_json(e)
+      }
       let (xv, yv) = match (x, y) {
         (Some(a), Some(b)) => (a, b)
         _ => return err_json("missing x/y (required numbers)")
@@ -962,6 +979,14 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
         return err_json("missing artboard/node_id")
       }
       // x/y 是 schema required：缺参报错而非静默搬到 0（F55）
+      let x = match x_r {
+        Ok(v) => v
+        Err(e) => return err_json(e)
+      }
+      let y = match y_r {
+        Ok(v) => v
+        Err(e) => return err_json(e)
+      }
       let (xv, yv) = match (x, y) {
         (Some(a), Some(b)) => (a, b)
         _ => return err_json("missing x/y (required numbers)")
@@ -1023,6 +1048,14 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
         return err_json("missing artboard")
       }
       // width/height 是 schema required：缺 height 报错而非静默重排成 0 高（F55）
+      let width = match width_r {
+        Ok(v) => v
+        Err(e) => return err_json(e)
+      }
+      let height = match height_r {
+        Ok(v) => v
+        Err(e) => return err_json(e)
+      }
       let (wv, hv) = match (width, height) {
         (Some(a), Some(b)) => (a, b)
         _ => return err_json("missing width/height (required numbers)")
@@ -1117,14 +1150,21 @@ fn execute_tool(request_line : String, tool_name : String) -> String {
           Some(pos) => {
             let k = part[0:pos].to_owned()
             let v = @decl.unescape_value(part[pos + 1:].to_owned())
-            let d = @core.parse_double(v)
             match k {
               "fill" => fill = Some(v)
               "text_color" => text_color = Some(v)
               "stroke" => stroke = Some(v)
               "text" => text = Some(v)
-              "radius" => radius = Some(d)
-              "font_size" => font_size = Some(d)
+              "radius" =>
+                match @core.vec_number_parse(v) {
+                  Some(d) => radius = Some(d)
+                  None => return err_json("invalid_number:radius")
+                }
+              "font_size" =>
+                match @core.vec_number_parse(v) {
+                  Some(d) => font_size = Some(d)
+                  None => return err_json("invalid_number:font_size")
+                }
               _ =>
                 if unknown_key == "" {
                   unknown_key = k
@@ -1378,47 +1418,46 @@ fn hex_digit_value(c : Char?) -> Int32? {
 }
 
 ///|
-/// 从 params.arguments 中提取数值参数：键缺失返回 None（schema 标注
-/// required 的 x/y、width/height 缺参必须报错，静默取 0.0 会把节点搬到
-/// 原点或把画板重排成 0 高——F55）；键存在但非数值仍解析为 0.0（容忍
-/// 字符串数字等历史形态，语义不变）。
-fn extract_arg_num(line : String, key : String) -> Double? {
+/// R2：从 params.arguments 中提取数值参数：
+/// - 键缺失 → Ok(None)（schema 标注 required 的 x/y、width/height 缺参由
+///   调用方报 missing 错误——F55）；
+/// - 键存在 → 严格整串十进制解析（@core.vec_number_parse；字符串形态先
+///   JSON 解码再解析），非法返回 Err("invalid_number:<key>")，调用方必须
+///   在变更项目前 err_json。
+fn extract_arg_num(line : String, key : String) -> Result[Double?, String] {
   let args_idx = match find_arguments_body(line) {
     Some(i) => i
-    None => return None
+    None => return Ok(None)
   }
   let args_body = line[args_idx:].to_owned()
   let pattern = "\"" + key + "\":"
   match args_body.find(pattern) {
     Some(idx) => {
       let mut start = idx + pattern.length()
-      // 容忍 "key": 123 的空格写法（否则首个字符是空格，数字解析直接为 0）
       while start < args_body.length() && args_body.get_char(start) == Some(' ') {
         start = start + 1
       }
-      let rest = args_body[start:].to_owned()
-      let mut result = 0.0
-      let mut frac = 0.1
-      let mut has_dot = false
-      for c in rest.iter() {
-        let code = c.to_int()
-        if code >= 48 && code <= 57 {
-          let d = (code - 48).to_double()
-          if has_dot {
-            result = result + d * frac
-            frac = frac * 0.1
-          } else {
-            result = result * 10.0 + d
-          }
-        } else if c == '.' && !has_dot {
-          has_dot = true
-        } else {
-          break
-        }
+      if start >= args_body.length() {
+        return Err("invalid_number:" + key)
       }
-      Some(result)
+      let token : String = if args_body.get_char(start) == Some('"') {
+        mcp_decode_string(args_body, start)
+      } else {
+        let mut end = start
+        while end < args_body.length() {
+          match args_body.get_char(end) {
+            Some(',') | Some('}') | Some(']') | Some(' ') => break
+            _ => end = end + 1
+          }
+        }
+        args_body[start:end].to_owned()
+      }
+      match @core.vec_number_parse(token) {
+        Some(v) => Ok(Some(v))
+        None => Err("invalid_number:" + key)
+      }
     }
-    None => None
+    None => Ok(None)
   }
 }
 

@@ -979,6 +979,7 @@ fn sk_patch_symbol_instance(
   warnings : Array[String],
   lossy : Array[String],
   counters : Array[Int],
+  oid_ledger : SkOidLedger,
 ) -> @json.Json {
   let m = sk_patch_obj_copy(Some(layer))
   m.set("name", @json.Json::string(n.name))
@@ -1037,6 +1038,7 @@ fn sk_patch_symbol_instance(
       warnings,
       lossy,
       dummy,
+      oid_ledger=Some(oid_ledger),
     )
     let parsed = @json.parse(fresh) catch {
       _ => @json.Json::null()
@@ -1149,7 +1151,10 @@ fn sk_patch_points_json(
   if n.style.path == "" {
     return None
   }
-  let subs = match vec_path_parse(n.style.path) {
+  // R12/2b：消费 resolved path（authored 按 path_frame 解析到目标尺寸 w/h；
+  // legacy path_frame=0 时原样 authored）。points 按其目标 frame 归一化。
+  let resolved_d = vec_node_resolved_path(n, w, h)
+  let subs = match vec_path_parse(resolved_d) {
     Some(v) => v
     None => return None
   }
@@ -1157,6 +1162,88 @@ fn sk_patch_points_json(
     return None
   }
   sk_patch_subpath_points_json(subs[0], w, h, ox, oy)
+}
+
+///|
+/// R12：按 raw sketch_oid 回写匹配。
+/// 同 oid 多节点的确定性分配次序（sk_patch_allocate_id：base、base_1…）
+/// 为权威；仅当候选节点 `style.sketch_oid == oid` 时命中（克隆节点
+/// sketch_oid 为空不命中）。候选占位不是原稿 oid 时，在该 base 族未消费
+/// 节点中按序号升序找 `sketch_oid == oid` 的下一个；均未命中回退旧逻辑
+///（allocate_id 结果，保持原有无 provenance 文档行为不变）。回写保留原 oid
+///（调用方复制原稿 layer JSON）。
+fn sk_patch_resolve_id(
+  doc : Document,
+  base : String,
+  oid : String,
+  used_ids : Map[String, Bool],
+) -> String {
+  // 候选占位先按旧分配逻辑确定（deleted slot 仍按旧语义判 removed）
+  if oid == "" {
+    return sk_patch_allocate_id(base, used_ids)
+  }
+  let cand = sk_patch_allocate_id(base, used_ids)
+  match doc.nodes.get(cand) {
+    Some(n) =>
+      if n.style.sketch_oid == oid {
+        return cand
+      }
+    None =>
+      // 候选槽位本身不在文档（原稿层被删除/从未映射）：旧逻辑权威，
+      // 不做跨槽位偷配，避免把后面重复 oid 的节点错配到删除槽位。
+      return cand
+  }
+  // 候选在文档但 provenance 不匹配（如用户改绑/新建节点占用该 id）：
+  // 在 base 族未消费节点中按分配次序找 raw oid 匹配的下一个。
+  let prefix = base + "_"
+  let cands : Array[(Int, String)] = []
+  for id in doc.nodes.keys() {
+    if used_ids.get(id) is Some(_) {
+      continue
+    }
+    if id == base {
+      cands.push((0, id))
+    } else if id.starts_with(prefix) && id.length() > prefix.length() {
+      let rest = id[prefix.length():].to_owned()
+      let mut digits = true
+      for c in rest.iter() {
+        let code = c.to_int()
+        if code < 48 || code > 57 {
+          digits = false
+          break
+        }
+      }
+      if digits {
+        match parse_int_opt(rest) {
+          Some(n) => cands.push((n, id))
+          None => ()
+        }
+      }
+    }
+  }
+  let m = cands.length()
+  for a in 0..<m {
+    for b in 0..<(m - 1 - a) {
+      let (na, sa) = cands[b]
+      let (nb, sb) = cands[b + 1]
+      if na > nb || (na == nb && sa > sb) {
+        cands[b] = (nb, sb)
+        cands[b + 1] = (na, sa)
+      }
+    }
+  }
+  for pair in cands.iter() {
+    let (_, id) = pair
+    match doc.nodes.get(id) {
+      Some(n) =>
+        if n.style.sketch_oid == oid {
+          used_ids.set(id, true)
+          return id
+        }
+      None => ()
+    }
+  }
+  cand
 }
 
 ///|
@@ -1390,6 +1477,7 @@ fn sk_patch_layer(
   counters : Array[Int],
   warnings : Array[String],
   lossy : Array[String],
+  oid_ledger : SkOidLedger,
   tokens~ : DesignTokens? = None,
 ) -> (String, @json.Json)? {
   let tok = match tokens {
@@ -1403,7 +1491,7 @@ fn sk_patch_layer(
   } else {
     sanitize_id("sk_" + oid)
   }
-  let nid = sk_patch_allocate_id(base, used_ids)
+  let nid = sk_patch_resolve_id(doc, base, oid, used_ids)
   let node : Node? = doc.nodes.get(nid)
   match node {
     None => {
@@ -1432,6 +1520,7 @@ fn sk_patch_layer(
             warnings,
             lossy,
             counters,
+            oid_ledger,
           ),
         ))
       }
@@ -1474,7 +1563,9 @@ fn sk_patch_layer(
         if sk_is_path_class(cls) {
           match sk_patch_points_json(n, rw, rh, 0.0, 0.0) {
             Some((pts, closed)) => {
-              let subs = match vec_path_parse(n.style.path) {
+              // R12/2b：subs 取 resolved path（与 points 重建同一坐标系）。
+              let resolved_d = vec_node_resolved_path(n, rw, rh)
+              let subs = match vec_path_parse(resolved_d) {
                 Some(v) => v
                 None => []
               }
@@ -1517,7 +1608,10 @@ fn sk_patch_layer(
           }
         } else if cls == "shapeGroup" {
           let kids = sk_jarr(layer, "layers")
-          let subs = match vec_path_parse(n.style.path) {
+          // R12/2b：复合 shapeGroup 同样消费 resolved path（authored 按
+          // path_frame 解析到 rw/rh），subs 与 baseline 比较都在目标坐标系。
+          let resolved_d = vec_node_resolved_path(n, rw, rh)
+          let subs = match vec_path_parse(resolved_d) {
             Some(v) => v
             None => []
           }
@@ -1556,8 +1650,11 @@ fn sk_patch_layer(
                   let aligned = gox == 0.0 &&
                     goy == 0.0 &&
                     (gw != kw || gh != kh)
-                  let sx = if aligned && gfw > 0.0 { rw / gfw } else { 1.0 }
-                  let sy = if aligned && gfh > 0.0 { rh / gfh } else { 1.0 }
+                  // R12/2b：resolved subs 已按 rw/gfw、rh/gfh 在组坐标系
+                  // 缩放，baseline 是原稿组 frame 坐标 → 同比例缩放后比较；
+                  // 未改尺寸时 rw==gfw（sx=1）且 resolved==authored → unchanged。
+                  let sx = if gfw > 0.0 { rw / gfw } else { 1.0 }
+                  let sy = if gfh > 0.0 { rh / gfh } else { 1.0 }
                   let mut changed = true
                   if kw > 0.0 && kh > 0.0 {
                     match
@@ -1657,6 +1754,7 @@ fn sk_patch_layer(
             counters,
             warnings,
             lossy,
+            oid_ledger,
             tokens=Some(tok),
           ) {
             Some((child_id, j)) => {
@@ -1687,6 +1785,7 @@ fn sk_patch_layer(
                 warnings,
                 lossy,
                 dummy,
+                oid_ledger=Some(oid_ledger),
               )
               let parsed = @json.parse(fresh) catch {
                 _ => @json.Json::null()
@@ -1755,6 +1854,7 @@ fn sk_patch_root_layers(
   counters : Array[Int],
   warnings : Array[String],
   lossy : Array[String],
+  oid_ledger : SkOidLedger,
 ) -> Array[@json.Json] {
   let root = match ab.doc.nodes.get(ab.doc.root_id) {
     Some(r) => r
@@ -1783,6 +1883,7 @@ fn sk_patch_root_layers(
       counters,
       warnings,
       lossy,
+      oid_ledger,
       tokens=Some(project.tokens),
     ) {
       Some((child_id, j)) => {
@@ -1822,6 +1923,7 @@ fn sk_patch_root_layers(
                   warnings,
                   lossy,
                   dummy,
+                  oid_ledger=Some(oid_ledger),
                 )
                 let parsed = @json.parse(fresh) catch {
                   _ => @json.Json::null()
@@ -1850,6 +1952,7 @@ fn sk_patch_root_layers(
             warnings,
             lossy,
             dummy,
+            oid_ledger=Some(oid_ledger),
           )
           let parsed = @json.parse(fresh) catch {
             _ => @json.Json::null()
@@ -1875,6 +1978,7 @@ fn sk_patch_artboard(
   warnings : Array[String],
   lossy : Array[String],
   entry_board : String,
+  oid_ledger : SkOidLedger,
 ) -> @json.Json {
   let ab = project.artboards.get(bid).unwrap()
   let flow_map = sk_patch_flow_map(project, bid, board_object_ids, lossy)
@@ -1929,6 +2033,7 @@ fn sk_patch_artboard(
     counters,
     warnings,
     lossy,
+    oid_ledger,
   )
   m.set("layers", @json.Json::array(layers))
   @json.Json::object(m)
@@ -2017,6 +2122,42 @@ fn sk_patch_board_object_ids(
 }
 
 ///|
+/// R12：把原稿归档里全部页/层 do_objectID 登记进导出账本（原稿层补丁回写
+/// 保留原 JSON 的 oid；用尾随物化节点不得复用这些 oid）。
+fn sk_seed_archive_oids_walk(j : @json.Json, ledger : SkOidLedger) -> Unit {
+  let oid = sk_jstr(j, "do_objectID")
+  if oid != "" {
+    ledger.add(oid)
+  }
+  for child in sk_jarr(j, "layers").iter() {
+    sk_seed_archive_oids_walk(child, ledger)
+  }
+}
+
+///|
+fn sk_seed_archive_oids(
+  archive : SketchArchive,
+  page_files : Array[String],
+  ledger : SkOidLedger,
+) -> Unit {
+  match archive.json("document.json") {
+    Ok(doc) => {
+      let d_oid = sk_jstr(doc, "do_objectID")
+      if d_oid != "" {
+        ledger.add(d_oid)
+      }
+    }
+    Err(_) => ()
+  }
+  for file in page_files.iter() {
+    match archive.json(file) {
+      Ok(page) => sk_seed_archive_oids_walk(page, ledger)
+      Err(_) => ()
+    }
+  }
+}
+
+///|
 fn sk_patch_page_ref_stem(file : String) -> String {
   if file.has_suffix(".json") {
     file[0:file.length() - 5].to_owned()
@@ -2076,6 +2217,11 @@ pub fn sketch_patch_export(
     return Err("sketch_no_pages")
   }
   let board_object_ids = sk_patch_board_object_ids(archive, page_files, imported)
+  // R12：补丁物化路径（新增层/展开子层/新增板）的 oid 账本：先登记原稿
+  // 归档全部 do_objectID，物化节点 raw sketch_oid 与之冲突时回落派生 UUID，
+  // 保持归档内 do_objectID 唯一。
+  let oid_ledger = SkOidLedger::new()
+  sk_seed_archive_oids(archive, page_files, oid_ledger)
   let patched : Map[String, String] = Map([])
   // 新增节点的图片字节：先以原稿 images/ 条目占名，避免生成名与原稿重名；
   // 只有 image_order 里的（本次新生成）条目会追加进归档。
@@ -2136,6 +2282,7 @@ pub fn sketch_patch_export(
               warnings,
               lossy,
               explicit_entry,
+              oid_ledger,
             ),
           )
         }
@@ -2187,6 +2334,7 @@ pub fn sketch_patch_export(
                     counters,
                     warnings,
                     lossy,
+                    oid_ledger,
                   )
                   m.set("layers", @json.Json::array(layers))
                 }
@@ -2219,7 +2367,7 @@ pub fn sketch_patch_export(
     if target_page_file == "" {
       // 重建 document.pages 为「当前 page_files 全量 + 新页」：pages 缺失/
       // 为空时 sk_page_files 靠扫描回退，只写一个新 ref 会让再导入丢原页。
-      let page_id = sketch_uuid("patch:extras-page")
+      let page_id = sk_ledger_derive_uuid(oid_ledger, "patch:extras-page")
       new_page_file = "pages/" + page_id + ".json"
       target_page_file = new_page_file
       target_page_id = page_id
@@ -2289,6 +2437,7 @@ pub fn sketch_patch_export(
         lossy,
         dummy,
         bid == explicit_entry,
+        oid_ledger=Some(oid_ledger),
       )
       let parsed = @json.parse(fresh) catch {
         _ => @json.Json::null()

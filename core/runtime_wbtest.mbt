@@ -1330,3 +1330,489 @@ test "分板过渡：FlowEdge.transition 默认 push 与 flow op 校验" {
   }
   assert_eq(p.flows[3].transition, "push")
 }
+
+// ---------------------------------------------------------------------------
+// R10：RenderPlan 报告 / path 降级标记
+// ---------------------------------------------------------------------------
+
+///|
+fn r10_cmd_summary(cmd : RenderCommand) -> String {
+  let sb = StringBuilder()
+  match cmd {
+    CmdRect(x, y, w, h, fill, radius) =>
+      sb.write_string(
+        "rect:" +
+        "x=" +
+        x.to_string() +
+        ",y=" +
+        y.to_string() +
+        ",w=" +
+        w.to_string() +
+        ",h=" +
+        h.to_string() +
+        ",fill=" +
+        fill +
+        ",r=" +
+        radius.to_string(),
+      )
+    CmdText(x, y, text, font_size, color) =>
+      sb.write_string(
+        "text:" +
+        "x=" +
+        x.to_string() +
+        ",y=" +
+        y.to_string() +
+        ",text=" +
+        text +
+        ",size=" +
+        font_size.to_string() +
+        ",color=" +
+        color,
+      )
+    CmdLine(x1, y1, x2, y2, color) =>
+      sb.write_string(
+        "line:" +
+        "x1=" +
+        x1.to_string() +
+        ",y1=" +
+        y1.to_string() +
+        ",x2=" +
+        x2.to_string() +
+        ",y2=" +
+        y2.to_string() +
+        ",color=" +
+        color,
+      )
+    CmdClipPush(x, y, w, h) =>
+      sb.write_string(
+        "clip_push:" +
+        "x=" +
+        x.to_string() +
+        ",y=" +
+        y.to_string() +
+        ",w=" +
+        w.to_string() +
+        ",h=" +
+        h.to_string(),
+      )
+    CmdClipPop => sb.write_string("clip_pop")
+  }
+  sb.to_string()
+}
+
+///|
+fn r10_json_obj(j : @json.Json, what : String) -> Map[String, @json.Json] {
+  match j {
+    @json.Json::Object(obj) => obj
+    _ => abort(what + " 应为 JSON 对象")
+  }
+}
+
+///|
+fn r10_json_arr(j : @json.Json, what : String) -> Array[@json.Json] {
+  match j {
+    @json.Json::Array(arr) => arr
+    _ => abort(what + " 应为 JSON 数组")
+  }
+}
+
+///|
+fn r10_json_field(obj : Map[String, @json.Json], key : String) -> @json.Json {
+  match obj.get(key) {
+    Some(v) => v
+    None => abort("JSON 字段缺失：" + key)
+  }
+}
+
+///|
+fn r10_json_str(obj : Map[String, @json.Json], key : String) -> String {
+  match r10_json_field(obj, key) {
+    @json.Json::String(v) => v
+    _ => abort("JSON 字段应为字符串：" + key)
+  }
+}
+
+///|
+fn r10_json_num(obj : Map[String, @json.Json], key : String) -> Double {
+  match r10_json_field(obj, key) {
+    @json.Json::Number(v, ..) => v
+    _ => abort("JSON 字段应为数字：" + key)
+  }
+}
+
+///|
+fn r10_json_len(j : @json.Json) -> Int {
+  match j {
+    @json.Json::Object(obj) => {
+      let mut n = 0
+      for _k in obj.keys() {
+        n = n + 1
+      }
+      n
+    }
+    @json.Json::Array(arr) => arr.length()
+    _ => -1
+  }
+}
+
+///|
+///|
+fn r10_parse(text : String) -> @json.Json {
+  @json.parse(text, max_nesting_depth=128) catch {
+    _ => abort("to_json 不是合法 JSON：" + text)
+  }
+}
+
+///|
+test "R10: render_plan_report 无 path 画板 unsupported 为 [] 且 to_json 结构稳定" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="blank", width=390.0, height=844.0)
+  match MoonVizRT::create(p, initial_artboard=ab) {
+    Ok(rt) => {
+      // 仅 root Frame 的新画板：无 path 节点 → unsupported=[]
+      match rt.render_plan_report() {
+        Ok(report) => {
+          assert_eq(report.protocol, "render_plan_report:v1")
+          assert_eq(report.unsupported.length(), 0)
+          assert_eq(report.plan.artboard, "blank")
+          assert_eq(report.plan.width, 390.0)
+          assert_eq(report.plan.height, 844.0)
+          // root 的既有 CmdRect 仍在（位置/填充/圆角不变）
+          assert_eq(report.plan.commands.length(), 1)
+          assert_eq(
+            r10_cmd_summary(report.plan.commands[0]),
+            "rect:x=0,y=0,w=390,h=844,fill=transparent,r=0",
+          )
+          // legacy render_plan 与 report.plan 命令逐条同源
+          match rt.render_plan() {
+            Ok(legacy) => {
+              assert_eq(legacy.commands.length(), report.plan.commands.length())
+              for i in 0..<legacy.commands.length() {
+                assert_eq(
+                  r10_cmd_summary(legacy.commands[i]),
+                  r10_cmd_summary(report.plan.commands[i]),
+                )
+              }
+            }
+            Err(e) => fail("legacy render_plan 失败：" + e)
+          }
+          // to_json：合法 JSON，protocol / unsupported / plan.commands 字段齐全
+          let text = report.to_json()
+          assert_true(
+            text.contains("\"protocol\":\"render_plan_report:v1\""),
+            msg=text,
+          )
+          assert_true(text.contains("\"unsupported\":[]"), msg=text)
+          let root = r10_json_obj(r10_parse(text), "顶层")
+          assert_eq(r10_json_str(root, "protocol"), "render_plan_report:v1")
+          let unsupported = r10_json_arr(
+            r10_json_field(root, "unsupported"),
+            "unsupported",
+          )
+          assert_eq(unsupported.length(), 0)
+          let plan_obj = r10_json_obj(r10_json_field(root, "plan"), "plan")
+          assert_eq(r10_json_str(plan_obj, "artboard"), "blank")
+          assert_eq(r10_json_num(plan_obj, "width"), 390.0)
+          assert_eq(r10_json_num(plan_obj, "height"), 844.0)
+          let cmds = r10_json_arr(
+            r10_json_field(plan_obj, "commands"),
+            "plan.commands",
+          )
+          assert_eq(cmds.length(), 1)
+          let c0 = r10_json_obj(cmds[0], "commands[0]")
+          assert_eq(r10_json_str(c0, "cmd"), "rect")
+          assert_eq(r10_json_num(c0, "x"), 0.0)
+          assert_eq(r10_json_num(c0, "y"), 0.0)
+          assert_eq(r10_json_num(c0, "w"), 390.0)
+          assert_eq(r10_json_num(c0, "h"), 844.0)
+          assert_eq(r10_json_str(c0, "fill"), "transparent")
+          assert_eq(r10_json_num(c0, "radius"), 0.0)
+        }
+        Err(e) => fail("render_plan_report 失败：" + e)
+      }
+    }
+    Err(e) => fail("create 失败：" + e)
+  }
+}
+
+///|
+test "R10: path 节点报告 render_plan_unsupported 清单且 CmdRect radius=0" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="vecpage", width=300.0, height=300.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      // 非 path 节点（无 path）：保留 corner_radius，不列入 unsupported
+      let _ = a.doc.insert_node(
+        {
+          ..Node::make("k_card", Rect),
+          width: Fixed(100.0),
+          height: Fixed(60.0),
+          x: Fixed(10.0),
+          y: Fixed(10.0),
+          style: {
+            ..NodeStyle::default(),
+            fill: "#112233",
+            corner_radius: 6.0,
+          },
+        },
+        "root",
+      )
+      // 合法 path 节点
+      let _ = a.doc.insert_node(
+        {
+          ..Node::make("p_icon", Rect),
+          width: Fixed(80.0),
+          height: Fixed(40.0),
+          x: Fixed(20.0),
+          y: Fixed(80.0),
+          style: {
+            ..NodeStyle::default(),
+            fill: "#445566",
+            corner_radius: 12.0,
+            path: "M 0 0 L 80 0 L 80 40 L 0 40 Z",
+          },
+        },
+        "root",
+      )
+      // legacy 非法 path（lenient 保留原串）：同样计入 unsupported，只报告不校验
+      let _ = a.doc.insert_node(
+        {
+          ..Node::make("p_legacy", Rect),
+          width: Fixed(50.0),
+          height: Fixed(50.0),
+          x: Fixed(120.0),
+          y: Fixed(80.0),
+          style: {
+            ..NodeStyle::default(),
+            fill: "#778899",
+            corner_radius: 8.0,
+            path: "M 0 0 L 10",
+          },
+        },
+        "root",
+      )
+      // path=" none "（trim 后 none）：按无 path 处理，保留圆角
+      let _ = a.doc.insert_node(
+        {
+          ..Node::make("p_none", Rect),
+          width: Fixed(30.0),
+          height: Fixed(30.0),
+          x: Fixed(10.0),
+          y: Fixed(150.0),
+          style: {
+            ..NodeStyle::default(),
+            fill: "#99AABB",
+            corner_radius: 4.0,
+            path: " none ",
+          },
+        },
+        "root",
+      )
+      // 非 Rect 宿主（携带 path 串也不算 path 节点）
+      let _ = a.doc.insert_node(
+        {
+          ..Node::make("k_frame", Frame),
+          width: Fixed(40.0),
+          height: Fixed(40.0),
+          x: Fixed(60.0),
+          y: Fixed(150.0),
+          style: {
+            ..NodeStyle::default(),
+            fill: "#AABBCC",
+            corner_radius: 2.0,
+            path: "M 0 0 L 10 0",
+          },
+        },
+        "root",
+      )
+      // Text 非 path
+      let _ = a.doc.insert_node(
+        {
+          ..Node::make("k_txt", Text),
+          width: Fixed(60.0),
+          height: Fixed(20.0),
+          x: Fixed(10.0),
+          y: Fixed(200.0),
+          text: "Hi",
+        },
+        "root",
+      )
+    }
+    None => fail("画板缺失")
+  }
+  match MoonVizRT::create(p, initial_artboard=ab) {
+    Ok(rt) => {
+      match rt.render_plan_report() {
+        Ok(report) => {
+          // 树遍历序：仅两个 Rect path 节点列入（合法 + legacy 非法）
+          assert_eq(report.unsupported.length(), 2)
+          assert_eq(report.unsupported[0], "render_plan_unsupported:p_icon")
+          assert_eq(report.unsupported[1], "render_plan_unsupported:p_legacy")
+          let summaries : Array[String] = []
+          for c in report.plan.commands.iter() {
+            summaries.push(r10_cmd_summary(c))
+          }
+          assert_eq(summaries.length(), 7)
+          // root CmdRect 仍在
+          assert_eq(summaries[0], "rect:x=0,y=0,w=300,h=300,fill=transparent,r=0")
+          // 非 path 节点保持既有 corner_radius
+          assert_eq(summaries[1], "rect:x=10,y=10,w=100,h=60,fill=#112233,r=6")
+          // path 节点（含 legacy 非法）→ 直角 bbox radius=0
+          assert_eq(summaries[2], "rect:x=20,y=80,w=80,h=40,fill=#445566,r=0")
+          assert_eq(summaries[3], "rect:x=120,y=80,w=50,h=50,fill=#778899,r=0")
+          // path=" none " 与非 Rect 宿主保持原圆角
+          assert_eq(summaries[4], "rect:x=10,y=150,w=30,h=30,fill=#99AABB,r=4")
+          assert_eq(summaries[5], "rect:x=60,y=150,w=40,h=40,fill=#AABBCC,r=2")
+          assert_eq(
+            summaries[6],
+            "text:x=10,y=214,text=Hi,size=14,color=#111111",
+          )
+          // legacy render_plan：path 节点同样 radius=0.0，其余逐条一致
+          match rt.render_plan() {
+            Ok(legacy) => {
+              assert_eq(legacy.commands.length(), report.plan.commands.length())
+              for i in 0..<legacy.commands.length() {
+                assert_eq(
+                  r10_cmd_summary(legacy.commands[i]),
+                  r10_cmd_summary(report.plan.commands[i]),
+                )
+              }
+            }
+            Err(e) => fail("legacy render_plan 失败：" + e)
+          }
+          // to_json：unsupported 与 plan.commands 同构
+          let root = r10_json_obj(r10_parse(report.to_json()), "顶层")
+          let unsupported = r10_json_arr(
+            r10_json_field(root, "unsupported"),
+            "unsupported",
+          )
+          assert_eq(unsupported.length(), 2)
+          match unsupported[0] {
+            @json.Json::String(v) =>
+              assert_eq(v, "render_plan_unsupported:p_icon")
+            _ => fail("unsupported[0] 应为字符串")
+          }
+          let plan_obj = r10_json_obj(r10_json_field(root, "plan"), "plan")
+          let cmds = r10_json_arr(
+            r10_json_field(plan_obj, "commands"),
+            "plan.commands",
+          )
+          assert_eq(cmds.length(), 7)
+          let c2 = r10_json_obj(cmds[2], "commands[2]")
+          assert_eq(r10_json_str(c2, "cmd"), "rect")
+          assert_eq(r10_json_str(c2, "fill"), "#445566")
+          assert_eq(r10_json_num(c2, "radius"), 0.0)
+          let c3 = r10_json_obj(cmds[3], "commands[3]")
+          assert_eq(r10_json_str(c3, "fill"), "#778899")
+          assert_eq(r10_json_num(c3, "radius"), 0.0)
+          let c1 = r10_json_obj(cmds[1], "commands[1]")
+          assert_eq(r10_json_num(c1, "radius"), 6.0)
+        }
+        Err(e) => fail("render_plan_report 失败：" + e)
+      }
+    }
+    Err(e) => fail("create 失败：" + e)
+  }
+}
+
+///|
+test "R10: RenderPlanReport::to_json 各命令编码" {
+  let plan : RenderPlan = {
+    artboard: "enc",
+    width: 320.0,
+    height: 240.5,
+    commands: [
+      CmdRect(1.5, 2.0, 100.0, 50.25, "#AABBCC", 8.0),
+      CmdText(4.0, 6.0, "Hi \"q\"\n", 14.0, "#111111"),
+      CmdLine(0.0, 100.0, 320.0, 100.0, "#CCCCCC"),
+      CmdClipPush(1.0, 2.0, 3.0, 4.0),
+      CmdClipPop,
+    ],
+  }
+  let report : RenderPlanReport = {
+    plan,
+    unsupported: ["render_plan_unsupported:a\"b\\c"],
+    protocol: "render_plan_report:v1",
+  }
+  let text = report.to_json()
+  let root = r10_json_obj(r10_parse(text), "顶层")
+  assert_eq(r10_json_str(root, "protocol"), "render_plan_report:v1")
+  // unsupported：json_escape 生效（引号/反斜杠可往返）
+  let unsupported = r10_json_arr(
+    r10_json_field(root, "unsupported"),
+    "unsupported",
+  )
+  assert_eq(unsupported.length(), 1)
+  match unsupported[0] {
+    @json.Json::String(v) => assert_eq(v, "render_plan_unsupported:a\"b\\c")
+    _ => fail("unsupported[0] 应为字符串")
+  }
+  let plan_obj = r10_json_obj(r10_json_field(root, "plan"), "plan")
+  assert_eq(r10_json_str(plan_obj, "artboard"), "enc")
+  assert_eq(r10_json_num(plan_obj, "width"), 320.0)
+  assert_eq(r10_json_num(plan_obj, "height"), 240.5)
+  let cmds = r10_json_arr(r10_json_field(plan_obj, "commands"), "commands")
+  assert_eq(cmds.length(), 5)
+  // rect
+  let c0 = r10_json_obj(cmds[0], "commands[0]")
+  assert_eq(r10_json_str(c0, "cmd"), "rect")
+  assert_eq(r10_json_num(c0, "x"), 1.5)
+  assert_eq(r10_json_num(c0, "y"), 2.0)
+  assert_eq(r10_json_num(c0, "w"), 100.0)
+  assert_eq(r10_json_num(c0, "h"), 50.25)
+  assert_eq(r10_json_str(c0, "fill"), "#AABBCC")
+  assert_eq(r10_json_num(c0, "radius"), 8.0)
+  assert_eq(
+    r10_json_len(cmds[0]),
+    7,
+    msg="rect 命令字段数固定为 7",
+  )
+  // text（含引号/换行转义往返）
+  let c1 = r10_json_obj(cmds[1], "commands[1]")
+  assert_eq(r10_json_str(c1, "cmd"), "text")
+  assert_eq(r10_json_num(c1, "x"), 4.0)
+  assert_eq(r10_json_num(c1, "y"), 6.0)
+  assert_eq(r10_json_str(c1, "text"), "Hi \"q\"\n")
+  assert_eq(r10_json_num(c1, "font_size"), 14.0)
+  assert_eq(r10_json_str(c1, "color"), "#111111")
+  assert_eq(r10_json_len(cmds[1]), 6)
+  // line
+  let c2 = r10_json_obj(cmds[2], "commands[2]")
+  assert_eq(r10_json_str(c2, "cmd"), "line")
+  assert_eq(r10_json_num(c2, "x1"), 0.0)
+  assert_eq(r10_json_num(c2, "y1"), 100.0)
+  assert_eq(r10_json_num(c2, "x2"), 320.0)
+  assert_eq(r10_json_num(c2, "y2"), 100.0)
+  assert_eq(r10_json_str(c2, "color"), "#CCCCCC")
+  assert_eq(r10_json_len(cmds[2]), 6)
+  // clip_push
+  let c3 = r10_json_obj(cmds[3], "commands[3]")
+  assert_eq(r10_json_str(c3, "cmd"), "clip_push")
+  assert_eq(r10_json_num(c3, "x"), 1.0)
+  assert_eq(r10_json_num(c3, "y"), 2.0)
+  assert_eq(r10_json_num(c3, "w"), 3.0)
+  assert_eq(r10_json_num(c3, "h"), 4.0)
+  assert_eq(r10_json_len(cmds[3]), 5)
+  // clip_pop
+  let c4 = r10_json_obj(cmds[4], "commands[4]")
+  assert_eq(r10_json_str(c4, "cmd"), "clip_pop")
+  assert_eq(r10_json_len(cmds[4]), 1)
+  // 空集合一律 []（issue #10 纪律）
+  let empty : RenderPlanReport = {
+    plan: { artboard: "e", width: 10.0, height: 20.0, commands: [] },
+    unsupported: [],
+    protocol: "render_plan_report:v1",
+  }
+  let empty_text = empty.to_json()
+  assert_true(empty_text.contains("\"unsupported\":[]"), msg=empty_text)
+  assert_true(empty_text.contains("\"commands\":[]"), msg=empty_text)
+  let empty_root = r10_json_obj(r10_parse(empty_text), "空报告")
+  let empty_plan = r10_json_obj(
+    r10_json_field(empty_root, "plan"),
+    "空 plan",
+  )
+  assert_eq(
+    r10_json_arr(r10_json_field(empty_plan, "commands"), "commands").length(),
+    0,
+  )
+}

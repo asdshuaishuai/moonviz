@@ -922,7 +922,7 @@ fn write_react_svg_paint(
   index : Int32,
   pad : String,
 ) -> Unit {
-  let d = react_prop_escape(n.style.path)
+  let d = react_prop_escape(vec_node_resolved_path(n, w, h))
   let alpha = if p.alpha != 1.0 {
     " opacity=\"" + paint_num(p.alpha) + "\""
   } else {
@@ -1090,7 +1090,7 @@ fn write_react_svg_path_defs(
             "<clipPath id=\"" +
             id +
             "\" clipPathUnits=\"userSpaceOnUse\"><path d=\"" +
-            react_prop_escape(n.style.path) +
+            react_prop_escape(vec_node_resolved_path(n, w, h)) +
             "\" clipRule=\"nonzero\" /></clipPath>",
           )
         }
@@ -1117,11 +1117,14 @@ fn write_react_svg_path(
   let inner = pad + "  "
   let w = r.width
   let h = r.height
-  let d = react_prop_escape(n.style.path)
+  let d = react_prop_escape(vec_node_resolved_path(n, w, h))
   let paints = react_paint_list(n, tokens)
   let vis = paints.visible()
+  // R6：零尺寸 path 节点 viewBox 钳制为 1（不输出 0 0 0 ...）
+  let vb_w = if w > 0.0 { w } else { 1.0 }
+  let vb_h = if h > 0.0 { h } else { 1.0 }
   sb.write_string(
-    "\{pad}<svg viewBox=\"0 0 \{paint_num(w)} \{paint_num(h)}\" preserveAspectRatio=\"none\" style={{position:'absolute',left:0,top:0,width:'100%',height:'100%',overflow:'visible'}}>\n",
+    "\{pad}<svg viewBox=\"0 0 \{paint_num(vb_w)} \{paint_num(vb_h)}\" preserveAspectRatio=\"none\" style={{position:'absolute',left:0,top:0,width:'100%',height:'100%',overflow:'visible'}}>\n",
   )
   write_react_svg_path_defs(sb, n, w, h, vis, tokens, inner)
   for i in 0..<vis.length() {

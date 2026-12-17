@@ -390,13 +390,35 @@ pub fn CollabManager::status(self : CollabManager) -> String {
 ///   fill:<node>:<old>:<new> | radius:<node>:<old>:<new> | font:<node>:<old>:<new>
 ///   text:<node>:<old>:<new> | pos:<node>:<ox>:<nx>:<oy>:<ny>
 ///   size:<node>:<ow>:<nw>:<oh>:<nh> | gap:<node>:<old>:<new>
+///
+/// R2：保留 Option 包装（委托 from_text_strict），任一数值/语法失败返回 None。
 pub fn DesignOp::from_text(spec : String) -> DesignOp? {
+  match DesignOp::from_text_strict(spec) {
+    Ok(op) => Some(op)
+    Err(_) => None
+  }
+}
+
+///|
+/// 严格数值字段解析：非法 token 返回 invalid_number:<field>。
+fn collab_num(raw : String, field : String) -> Result[Double, String] {
+  match vec_number_parse(raw) {
+    Some(v) => Ok(v)
+    None => Err("invalid_number:" + field)
+  }
+}
+
+///|
+/// R2 严格文本规格解析：数值字段左到右首个失败返回 invalid_number:<field>；
+/// 未知 op / 语法形态错误返回 collab_spec_bad_op:<spec>；fill 非法 paint
+/// 同口径（与原 from_text None 语义一致）。
+pub fn DesignOp::from_text_strict(spec : String) -> Result[DesignOp, String] {
   // fill:<node>:<old>:<new>：old/new 都可能含 ':'（linear:/image:），不能
   // 按冒号全切。选第一个「两边都能严格解析」的切分（最短 old）。
   if paint_has_prefix(spec, "fill:") {
     let rest = paint_suffix(spec, 5)
     match rest.find(":") {
-      None => return None
+      None => return Err("collab_spec_bad_op:" + spec)
       Some(ni) => {
         let node = rest[0:ni].to_owned()
         let tail = paint_suffix(rest, ni + 1)
@@ -417,9 +439,9 @@ pub fn DesignOp::from_text(spec : String) -> DesignOp? {
           i = i + 1
         }
         if cut < 0 {
-          return None
+          return Err("collab_spec_bad_op:" + spec)
         }
-        return Some(
+        return Ok(
           OpSetFill(node, tail[0:cut].to_owned(), paint_suffix(tail, cut + 1)),
         )
       }
@@ -431,32 +453,32 @@ pub fn DesignOp::from_text(spec : String) -> DesignOp? {
   }
   let head = match parts.get(0) {
     Some(h) => h.to_string()
-    None => return None
+    None => return Err("collab_spec_bad_op:" + spec)
   }
   match head {
     "insert" =>
       if parts.length() < 3 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(OpInsert(parts[1].to_string(), parts[2].to_string()))
+        Ok(OpInsert(parts[1].to_string(), parts[2].to_string()))
       }
     "delete" =>
       if parts.length() < 2 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(OpDelete(parts[1].to_string()))
+        Ok(OpDelete(parts[1].to_string()))
       }
     "move" =>
       if parts.length() < 3 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(OpMove(parts[1].to_string(), parts[2].to_string()))
+        Ok(OpMove(parts[1].to_string(), parts[2].to_string()))
       }
     "fill" =>
       if parts.length() < 4 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(
+        Ok(
           OpSetFill(
             parts[1].to_string(),
             parts[2].to_string(),
@@ -466,33 +488,35 @@ pub fn DesignOp::from_text(spec : String) -> DesignOp? {
       }
     "radius" =>
       if parts.length() < 4 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(
-          OpSetRadius(
-            parts[1].to_string(),
-            parse_op_double(parts[2]),
-            parse_op_double(parts[3]),
-          ),
-        )
+        match collab_num(parts[2], "radius_old") {
+          Err(e) => Err(e)
+          Ok(old) =>
+            match collab_num(parts[3], "radius_new") {
+              Err(e) => Err(e)
+              Ok(new) => Ok(OpSetRadius(parts[1].to_string(), old, new))
+            }
+        }
       }
     "font" =>
       if parts.length() < 4 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(
-          OpSetFontSize(
-            parts[1].to_string(),
-            parse_op_double(parts[2]),
-            parse_op_double(parts[3]),
-          ),
-        )
+        match collab_num(parts[2], "font_size_old") {
+          Err(e) => Err(e)
+          Ok(old) =>
+            match collab_num(parts[3], "font_size_new") {
+              Err(e) => Err(e)
+              Ok(new) => Ok(OpSetFontSize(parts[1].to_string(), old, new))
+            }
+        }
       }
     "text" =>
       if parts.length() < 4 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(
+        Ok(
           OpSetText(
             parts[1].to_string(),
             parts[2].to_string(),
@@ -502,49 +526,64 @@ pub fn DesignOp::from_text(spec : String) -> DesignOp? {
       }
     "pos" =>
       if parts.length() < 6 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(
-          OpSetPosition(
-            parts[1].to_string(),
-            parse_op_double(parts[2]),
-            parse_op_double(parts[3]),
-            parse_op_double(parts[4]),
-            parse_op_double(parts[5]),
-          ),
-        )
+        match collab_num(parts[2], "x_old") {
+          Err(e) => Err(e)
+          Ok(ox) =>
+            match collab_num(parts[3], "x_new") {
+              Err(e) => Err(e)
+              Ok(nx) =>
+                match collab_num(parts[4], "y_old") {
+                  Err(e) => Err(e)
+                  Ok(oy) =>
+                    match collab_num(parts[5], "y_new") {
+                      Err(e) => Err(e)
+                      Ok(ny) =>
+                        Ok(OpSetPosition(parts[1].to_string(), ox, nx, oy, ny))
+                    }
+                }
+            }
+        }
       }
     "size" =>
       if parts.length() < 6 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(
-          OpSetSize(
-            parts[1].to_string(),
-            parse_op_double(parts[2]),
-            parse_op_double(parts[3]),
-            parse_op_double(parts[4]),
-            parse_op_double(parts[5]),
-          ),
-        )
+        match collab_num(parts[2], "w_old") {
+          Err(e) => Err(e)
+          Ok(ow) =>
+            match collab_num(parts[3], "w_new") {
+              Err(e) => Err(e)
+              Ok(nw) =>
+                match collab_num(parts[4], "h_old") {
+                  Err(e) => Err(e)
+                  Ok(oh) =>
+                    match collab_num(parts[5], "h_new") {
+                      Err(e) => Err(e)
+                      Ok(nh) =>
+                        Ok(OpSetSize(parts[1].to_string(), ow, nw, oh, nh))
+                    }
+                }
+            }
+        }
       }
     "gap" =>
       if parts.length() < 4 {
-        None
+        Err("collab_spec_bad_op:" + spec)
       } else {
-        Some(
-          OpSetGap(
-            parts[1].to_string(),
-            parse_op_double(parts[2]),
-            parse_op_double(parts[3]),
-          ),
-        )
+        match collab_num(parts[2], "gap_old") {
+          Err(e) => Err(e)
+          Ok(old) =>
+            match collab_num(parts[3], "gap_new") {
+              Err(e) => Err(e)
+              Ok(new) => Ok(OpSetGap(parts[1].to_string(), old, new))
+            }
+        }
       }
-    _ => None
+    _ => Err("collab_spec_bad_op:" + spec)
   }
 }
-
-///|
 
 ///|
 /// 合并请求规格（CLI `collab-merge` / MCP `collab_merge` 共用）：
@@ -570,6 +609,7 @@ pub fn merge_sessions_from_spec(spec : String) -> String {
   }
   let sessions : Array[AgentSession] = []
   let mut bad = ""
+  let mut bad_error = ""
   for i = 1; i < words.length(); i = i + 1 {
     let c = words[i]
     let eq = match c.find("=") {
@@ -592,14 +632,21 @@ pub fn merge_sessions_from_spec(spec : String) -> String {
       if o == "" {
         continue
       }
-      match DesignOp::from_text(o) {
-        Some(op) => s.add_op(op)
-        None => if bad == "" { bad = o }
+      match DesignOp::from_text_strict(o) {
+        Ok(op) => s.add_op(op)
+        Err(e) =>
+          if bad == "" {
+            bad = o
+            bad_error = e
+          }
       }
     }
     sessions.push(s)
   }
   if bad != "" {
+    if bad_error.has_prefix("invalid_number:") {
+      return "{\"ok\":false,\"error\":\"\{bad_error}\"}"
+    }
     return "{\"ok\":false,\"error\":\"collab_spec_bad_op:\{json_escape(bad)}\"}"
   }
   if sessions.length() < 2 {

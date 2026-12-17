@@ -1563,11 +1563,27 @@ pub fn vector_issues(doc : Document, layout : SolvedLayout) -> Array[VectorIssue
               })
             }
           None => {
-            // 控制点 bbox 对节点 solved 矩形比较；容差 stroke_width/2+1。
+            // R6：有 path_frame 时按 authored frame 比较，否则按 solved rect；
+            // 容差 stroke_width/2+1。零尺寸 legacy path → frame≤0 → out_of_frame。
             match layout.rect_of(id) {
-              Some(r) =>
-                if
-                  vec_path_out_of_frame(d, r.width, r.height, n.style.stroke_width) {
+              Some(r) => {
+                let fw = match n.style.path_frame_w {
+                  f =>
+                    if !f.is_nan() && !f.is_inf() && f > 0.0 {
+                      f
+                    } else {
+                      r.width
+                    }
+                }
+                let fh = match n.style.path_frame_h {
+                  f =>
+                    if !f.is_nan() && !f.is_inf() && f > 0.0 {
+                      f
+                    } else {
+                      r.height
+                    }
+                }
+                if vec_path_out_of_frame(d, fw, fh, n.style.stroke_width) {
                   issues.push({
                     rule: "vector_path_out_of_frame",
                     severity: "warning",
@@ -1575,6 +1591,7 @@ pub fn vector_issues(doc : Document, layout : SolvedLayout) -> Array[VectorIssue
                     detail: "control_bbox",
                   })
                 }
+              }
               None =>
                 issues.push({
                   rule: "vector_path_frame_unknown",

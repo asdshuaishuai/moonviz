@@ -616,27 +616,54 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
       if parts.length() < 2 {
         cli_err("usage: create <name> [width] [height]")
       } else {
-        let w = if parts.length() >= 3 { parse_d(parts[2]) } else { 390.0 }
-        let h = if parts.length() >= 4 { parse_d(parts[3]) } else { 844.0 }
-        let name = parts[1]
-        let id = p.create_artboard(name~, width=w, height=h)
-        "{\"ok\":true,\"artboard\":\"\{id}\",\"w\":\{w},\"h\":\{h}}"
+        let wr = if parts.length() >= 3 {
+          cli_num(parts[2], "width")
+        } else {
+          Ok(390.0)
+        }
+        let hr = if parts.length() >= 4 {
+          cli_num(parts[3], "height")
+        } else {
+          Ok(844.0)
+        }
+        match (wr, hr) {
+          (Err(e), _) => cli_err(e)
+          (_, Err(e)) => cli_err(e)
+          (Ok(w), Ok(h)) => {
+            let name = parts[1]
+            let id = p.create_artboard(name~, width=w, height=h)
+            "{\"ok\":true,\"artboard\":\"\{id}\",\"w\":\{w},\"h\":\{h}}"
+          }
+        }
       }
     "template" =>
       if parts.length() < 3 {
         cli_err("usage: template <template_id> <name> [width] [height]")
       } else {
-        let w = if parts.length() >= 4 { parse_d(parts[3]) } else { 0.0 }
-        let h = if parts.length() >= 5 { parse_d(parts[4]) } else { 0.0 }
-        match
-          p.apply_template(
-            template_id=parts[1],
-            name=parts[2],
-            width=w,
-            height=h,
-          ) {
-          Ok(id) => "{\"ok\":true,\"artboard\":\"\{id}\"}"
-          Err(e) => cli_err(e)
+        let wr = if parts.length() >= 4 {
+          cli_num(parts[3], "width")
+        } else {
+          Ok(0.0)
+        }
+        let hr = if parts.length() >= 5 {
+          cli_num(parts[4], "height")
+        } else {
+          Ok(0.0)
+        }
+        match (wr, hr) {
+          (Err(e), _) => cli_err(e)
+          (_, Err(e)) => cli_err(e)
+          (Ok(w), Ok(h)) =>
+            match
+              p.apply_template(
+                template_id=parts[1],
+                name=parts[2],
+                width=w,
+                height=h,
+              ) {
+              Ok(id) => "{\"ok\":true,\"artboard\":\"\{id}\"}"
+              Err(e) => cli_err(e)
+            }
         }
       }
     "place" =>
@@ -1000,15 +1027,23 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
       if parts.length() < 5 {
         cli_err("usage: move <artboard> <node_id> <x> <y>")
       } else {
-        match
-          p.move_node(
-            artboard=parts[1],
-            node_id=parts[2],
-            x=parse_d(parts[3]),
-            y=parse_d(parts[4]),
-          ) {
-          Ok(json) => json
+        match cli_num(parts[3], "x") {
           Err(e) => cli_err(e)
+          Ok(x) =>
+            match cli_num(parts[4], "y") {
+              Err(e) => cli_err(e)
+              Ok(y) =>
+                match
+                  p.move_node(
+                    artboard=parts[1],
+                    node_id=parts[2],
+                    x~,
+                    y~,
+                  ) {
+                  Ok(json) => json
+                  Err(e) => cli_err(e)
+                }
+            }
         }
       }
     "update" =>
@@ -1211,18 +1246,31 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
       if parts.length() < 4 {
         cli_err("usage: copy <artboard> <src> <new_id> [dx] [dy]")
       } else {
-        let dx = if parts.length() >= 5 { parse_d(parts[4]) } else { 24.0 }
-        let dy = if parts.length() >= 6 { parse_d(parts[5]) } else { 24.0 }
-        match
-          p.copy_node(
-            artboard=parts[1],
-            node_id=parts[2],
-            new_id=parts[3],
-            dx~,
-            dy~,
-          ) {
-          Ok(json) => json
-          Err(e) => cli_err(e)
+        let dxr = if parts.length() >= 5 {
+          cli_num(parts[4], "dx")
+        } else {
+          Ok(24.0)
+        }
+        let dyr = if parts.length() >= 6 {
+          cli_num(parts[5], "dy")
+        } else {
+          Ok(24.0)
+        }
+        match (dxr, dyr) {
+          (Err(e), _) => cli_err(e)
+          (_, Err(e)) => cli_err(e)
+          (Ok(dx), Ok(dy)) =>
+            match
+              p.copy_node(
+                artboard=parts[1],
+                node_id=parts[2],
+                new_id=parts[3],
+                dx~,
+                dy~,
+              ) {
+              Ok(json) => json
+              Err(e) => cli_err(e)
+            }
         }
       }
     "resize-canvas" =>
@@ -1230,14 +1278,17 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
       if parts.length() < 4 {
         cli_err("usage: resize-canvas <artboard> <width> <height>")
       } else {
-        match
-          p.resize_canvas(
-            artboard=parts[1],
-            width=parse_d(parts[2]),
-            height=parse_d(parts[3]),
-          ) {
-          Ok(json) => json
+        match cli_num(parts[2], "width") {
           Err(e) => cli_err(e)
+          Ok(width) =>
+            match cli_num(parts[3], "height") {
+              Err(e) => cli_err(e)
+              Ok(height) =>
+                match p.resize_canvas(artboard=parts[1], width~, height~) {
+                  Ok(json) => json
+                  Err(e) => cli_err(e)
+                }
+            }
         }
       }
     "reorder" =>
@@ -1286,20 +1337,26 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
       if parts.length() < 4 {
         cli_err("usage: tap <artboard> <x> <y>")
       } else {
-        match @core.MoonVizRT::create(p, initial_artboard=parts[1]) {
+        match cli_num(parts[2], "x") {
           Err(e) => cli_err(e)
-          Ok(rt) => {
-            let changes = rt.handle_event(
-              @core.TapEvent(parse_d(parts[2]), parse_d(parts[3])),
-            )
-            let items : Array[String] = []
-            for c in changes.iter() {
-              let d = c.describe()
-              let (typ, val) = split_change(d)
-              items.push("{\"type\":\"\{typ}\",\"value\":\"\{val}\"}")
+          Ok(tx) =>
+            match cli_num(parts[3], "y") {
+              Err(e) => cli_err(e)
+              Ok(ty) =>
+                match @core.MoonVizRT::create(p, initial_artboard=parts[1]) {
+                  Err(e) => cli_err(e)
+                  Ok(rt) => {
+                    let changes = rt.handle_event(@core.TapEvent(tx, ty))
+                    let items : Array[String] = []
+                    for c in changes.iter() {
+                      let d = c.describe()
+                      let (typ, val) = split_change(d)
+                      items.push("{\"type\":\"\{typ}\",\"value\":\"\{val}\"}")
+                    }
+                    "{\"ok\":true,\"artboard\":\"\{parts[1]}\",\"changes\":[\{join_arr(items)}]}"
+                  }
+                }
             }
-            "{\"ok\":true,\"artboard\":\"\{parts[1]}\",\"changes\":[\{join_arr(items)}]}"
-          }
         }
       }
     "export-artifact" => p.export_artifact(agent_id="cli")
@@ -1365,16 +1422,27 @@ pub fn cli_exec(p : @core.Project, line : String) -> String {
           } else {
             let k = parts[i][0:eq].to_owned()
             let v = @decl.unescape_value(parts[i][eq + 1:].to_owned())
-            let d = parse_d(v)
             match k {
               "fill" => fill = Some(v)
               "text_color" => text_color = Some(v)
               "stroke" => stroke = Some(v)
               "text" => text = Some(v)
               "name" => nm = Some(v)
-              "radius" => radius = Some(d)
-              "font_size" => font_size = Some(d)
-              "gap" => gap = Some(d)
+              "radius" =>
+                match cli_num(v, "radius") {
+                  Ok(d) => radius = Some(d)
+                  Err(e) => bad = e
+                }
+              "font_size" =>
+                match cli_num(v, "font_size") {
+                  Ok(d) => font_size = Some(d)
+                  Err(e) => bad = e
+                }
+              "gap" =>
+                match cli_num(v, "gap") {
+                  Ok(d) => gap = Some(d)
+                  Err(e) => bad = e
+                }
               _ => ()
             }
           }
@@ -1519,8 +1587,13 @@ fn index_of_str(s : String, sub : String) -> Int32 {
 }
 
 ///|
-fn parse_d(s : String) -> Double {
-  @core.parse_op_double(s)
+/// R2：用户面数值参数的严格整串解析（委托 @core.vec_number_parse）：
+/// 非法 token 直接返回 CLI 错误信封 invalid_number:<field>，不触碰项目。
+fn cli_num(s : String, field : String) -> Result[Double, String] {
+  match @core.vec_number_parse(s) {
+    Some(v) => Ok(v)
+    None => Err("invalid_number:" + field)
+  }
 }
 
 ///|

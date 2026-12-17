@@ -660,6 +660,7 @@ pub fn parse_state_markers(name : String) -> Array[(String, NodePatch)]? {
 
 ///|
 /// 紧凑规格 "k=v,k=v" → NodePatch（与 patch_to_spec 对称）。
+/// 数值键经 vec_number_parse 严格整串解析；非法 token 忽略该字段（不落前缀值）。
 fn spec_to_patch(spec : String) -> NodePatch {
   let mut fill : String? = None
   let mut text_color : String? = None
@@ -680,9 +681,21 @@ fn spec_to_patch(spec : String) -> NodePatch {
           "text_color" => text_color = Some(v)
           "stroke" => stroke = Some(v)
           "text" => text = Some(v)
-          "radius" => radius = Some(parse_double(v))
-          "font_size" => font_size = Some(parse_double(v))
-          "gap" => gap = Some(parse_double(v))
+          "radius" =>
+            match vec_number_parse(v) {
+              Some(x) => radius = Some(x)
+              None => ()
+            }
+          "font_size" =>
+            match vec_number_parse(v) {
+              Some(x) => font_size = Some(x)
+              None => ()
+            }
+          "gap" =>
+            match vec_number_parse(v) {
+              Some(x) => gap = Some(x)
+              None => ()
+            }
           _ => ()
         }
       }
@@ -1084,11 +1097,10 @@ pub fn trigger_from_spec(spec : String) -> Trigger? {
           let head = spec[0:i].to_owned()
           let rest = spec[i + 1:spec.length()].to_owned()
           if head == "long_press" && rest != "" {
-            let sec = parse_double(rest)
-            if sec > 0.0 {
-              Some(LongPress(sec))
-            } else {
-              None
+            // 严格整串十进制：`long_press:0.8x` 不得前缀解析成 0.8
+            match vec_number_parse(rest) {
+              Some(sec) => if sec > 0.0 { Some(LongPress(sec)) } else { None }
+              None => None
             }
           } else {
             None

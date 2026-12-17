@@ -91,15 +91,16 @@ test "login visual declaration" {
 
 ### 节点属性表（矢量路径相关）
 
-`NodeStyle` 的路径属性与声明面。**v1 只实现 `path`**；其余字段是 R6 的边界
-（见 [15-vector-standard.md](15-vector-standard.md) §0/§11.1），不得依赖。
+`NodeStyle` 的路径属性与声明面（v1 已全部落地；规范见
+[15-vector-standard.md](15-vector-standard.md) §0/§9）。
 
 | 属性 | 类型 | 声明面 | v1 状态 |
 |---|---|---|---|
-| `path` | String（SVG path data 子集，节点局部像素） | `update path=`；canonical 输出 `path="…"` | **已实现**；仅 `kind=Rect`；空串/`none` 清除；严格校验原子失败 |
-| `path_frame_w` / `path_frame_h` | Double | 计划中的 `path_frame_w=` / `path_frame_h=` | **边界**（字段不存在）；当前读时按节点当前 `w/h` 解释 authored path |
-| `sketch_oid` | String（原始 `do_objectID`，未 sanitize） | 计划中的 `sketch_oid=` | **边界**（字段不存在）；补丁仍按 `sanitize_id("sk_"+oid)` 反查 |
-| `source_class` | String（rectangle/oval/shapePath/shapeGroup/text/image/group） | 计划中的 `source_class=` | **边界**（字段不存在）；Sketch 导出无法识别 oval 来源 |
+| `path` | String（SVG path data 子集，节点局部像素） | `update path=` / `place ... path=`；canonical 输出 `path="…"`（仅 Rect，非 Rect 抑制；`path="none"` 视作清空归一为空串） | **已实现**；仅 `kind=Rect`；空串/`none` 清除；严格校验原子失败；写入时记录 `path_frame_w/h` 并清空 `path_error` |
+| `path_frame_w` / `path_frame_h` | Double | `generic_node(path_frame_w=…, path_frame_h=…)`；canonical 仅 path 节点且非 0 时输出 | **已实现**；authored path 坐标系（写入时最终 Fixed 尺寸；0/0 = 未知/legacy，读时按 target 不缩放）；非 path 节点恒为 0/0；编辑/清空重置 |
+| `sketch_oid` | String（原始 `do_objectID`，未 sanitize） | `generic_node(sketch_oid=…)`；canonical 仅非空时输出 | **已实现**；原稿层写入（克隆节点为空串）；Sketch 导出优先用作 `do_objectID`（账本保证唯一，冲突回落派生 UUID）；补丁按 raw oid 匹配 |
+| `source_class` | String（rectangle/oval/shapePath/shapeGroup/text/image/group） | `generic_node(source_class=…)`；canonical 仅非空时输出 | **已实现**；原稿层写入（克隆节点为空串）；Sketch 导出识别 `oval` 来源并在 `w≠h` 导出 shapePath 时上报 `sketch_oval_as_shape_path` |
+| `path_error` | String（`vec_path_validate` 错误码；`""` = 无债务） | `generic_node(path_error=…)`；canonical 仅 path 节点且非空时输出；JSON `to_json`/query 仅 Rect 输出 | **已实现**；**仅 Rect 持久化**（非 Rect 恒为 `""`）；lenient 载入写入非法 Rect path 错误，编辑清空或合法写入重置为 `""`；`path="none"` 视作清空（同时清空 `path_error` 与 `path_frame_*`） |
 
 ## 视觉渲染链路
 

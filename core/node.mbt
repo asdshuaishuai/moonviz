@@ -93,6 +93,16 @@ pub(all) struct NodeStyle {
   /// 自由路径（SVG path data，节点局部像素坐标；"" = 非路径节点）。
   /// Rect 携带 path 时渲染/导出为矢量轮廓而不是矩形（Sketch shapePath 导入）。
   path : String
+  /// R6：authored path 的坐标系（写入 path 时假定的 w × h）；0/0 = 未知
+  /// （legacy：frame 取节点当前尺寸，不缩放）。非 path 节点恒为 0/0。
+  path_frame_w : Double
+  path_frame_h : Double
+  /// R12/Sketch provenance：原始 do_objectID（未 sanitize；"" = 非 Sketch 来源）。
+  sketch_oid : String
+  /// R12/Sketch provenance：来源图层类（shapePath/oval/rectangle/...；"" = 未知）。
+  source_class : String
+  /// R4：lenient 载入的 Rect path 诊断（vec_path_validate 错误码；"" = 无债务）。
+  path_error : String
 }
 
 ///|
@@ -119,6 +129,11 @@ pub fn NodeStyle::default() -> NodeStyle {
     visible: true,
     motion: "",
     path: "",
+    path_frame_w: 0.0,
+    path_frame_h: 0.0,
+    sketch_oid: "",
+    source_class: "",
+    path_error: "",
   }
 }
 

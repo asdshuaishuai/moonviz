@@ -434,3 +434,60 @@ test "canonical 往返：path 样式保留且未设置时不输出" {
     None => abort("plain missing")
   }
 }
+
+///|
+/// R6：generated generic_node 形状静态调用编译（白盒无别名版本）。
+test "R6: generated generic_node 形状静态调用编译（白盒）" {
+  let n = generic_node(
+    id="s2",
+    component="rect",
+    kind="rect",
+    width=fixed(20.0),
+    height=fixed(10.0),
+    path_frame_w=20.0,
+    path_frame_h=10.0,
+    sketch_oid="OID2",
+    source_class="oval",
+    path_error="",
+  )
+  assert_eq(n.style.path_frame_w, 20.0)
+  assert_eq(n.style.path_frame_h, 10.0)
+  assert_eq(n.style.sketch_oid, "OID2")
+  assert_eq(n.style.source_class, "oval")
+  assert_eq(n.style.path_error, "")
+}
+
+///|
+/// R4: 非 Rect 节点 canonical 抑制 path 且 none 归一为空。
+test "R4: 非 Rect 节点 canonical 抑制 path 且 none 归一为空" {
+  let page = prototype(name="supp", width=200.0, height=200.0)
+  page.add(
+    generic_node(
+      id="txt",
+      component="text",
+      kind="text",
+      width=fixed(50.0),
+      height=fixed(20.0),
+      text="hi",
+      path="M 0 0 L 10 0",
+    ),
+  )
+  page.add(
+    generic_node(
+      id="rn",
+      component="rect",
+      kind="rect",
+      width=fixed(50.0),
+      height=fixed(20.0),
+      path="none",
+    ),
+  )
+  let text = page.to_decl_text()
+  let txt_pos = match text.find("id=\"txt\"") {
+    Some(i) => i
+    None => abort("txt 缺失")
+  }
+  let txt_tail = text[txt_pos:text.length()].to_owned()
+  assert_false(txt_tail.contains("path="), msg=txt_tail)
+  assert_false(text.contains("path=\"none\""), msg=text)
+}

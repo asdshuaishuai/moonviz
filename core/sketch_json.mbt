@@ -849,6 +849,79 @@ pub fn sketch_uuid(seed : String) -> String {
 }
 
 ///|
+/// R12：导出/补丁归档 do_objectID 唯一性账本。内部桶数组按引用共享：
+/// 跨递归调用、跨画板共享已占用 oid 集合。`sketch_export` 与
+/// `sketch_patch_export` 的物化路径（`sk_export_node` / `sk_export_artboard`）
+/// 都经它申领：raw `sketch_oid` 仅首个持有者可用，后续节点回落派生 UUID。
+priv struct SkOidLedger {
+  buckets : Array[Array[String]]
+}
+
+///|
+fn SkOidLedger::new() -> SkOidLedger {
+  let buckets : Array[Array[String]] = []
+  let mut i = 0
+  while i < 256 {
+    buckets.push([])
+    i = i + 1
+  }
+  { buckets }
+}
+
+///|
+fn sk_ledger_bucket(oid : String) -> Int {
+  (sk_fnv32(oid) & 0xff).to_int()
+}
+
+///|
+fn SkOidLedger::has(self : SkOidLedger, oid : String) -> Bool {
+  let b = self.buckets[sk_ledger_bucket(oid)]
+  for x in b.iter() {
+    if x == oid {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn SkOidLedger::add(self : SkOidLedger, oid : String) -> Unit {
+  if oid == "" || self.has(oid) {
+    return
+  }
+  self.buckets[sk_ledger_bucket(oid)].push(oid)
+}
+
+///|
+/// 申领 oid：空串或已占用返回 false；否则登记并返回 true。
+fn SkOidLedger::claim(self : SkOidLedger, oid : String) -> Bool {
+  if oid == "" || self.has(oid) {
+    return false
+  }
+  self.add(oid)
+  true
+}
+
+///|
+/// 登记派生 UUID（`sketch_uuid(seed)`）；若与已占用 oid 冲突，追加
+/// `-<n>` 确定性后缀直到唯一。无冲突时严格返回 `sketch_uuid(seed)`。
+fn sk_ledger_derive_uuid(ledger : SkOidLedger, seed : String) -> String {
+  let base = sketch_uuid(seed)
+  if ledger.claim(base) {
+    return base
+  }
+  let mut i = 1
+  while true {
+    let cand = base + "-" + i.to_string()
+    if ledger.claim(cand) {
+      return cand
+    }
+    i = i + 1
+  }
+  base
+}
+
+///|
 /// data URL → (bytes, extension)；非法/非 base64 返回 None。
 fn sk_data_url(text : String) -> (Bytes, String)? {
   if !text.starts_with("data:") {

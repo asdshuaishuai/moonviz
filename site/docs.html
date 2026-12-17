@@ -132,18 +132,18 @@ validate-mbt-b64 &lt;base64(mbt)&gt;
 <tr><td><code>spec-extract doc=&lt;b64(设计文档)&gt;</code></td><td>预览设计规范提取：返回从设计文档解析出的 spec JSON（palette/typography/radius/motion/touch），缺口随信封上报——先看提取结果再决定是否 generate-doc</td></tr>
 <tr><td><code>comply &lt;ab&gt;</code></td><td><b>design_compliance 六项机械校验</b>（0.2）：color / type / radius / motion / device / layout——配色、字号、圆角、交互节拍、设备闸（触控/字号/安全区/2in1 分栏）与递归布局审计必须<b>完全遵守</b>规范；layout 含 §1.11 画板尺寸一致性 hard 底线（同设备类/同形态页面必须同尺寸）</td></tr>
 <tr><td><code>artboard-consistency</code></td><td>画板尺寸一致性报告：按设备类 + 形态/方向分组，组内出现第二个 <code>(width,height)</code> 即 <code>artboard_size_inconsistent</code> hard；模态/sheet/浮层/组件预览板例外</td></tr>
-<tr><td><code>sketch-import-b64 &lt;b64&gt;</code></td><td>导入 <code>.sketch</code>（v123 基线）到会话：artboard/group/text/rect/oval/bitmap/tap flow → Project；symbol 实例按跨页 master 展开（实例 scale/路径感知 override（文本/图片/显隐/颜色/文本样式/图层样式/嵌套 swap）/背景，循环/深度/预算守卫，定义点嵌套实例保持静态）；并识别 <code>design_spec</code> 草案（背景/主色/卡面/文字色/字号/圆角）、<code>spec_gaps</code>、入口板（<code>entry_board</code>，来自 <code>isFlowHome</code>）与只读组件候选（app_bar/tab_bar/button/text_input/card/list_item）和状态候选（pressed/disabled/hover/active）；ZIP 限额/路径穿越拒绝；库符号/Smart Layout 动态语义/角向·噪声渐变/pattern transform/约束进 <code>lossy</code>；fills[]（多填充/N-stop 渐变/图片/每层 alpha·blend/disabled）完整往返</td></tr>
+<tr><td><code>sketch-import-b64 &lt;b64&gt;</code></td><td>导入 <code>.sketch</code>（v123 基线）到会话：artboard/group/text/rect/oval/bitmap/tap flow → Project；symbol 实例按跨页 master 展开（实例 scale/路径感知 override（文本/图片/显隐/颜色/文本样式/图层样式/嵌套 swap）/背景，循环/深度/预算守卫，定义点嵌套实例保持静态）；并识别 <code>design_spec</code> 草案（背景/主色/卡面/文字色/字号/圆角）、<code>spec_gaps</code>、入口板（<code>entry_board</code>，来自 <code>isFlowHome</code>）与只读组件候选（app_bar/tab_bar/button/text_input/card/list_item）和状态候选（pressed/disabled/hover/active）；ZIP 限额/路径穿越拒绝；库符号/Smart Layout 动态语义/角向·噪声渐变/pattern transform/约束进 <code>lossy</code>；fills[]（多填充/N-stop 渐变/图片/每层 alpha·blend/disabled）完整往返；矢量 provenance 持久化（原稿层 <code>sketch_oid</code>/<code>source_class</code>，path 节点 <code>path_frame_w/h</code>，克隆节点不带），重复 <code>do_objectID</code> 上报 <code>sketch_duplicate_oid</code></td></tr>
 <tr><td><code>sketch-inspect-b64 &lt;b64&gt;</code></td><td>只识别不落项目：板/节点/文本/图片/设备类候选 + <code>design_spec</code>/<code>spec_gaps</code>/<code>entry_board</code> + warnings/lossy（空集为 <code>[]</code>）</td></tr>
-<tr><td><code>sketch-export-b64 [board]</code></td><td>当前项目重新生成确定性 <code>.sketch</code> ZIP（稳定 UUID/条目序），返回 base64 与导出摘要；可选 <code>board</code> 写成 <code>isFlowHome</code>（缺省推断原型根）</td></tr>
-<tr><td><code>sketch-patch-b64 &lt;b64&gt; [board]</code></td><td>以原稿为底补丁回写：映射层更新/新增/删除，未知 JSON 字段（userInfo/插件数据）保留；未编辑的展开实例保留 symbolInstance；仅当子层被编辑/增删（签名变化）才扁平化为普通 group（<code>sketch_symbol_detached</code>），未展开实例原样保留；可选 <code>board</code> 显式改写 <code>isFlowHome</code>（缺省保留原稿）；返回 base64 与 updated/added/removed/entry_board 摘要</td></tr>
+<tr><td><code>sketch-export-b64 [board]</code></td><td>当前项目重新生成确定性 <code>.sketch</code> ZIP（稳定 UUID/条目序），返回 base64 与导出摘要；raw <code>sketch_oid</code> 经共享账本保持归档内 <code>do_objectID</code> 唯一（两轮导出/重导入 oid 多重集相等），points 消费 resolved path，<code>w≠h</code> oval 来源导出 shapePath 上报 <code>sketch_oval_as_shape_path</code>；可选 <code>board</code> 写成 <code>isFlowHome</code>（缺省推断原型根）</td></tr>
+<tr><td><code>sketch-patch-b64 &lt;b64&gt; [board]</code></td><td>以原稿为底补丁回写：映射层更新/新增/删除，未知 JSON 字段（userInfo/插件数据）保留；按 raw <code>sketch_oid</code> 匹配（重复 oid 保持确定性分配顺序），物化新层经账本避免 <code>do_objectID</code> 重复；path 点集按 resolved path 重算并消费 <code>path_frame_w/h</code>；未编辑的展开实例保留 symbolInstance；仅当子层被编辑/增删（签名变化）才扁平化为普通 group（<code>sketch_symbol_detached</code>），未展开实例原样保留；可选 <code>board</code> 显式改写 <code>isFlowHome</code>（缺省保留原稿）；返回 base64 与 updated/added/removed/entry_board 摘要</td></tr>
 <tr><td><code>platform-standards</code></td><td>输出统一设备类档案 JSON（五类 + 2in1 尺寸类/分栏规则），与 <code>docs/platform-profiles.json</code> 逐值对齐（CI 门）</td></tr>
 <tr><td><code>autofill &lt;artboard&gt;</code></td><td>一键补缺：物化 infer_missing 报告为真实节点（幂等），auto_fix 清偿布局</td></tr>
 <tr><td><code>ops-batch-b64 &lt;b64&gt;</code></td><td>多条 op 一次提交（换行分隔 base64，≤64；遇错即停回传断点索引）</td></tr>
 <tr><td><code>create &lt;name&gt; &lt;w&gt; &lt;h&gt;</code></td><td>新建空白画板</td></tr>
 <tr><td><code>duplicate &lt;src&gt; &lt;newName&gt;</code></td><td>复制画板</td></tr>
 <tr><td><code>delete-artboard &lt;id&gt;</code></td><td>删除画板（至少保留一个，引擎侧校验）</td></tr>
-<tr><td><code>update &lt;artboard&gt; &lt;node&gt; k=v …</code></td><td>更新节点属性（text/fill/x/y/w/h/radius/opacity/tracking…；字符串用 JSON 引号）</td></tr>
-<tr><td><code>place &lt;ab&gt; &lt;comp&gt; &lt;id&gt; [variant|-] [x] [y] [w] [h] [k=v…]</code></td><td>放置组件实例，一步指定最终尺寸（门在最终 bbox 评估）</td></tr>
+<tr><td><code>update &lt;artboard&gt; &lt;node&gt; k=v …</code></td><td>更新节点属性（text/fill/x/y/w/h/radius/opacity/tracking/path…；字符串用 JSON 引号）；数值键严格整串（<code>invalid_number:&lt;field&gt;</code>）；<code>path=</code> 仅 Rect、严格校验原子失败，写后记录 <code>path_frame_w/h</code>，后续 w/h 变更不改写 authored path（读时 resolved 缩放）</td></tr>
+<tr><td><code>place &lt;ab&gt; &lt;comp&gt; &lt;id&gt; [variant|-] [x] [y] [w] [h] [k=v…]</code></td><td>放置组件实例，一步指定最终尺寸（门在最终 bbox 评估）；事务化：全部 k=v（含 <code>path=</code>）先在副本校验（<code>place_unknown_key:</code> 未知键、位置槽 <code>place_invalid_arg:</code> 严格十进制）再一次提交，失败零变更不插节点；成功写 path 记录 <code>path_frame_w/h</code></td></tr>
 <tr><td><code>move &lt;artboard&gt; &lt;node&gt; &lt;x&gt; &lt;y&gt;</code></td><td>移动节点</td></tr>
 <tr><td><code>copy &lt;artboard&gt; &lt;node&gt; &lt;newId&gt; &lt;dx&gt; &lt;dy&gt;</code></td><td>复制节点</td></tr>
 <tr><td><code>flip &lt;artboard&gt; &lt;node&gt; h|v|both|none</code></td><td>翻转</td></tr>
@@ -303,7 +303,7 @@ moon build --release --target wasm wasm      # 标准 MVP → _build/wasm/releas
 <tr><td><code>generate</code></td><td>生成</td><td>生成式 UI 入口（执行策略第一级）：一句话意图 → 引擎选语义模板 + 规范自愈，返回报告（autofix/missing/score）——优先于逐节点摆放；<b>spec 参数必带</b>（design spec JSON，issue #24），缺省回 design_spec_required + 草案</td></tr>
 <tr><td><code>batch_apply</code></td><td>生成</td><td>生成式执行第二级：多条 session op 一次调用（换行分隔 base64，≤64），按序执行、遇错即停并返回索引</td></tr>
 <tr><td><code>generate_spec</code> / <code>generate_responsive</code></td><td>生成</td><td>开发移交标注 / 响应式断点变体</td></tr>
-<tr><td><code>place_component</code></td><td>结构</td><td>放置组件实例（variant/x/y/w/h/args——w/h 一步最终尺寸，门在最终 bbox 评估）</td></tr>
+<tr><td><code>place_component</code></td><td>结构</td><td>放置组件实例（variant/x/y/w/h/args——w/h 一步最终尺寸，门在最终 bbox 评估）；事务化校验（path 失败不插入、文档零变更），数值参数严格十进制</td></tr>
 <tr><td><code>update_node</code> / <code>move_node</code></td><td>节点编辑</td><td>修改任意节点属性（30+ 键，含 align/italic/dash/visible/layout/name）</td></tr>
 <tr><td><code>group_nodes</code> / <code>ungroup_node</code> / <code>align_nodes</code></td><td>结构</td><td>打组 / 解组 / 多节点对齐</td></tr>
 <tr><td><code>resize_canvas</code> / <code>restyle_component</code></td><td>结构</td><td>画板缩放（约束重排）/ 主组件样式传播</td></tr>
@@ -360,7 +360,7 @@ ddpView.app/Contents/MacOS/DDPView --selftest &lt;file.ddp&gt; [&lt;pwd&gt;]   #
 <tr><td><b>SVG</b></td><td><code>core/svg.mbt</code> 字符串构建</td><td>系统字体栈、e1–e3 阴影令牌、paint 栈（多填充/N-stop linear·radial 渐变/图片填充/per-paint alpha·blend）、多行文本基线公式；Studio/查看器/WASM SDK 共用</td></tr>
 <tr><td><b>PNG</b></td><td><code>playground/render2+png+deflate</code> 自研软光栅</td><td>2x 超采样抗锯齿、圆角扫描线、5×7 位图字体、fixed-Huffman DEFLATE（产物小 5–20 倍），零图像库</td></tr>
 <tr><td><b>终端</b></td><td><code>playground/canvas.mbt</code></td><td>ANSI 真彩字符栅格、相机平移缩放、pick_at 命中支持拖拽编辑</td></tr>
-<tr><td><b>RenderPlan</b></td><td><code>core/runtime.mbt</code></td><td>后端无关显示列表 + 事件协议，宿主只实现解释器</td></tr>
+<tr><td><b>RenderPlan</b></td><td><code>core/runtime.mbt</code></td><td>后端无关显示列表 + 事件协议，宿主只实现解释器；<code>render_plan_report()</code> 返回 <code>RenderPlanReport{plan,unsupported,protocol}</code>（protocol <code>render_plan_report:v1</code>，path 节点见 <code>render_plan_unsupported:&lt;node_id&gt;</code>，空集 <code>[]</code>，<code>to_json</code> 规范输出）</td></tr>
 </table>
 <h3>二进制分发与工具链风险</h3>
 <p>预编译二进制（CLI 1.26MB / MCP 1.10MB）<b>自包含、仅链系统 libc</b>——moon 工具链只存在于编译时。MCP 走 <code>npx moonviz-mcp</code> 平台包；Node SDK 安装 <code>moonviz-bin-&lt;platform&gt;</code> 后自动发现预编译 CLI（或 <code>MOONVIZ_CLI_BIN</code>），全程零工具链。CI 与 Pages 构建使用 latest 工具链（历史锁定版本目录会从下载 CDN 下架），每次构建以全量 `moon test` + CLI/MCP 冒烟挡板验证；已发布产物永久冻结不受影响。平台 tarball 同时归档于 GitHub Releases（engine-v* tag）——分发不依赖 npm 单渠道。</p>
@@ -508,7 +508,7 @@ echo '{"operation":"decrypt","ddp_b64":"…","password":"p@ss"}' | ddp_codec
 <tr><td>12</td><td><code>generative-ui</code></td><td><b>生成式 UI 与 Agent 执行策略</b>（管线 / 报告驱动闭环 / 组合意图 / 接入面矩阵 / 不变量）</td></tr>
 <tr><td>13</td><td><code>platform-standards</code></td><td>五类设备标准与平台适配</td></tr>
 <tr><td>14</td><td><code>sketch-interop</code></td><td>Sketch 导入/导出/补丁与 lossy 清单</td></tr>
-<tr><td>15</td><td><code>vector-standard</code></td><td><b>矢量路径规范</b>（语法 / 数值 / 规范化 / 诊断 / 跨后端 / Sketch 映射）</td></tr>
+<tr><td>15</td><td><code>vector-standard</code></td><td><b>矢量路径规范</b>（语法 / 数值 / 规范化 / 诊断 / 跨后端 / RenderPlan 报告 / Sketch 映射与 provenance）</td></tr>
 </table>
 </section>
 

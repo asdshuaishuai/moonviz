@@ -237,11 +237,15 @@ pub fn run_protest_script(
             nums.push(n.to_owned())
           }
           if nums.length() >= 2 {
-            let _ = pt.tap_and_expect_navigate(
-              parse_double(nums[0]),
-              parse_double(nums[1]),
-              expect,
-            )
+            // R2：坐标严格整串解析；`12x` 不前缀解析成 12
+            match (vec_number_parse(nums[0]), vec_number_parse(nums[1])) {
+              (Some(x), Some(y)) => {
+                let _ = pt.tap_and_expect_navigate(x, y, expect)
+              }
+              _ => {
+                let _ = pt.reject_invalid("tap 坐标非法数值：\{cmd}")
+              }
+            }
           } else {
             let _ = pt.reject_invalid("tap 断言缺少 >期望画板：\{cmd}")
           }

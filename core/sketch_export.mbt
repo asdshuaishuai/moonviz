@@ -584,6 +584,25 @@ fn sk_oval_layer_json(
 }
 
 ///|
+/// R12：w≠h oval（含 shapeGroup 单 oval primitive，source_class=="oval"
+/// 且尺寸 w≠h）导出按 shapePath：原稿 oval 的语义无法在 shapePath 表达，
+/// 追加 lossy `sketch_oval_as_shape_path: <name>`。w==h 正圆导出 oval 不报；
+/// shapeGroup 单 rectangle 不报。
+fn sk_note_oval_as_shape_path(
+  node : Node,
+  fw : Double,
+  fh : Double,
+  lossy : Array[String],
+) -> Unit {
+  if node.style.source_class == "oval" &&
+    fw > 0.0 &&
+    fh > 0.0 &&
+    !sk_near(fw, fh, eps=0.01) {
+    lossy.push("sketch_oval_as_shape_path: " + node.name)
+  }
+}
+
+///|
 /// VecPoint → Sketch curvePoint JSON（坐标按 frame 尺寸归一化）。
 fn sk_path_point_json(p : VecPoint, w : Double, h : Double) -> String {
   let nw = if w > 0.0 { w } else { 1.0 }
@@ -658,12 +677,16 @@ fn sk_shape_group_path_json(
   h : Double,
   style_json : String,
   tail : String,
+  ledger : SkOidLedger,
 ) -> String {
   let children : Array[String] = []
   let child_frame = sk_frame_json(0.0, 0.0, w, h)
   let mut i = 0
   for sub in subs.iter() {
-    let child_uuid = sketch_uuid(node.id + ":p" + i.to_string())
+    let child_uuid = sk_ledger_derive_uuid(
+      ledger,
+      node.id + ":p" + i.to_string(),
+    )
     children.push(
       sk_shape_path_layer_json(
         node,
@@ -708,22 +731,36 @@ fn sk_export_node(
   lossy : Array[String],
   counters : Array[Int],
   tokens~ : DesignTokens? = None,
+  oid_ledger~ : SkOidLedger? = None,
 ) -> String {
   let tok = match tokens {
     Some(t) => t
     None => DesignTokens::default()
   }
+  let ledger = match oid_ledger {
+    Some(l) => l
+    None => SkOidLedger::new()
+  }
   let node = match doc.nodes.get(id) {
-    None =>
+    None => {
+      let missing_uuid = sk_ledger_derive_uuid(ledger, board_id + ":" + id)
       return "{\"_class\":\"group\",\"do_objectID\":\"" +
-        sketch_uuid(board_id + ":" + id) +
+        missing_uuid +
         "\",\"name\":\"missing\",\"frame\":" +
         sk_frame_json(0.0, 0.0, 1.0, 1.0) +
         ",\"layers\":[],\"hasClickThrough\":false}"
+    }
     Some(n) => n
   }
   counters[0] = counters[0] + 1
-  let uuid = sketch_uuid(board_id + ":" + id)
+  // R12：raw oid 优先——每个 raw sketch_oid 仅首个持有者使用（归档内全局
+  // 唯一）；sketch_oid 为空或已被占用时回落派生 UUID sketch_uuid(board:id)。
+  let derived_seed = board_id + ":" + id
+  let uuid = if node.style.sketch_oid != "" && ledger.claim(node.style.sketch_oid) {
+    node.style.sketch_oid
+  } else {
+    sk_ledger_derive_uuid(ledger, derived_seed)
+  }
   // Sketch frame 是父相对坐标：用 solve() 的绝对 rect 减去父 rect，
   // 而不是原始 PosSpec/SizeSpec（后者的 AlignEnd/CenterInParent/Hug/Fill
   // 在 Sketch 里没有等价字段，直接导出会落 0/100 而错位）。
@@ -828,7 +865,11 @@ fn sk_export_node(
       } else if path_cleared {
         rect_json
       } else {
-        match vec_path_parse(node.style.path) {
+        // R12/2b：消费 resolved path——authored path 按其 path_frame 归一到
+        // 当前目标 frame (fw/fh)，points 按 fw/fh 归一化写入；path_cleared
+        // 判定仍以 authored style.path 空/"none" 为准（上方）。
+        let resolved_d = vec_node_resolved_path(node, fw, fh)
+        match vec_path_parse(resolved_d) {
           Some(subs) =>
             if subs.length() == 1 {
               if !sk_subpath_drawable(subs[0]) {
@@ -836,6 +877,7 @@ fn sk_export_node(
                 lossy.push("sketch_path_export_unsupported: " + node.name)
                 rect_json
               } else {
+                sk_note_oval_as_shape_path(node, fw, fh, lossy)
                 sk_shape_path_layer_json(
                   node,
                   subs[0],
@@ -873,6 +915,7 @@ fn sk_export_node(
                 fh,
                 style_json,
                 tail,
+                ledger,
               )
             } else {
               lossy.push("sketch_path_export_unsupported: " + node.name)
@@ -904,6 +947,7 @@ fn sk_export_node(
             lossy,
             counters,
             tokens=Some(tok),
+            oid_ledger=Some(ledger),
           ),
         )
       }
@@ -983,12 +1027,17 @@ fn sk_export_artboard(
   lossy : Array[String],
   counters : Array[Int],
   is_entry : Bool,
+  oid_ledger~ : SkOidLedger? = None,
 ) -> (String, String) {
   let ab = match project.artboards.get(bid) {
     None => abort("sketch_export: unknown artboard " + bid)
     Some(a) => a
   }
-  let uuid = sketch_uuid("board:" + bid)
+  let ledger = match oid_ledger {
+    Some(l) => l
+    None => SkOidLedger::new()
+  }
+  let uuid = sk_ledger_derive_uuid(ledger, "board:" + bid)
   let flow_map : Map[String, String] = Map([])
   for edge in project.flows.iter() {
     if edge.from != bid {
@@ -1037,6 +1086,7 @@ fn sk_export_artboard(
         lossy,
         counters,
         tokens=Some(project.tokens),
+        oid_ledger=Some(ledger),
       ),
     )
   }
@@ -1086,7 +1136,11 @@ pub fn sketch_export(
   let images : Map[String, Bytes] = Map([])
   let image_order : Array[String] = []
   let counters : Array[Int] = [0] // nodes
-  let page_uuid = sketch_uuid("page:0")
+  // R12：单次导出共享 oid 账本；page/document 的派生 UUID 先占位，避免
+  // raw sketch_oid 与它们撞车。
+  let oid_ledger = SkOidLedger::new()
+  let page_uuid = sk_ledger_derive_uuid(oid_ledger, "page:0")
+  let document_uuid = sk_ledger_derive_uuid(oid_ledger, "document")
   let artboard_jsons : Array[String] = []
   let artboard_meta : Array[String] = []
   let artboard_ids : Array[String] = []
@@ -1136,6 +1190,8 @@ pub fn sketch_export(
     if found == "" { artboard_ids[0] } else { found }
   }
   let mut offset = 0.0
+  // R12：全画板共享同一 oid 账本：raw sketch_oid 仅首个持有者使用，
+  // 其余节点/画板/子层回落派生 UUID，归档内 do_objectID 唯一。
   for bid in artboard_ids.iter() {
     let (uuid, layer_json) = sk_export_artboard(
       project,
@@ -1148,6 +1204,7 @@ pub fn sketch_export(
       lossy,
       counters,
       bid == resolved_entry,
+      oid_ledger=Some(oid_ledger),
     )
     let ab = project.artboards.get(bid).unwrap()
     artboard_jsons.push(layer_json)
@@ -1168,7 +1225,7 @@ pub fn sketch_export(
     artboard_jsons.join(",") +
     "]}"
   let document = "{\"_class\":\"document\",\"do_objectID\":\"" +
-    sketch_uuid("document") +
+    document_uuid +
     "\",\"assets\":{\"_class\":\"assetCollection\",\"colors\":[],\"gradients\":[],\"images\":[]},\"colorSpace\":0,\"currentPageIndex\":0,\"foreignLayerStyles\":[],\"foreignSymbols\":[],\"foreignTextStyles\":[],\"layerStyles\":{\"_class\":\"sharedStyleContainer\",\"objects\":[]},\"layerTextStyles\":{\"_class\":\"sharedTextStyleContainer\",\"objects\":[]},\"pages\":[{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImmutablePage\",\"_ref\":\"pages/" +
     page_uuid +
     "\"}],\"sharedSwatches\":{\"_class\":\"swatchContainer\",\"objects\":[]},\"userInfo\":{}}"

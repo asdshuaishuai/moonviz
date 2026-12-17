@@ -491,3 +491,39 @@ test "paint: CLI place/query/export-svg 保留 N-stop 渐变" {
   assert_true(svg.contains("linearGradient"), msg=svg)
   assert_true(svg.contains("0.5"), msg=svg)
 }
+
+///|
+/// R2：CLI create/move/copy/resize-canvas 数值 12x 返回 invalid_number。
+test "R2: CLI create/move/copy/resize-canvas 数值 12x 返回 invalid_number" {
+  let p = @core.Project::new()
+  let c = cli_exec(p, "create home 12x 844")
+  assert_true(c.contains("invalid_number:width"), msg=c)
+  assert_eq(p.artboards.length(), 0)
+  let ok = cli_exec(p, "create home 390 844")
+  assert_true(ok.contains("\"ok\":true"), msg=ok)
+  let pl = cli_exec(p, "place home button btn1 - 10 10")
+  assert_true(pl.contains("\"ok\":true"), msg=pl)
+  let m = cli_exec(p, "move home btn1 12x 10")
+  assert_true(m.contains("invalid_number:x"), msg=m)
+  let cp = cli_exec(p, "copy home btn1 btn2 12x 24")
+  assert_true(cp.contains("invalid_number:dx"), msg=cp)
+  let rz = cli_exec(p, "resize-canvas home 12x 600")
+  assert_true(rz.contains("invalid_number:width"), msg=rz)
+  // 零变更
+  assert_eq(p.artboards.get("home").unwrap().width, 390.0)
+  assert_false(p.artboards.get("home").unwrap().doc.has("btn2"))
+}
+
+///|
+/// R2：CLI state gap=12x 报 invalid_number:gap 且非数值键保留。
+test "R2: CLI state gap=12x 报 invalid_number:gap 且非数值键保留" {
+  let p = @core.Project::new()
+  let _ = p.create_artboard(name="home", width=390.0, height=844.0)
+  let _ = p.place_component(artboard="home", component_id="button", instance_id="b1")
+  let st = cli_exec(p, "state home b1 pressed fill=#1E3FA8 gap=12x")
+  assert_true(st.contains("invalid_number:gap"), msg=st)
+  let ok = cli_exec(p, "state home b1 pressed fill=#1E3FA8 radius=8")
+  assert_true(ok.contains("\"ok\":true"), msg=ok)
+  let rs = cli_exec(p, "state home b1 pressed radius=12x")
+  assert_true(rs.contains("invalid_number:radius"), msg=rs)
+}

@@ -915,3 +915,30 @@ test "契约：session_event 手势事件与非法 spec" {
   assert_true(tap.contains("\"ok\":true"), msg=tap)
   let _ = session_close(h)
 }
+
+///|
+/// R2：session_event 非法数值 spec 返回 unknown_event 且会话不变。
+test "R2: session_event 非法数值 spec 返回 unknown_event 且会话不变" {
+  let h = session_open(SEED)
+  assert_true(h >= 0)
+  let before = session_query_nodes(h, "w")
+  let ev = session_event(h, "w", "tap:12x:42")
+  assert_true(ev.contains("unknown_event"), msg=ev)
+  let ev2 = session_event(h, "w", "tap:80:abc")
+  assert_true(ev2.contains("unknown_event"), msg=ev2)
+  let after = session_query_nodes(h, "w")
+  assert_eq(before, after)
+  let _ = session_close(h)
+}
+
+///|
+/// R2：session_apply_agent op 数值 12x 走 invalid_number。
+test "R2: session_apply_agent op 数值 12x 走 invalid_number" {
+  let h = session_open(SEED)
+  assert_true(h >= 0)
+  let r = session_apply_agent(h, "create tmp 12x 600")
+  assert_true(r.contains("invalid_number:width"), msg=r)
+  let r2 = session_apply_agent(h, "move w btn 12x 30")
+  assert_true(r2.contains("invalid_number:x"), msg=r2)
+  let _ = session_close(h)
+}

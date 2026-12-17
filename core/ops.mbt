@@ -158,6 +158,16 @@ pub fn parse_op_double(s : String) -> Double {
 /// canonical MBT，再从 MBT 重建画布，避免 Project/命令日志成为第二事实源。
 
 ///|
+/// R2：用户面数值 op 的严格整串解析（委托 vec_number_parse）：
+/// 非法 token 返回 invalid_number:<field>，调用方必须在变更文档前返回。
+fn op_num_strict(raw : String, field : String) -> Result[Double, String] {
+  match vec_number_parse(raw) {
+    Some(v) => Ok(v)
+    None => Err("invalid_number:" + field)
+  }
+}
+
+///|
 /// place 的 w/h 位置 token 是否数字（首字符 0-9；"-" 单独出现表示默认）。
 fn place_token_is_number(t : String) -> Bool {
   t.length() > 0 &&
@@ -191,26 +201,48 @@ pub fn parse_place_args(parts : Array[String]) -> PlaceArgs {
   } else {
     ""
   }
-  let x = if parts.length() >= 6 { parse_op_double(parts[5]) } else { 0.0 }
-  let y = if parts.length() >= 7 { parse_op_double(parts[6]) } else { 0.0 }
+  let mut kv_error = ""
+  let mut x = 0.0
+  if parts.length() >= 6 && parts[5] != "-" {
+    match vec_number_parse(parts[5]) {
+      Some(v) => x = v
+      None => if kv_error == "" { kv_error = "place_invalid_arg:" + parts[5] }
+    }
+  }
+  let mut y = 0.0
+  if kv_error == "" && parts.length() >= 7 && parts[6] != "-" {
+    match vec_number_parse(parts[6]) {
+      Some(v) => y = v
+      None => if kv_error == "" { kv_error = "place_invalid_arg:" + parts[6] }
+    }
+  }
   // 位置参数 w/h（issue #18）：place 一步到位指定最终尺寸，
   // AgentGate 在最终 bbox 上评估，消除中间态拒绝
   let mut w = 0.0
   let mut h = 0.0
-  let mut kv_error = ""
   let mut kv_start = 7
-  if parts.length() >= 8 && parts[7].find("=") is None {
+  if kv_error == "" && parts.length() >= 8 && parts[7].find("=") is None {
     if parts[7] == "-" {
       kv_start = 8
     } else if place_token_is_number(parts[7]) {
-      w = parse_op_double(parts[7])
-      kv_start = 8
-      if parts.length() >= 9 && parts[8].find("=") is None {
+      match vec_number_parse(parts[7]) {
+        Some(v) => {
+          w = v
+          kv_start = 8
+        }
+        None => kv_error = "place_invalid_arg:" + parts[7]
+      }
+      if kv_error == "" && parts.length() >= 9 && parts[8].find("=") is None {
         if parts[8] == "-" {
           kv_start = 9
         } else if place_token_is_number(parts[8]) {
-          h = parse_op_double(parts[8])
-          kv_start = 9
+          match vec_number_parse(parts[8]) {
+            Some(v) => {
+              h = v
+              kv_start = 9
+            }
+            None => kv_error = "place_invalid_arg:" + parts[8]
+          }
         } else {
           kv_error = "place_invalid_arg:" + parts[8]
         }
@@ -254,15 +286,23 @@ pub fn apply_operation(
       if parts.length() < 5 {
         Err("mbt_operation_usage:move <artboard> <node> <x> <y>")
       } else {
-        match
-          project.move_node(
-            artboard=parts[1],
-            node_id=parts[2],
-            x=parse_op_double(parts[3]),
-            y=parse_op_double(parts[4]),
-          ) {
-          Ok(_) => Ok(())
-          Err(error) => Err(error)
+        match op_num_strict(parts[3], "x") {
+          Err(e) => Err(e)
+          Ok(x) =>
+            match op_num_strict(parts[4], "y") {
+              Err(e) => Err(e)
+              Ok(y) =>
+                match
+                  project.move_node(
+                    artboard=parts[1],
+                    node_id=parts[2],
+                    x~,
+                    y~,
+                  ) {
+                  Ok(_) => Ok(())
+                  Err(error) => Err(error)
+                }
+            }
         }
       }
     "update" =>
@@ -311,26 +351,31 @@ pub fn apply_operation(
       if parts.length() < 4 {
         Err("mbt_operation_usage:copy <artboard> <node> <new_id> [dx] [dy]")
       } else {
-        let dx = if parts.length() >= 5 {
-          parse_op_double(parts[4])
+        let dx_r = if parts.length() >= 5 {
+          op_num_strict(parts[4], "dx")
         } else {
-          24.0
+          Ok(24.0)
         }
-        let dy = if parts.length() >= 6 {
-          parse_op_double(parts[5])
+        let dy_r = if parts.length() >= 6 {
+          op_num_strict(parts[5], "dy")
         } else {
-          24.0
+          Ok(24.0)
         }
-        match
-          project.copy_node(
-            artboard=parts[1],
-            node_id=parts[2],
-            new_id=parts[3],
-            dx~,
-            dy~,
-          ) {
-          Ok(_) => Ok(())
-          Err(error) => Err(error)
+        match (dx_r, dy_r) {
+          (Err(e), _) => Err(e)
+          (_, Err(e)) => Err(e)
+          (Ok(dx), Ok(dy)) =>
+            match
+              project.copy_node(
+                artboard=parts[1],
+                node_id=parts[2],
+                new_id=parts[3],
+                dx~,
+                dy~,
+              ) {
+              Ok(_) => Ok(())
+              Err(error) => Err(error)
+            }
         }
       }
     "duplicate" =>
@@ -379,42 +424,53 @@ pub fn apply_operation(
       if parts.length() < 2 {
         Err("mbt_operation_usage:create <name> [width] [height]")
       } else {
-        let width = if parts.length() >= 3 {
-          parse_op_double(parts[2])
+        let wr = if parts.length() >= 3 {
+          op_num_strict(parts[2], "width")
         } else {
-          390.0
+          Ok(390.0)
         }
-        let height = if parts.length() >= 4 {
-          parse_op_double(parts[3])
+        let hr = if parts.length() >= 4 {
+          op_num_strict(parts[3], "height")
         } else {
-          844.0
+          Ok(844.0)
         }
-        let _ = project.create_artboard(name=parts[1], width~, height~)
-        Ok(())
+        match (wr, hr) {
+          (Err(e), _) => Err(e)
+          (_, Err(e)) => Err(e)
+          (Ok(width), Ok(height)) => {
+            let _ = project.create_artboard(name=parts[1], width~, height~)
+            Ok(())
+          }
+        }
       }
     "template" =>
       if parts.length() < 3 {
         Err("mbt_operation_usage:template <template> <name> [width] [height]")
       } else {
-        let width = if parts.length() >= 4 {
-          parse_op_double(parts[3])
+        let wr = if parts.length() >= 4 {
+          op_num_strict(parts[3], "width")
         } else {
-          0.0
+          Ok(0.0)
         }
-        let height = if parts.length() >= 5 {
-          parse_op_double(parts[4])
+        let hr = if parts.length() >= 5 {
+          op_num_strict(parts[4], "height")
         } else {
-          0.0
+          Ok(0.0)
         }
-        match
-          project.apply_template(
-            template_id=parts[1],
-            name=parts[2],
-            width~,
-            height~,
-          ) {
-          Ok(_) => Ok(())
-          Err(error) => Err(error)
+        match (wr, hr) {
+          (Err(e), _) => Err(e)
+          (_, Err(e)) => Err(e)
+          (Ok(width), Ok(height)) =>
+            match
+              project.apply_template(
+                template_id=parts[1],
+                name=parts[2],
+                width~,
+                height~,
+              ) {
+              Ok(_) => Ok(())
+              Err(error) => Err(error)
+            }
         }
       }
     "place" =>
@@ -496,14 +552,18 @@ pub fn apply_operation(
       if parts.length() < 4 {
         Err("mbt_operation_usage:resize-canvas <artboard> <width> <height>")
       } else {
-        match
-          project.resize_canvas(
-            artboard=parts[1],
-            width=parse_op_double(parts[2]),
-            height=parse_op_double(parts[3]),
-          ) {
-          Ok(_) => Ok(())
-          Err(error) => Err(error)
+        match op_num_strict(parts[2], "width") {
+          Err(e) => Err(e)
+          Ok(width) =>
+            match op_num_strict(parts[3], "height") {
+              Err(e) => Err(e)
+              Ok(height) =>
+                match
+                  project.resize_canvas(artboard=parts[1], width~, height~) {
+                  Ok(_) => Ok(())
+                  Err(error) => Err(error)
+                }
+            }
         }
       }
     "responsive" =>
@@ -601,14 +661,21 @@ pub fn apply_operation(
           } else {
             let k = parts[i][0:eq].to_owned()
             let v = unescape_value(parts[i][eq + 1:].to_owned())
-            let d = parse_op_double(v)
             match k {
               "fill" => fill = Some(v)
               "text_color" => text_color = Some(v)
               "stroke" => stroke = Some(v)
               "text" => text = Some(v)
-              "radius" => radius = Some(d)
-              "font_size" => font_size = Some(d)
+              "radius" =>
+                match op_num_strict(v, "radius") {
+                  Ok(d) => radius = Some(d)
+                  Err(e) => return Err(e)
+                }
+              "font_size" =>
+                match op_num_strict(v, "font_size") {
+                  Ok(d) => font_size = Some(d)
+                  Err(e) => return Err(e)
+                }
               _ => if unknown_key == "" { unknown_key = k }
             }
           }

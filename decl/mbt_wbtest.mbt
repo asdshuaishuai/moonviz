@@ -554,3 +554,287 @@ test "project_to_mbt: entry_board 写回 entry 并在 load 回填" {
   assert_eq(loaded.entry, "detail")
   assert_eq(loaded.project.entry_board, "detail")
 }
+
+///|
+/// R6：path provenance 字段 .mbt.md 往返：5 字段经 project_to_mbt→load 保留、
+/// 默认值不写属性、字节稳定；非 path 节点的 sketch_oid/source_class 保留且
+/// 永不写 frame/path_error。
+test "R6: path provenance 字段 .mbt.md 往返" {
+  let p = @core.Project::new()
+  let ab = p.create_artboard(name="prov", width=200.0, height=150.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let pathn = {
+        ..@core.Node::make("pv", @core.Rect),
+        width: @core.Fixed(100.0),
+        height: @core.Fixed(50.0),
+        style: {
+          ..@core.NodeStyle::default(),
+          fill: "#FF0000",
+          path: "M 0 0 L",
+          path_frame_w: 100.0,
+          path_frame_h: 50.0,
+          sketch_oid: "OID-1234",
+          source_class: "shapePath",
+          path_error: "path_invalid:7",
+        },
+      }
+      let _ = a.doc.insert_node(pathn, "root")
+      let textn = {
+        ..@core.Node::make("tt", @core.Text),
+        width: @core.Fixed(80.0),
+        height: @core.Fixed(20.0),
+        text: "hi",
+        style: {
+          ..@core.NodeStyle::default(),
+          sketch_oid: "OID-TXT",
+          source_class: "text",
+        },
+      }
+      let _ = a.doc.insert_node(textn, "root")
+      // 默认值节点：不写 path_frame/path_error/oid/source
+      let plain = {
+        ..@core.Node::make("pl", @core.Rect),
+        width: @core.Fixed(10.0),
+        height: @core.Fixed(10.0),
+      }
+      let _ = a.doc.insert_node(plain, "root")
+    }
+    None => assert_true(false)
+  }
+  let model = match project_to_mbt(p) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  let mbt = model.to_mbt()
+  assert_true(
+    mbt.contains("path_frame_w=100") &&
+    mbt.contains("path_frame_h=50") &&
+    mbt.contains("sketch_oid=\"OID-1234\"") &&
+    mbt.contains("source_class=\"shapePath\"") &&
+    mbt.contains("path_error=\"path_invalid:7\""),
+    msg=mbt,
+  )
+  // 非 path 节点永不写 frame；sketch_oid/source_class 保留
+  assert_true(mbt.contains("sketch_oid=\"OID-TXT\""), msg=mbt)
+  assert_true(mbt.contains("source_class=\"text\""), msg=mbt)
+  let plain_pos = match mbt.find("id=\"pl\"") {
+    Some(i) => i
+    None => abort("pl 缺失")
+  }
+  let plain_tail = mbt[plain_pos:plain_pos + 500].to_owned()
+  assert_false(plain_tail.contains("path_frame"), msg=plain_tail)
+  assert_false(plain_tail.contains("path_error"), msg=plain_tail)
+  // 往返保留全部字段
+  let back = match load_mbt_project(mbt) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  let doc = back.project.artboards.get(ab).unwrap().doc
+  let pv = doc.get("pv").unwrap()
+  assert_eq(pv.style.path, "M 0 0 L")
+  assert_eq(pv.style.path_frame_w, 100.0)
+  assert_eq(pv.style.path_frame_h, 50.0)
+  assert_eq(pv.style.sketch_oid, "OID-1234")
+  assert_eq(pv.style.source_class, "shapePath")
+  assert_eq(pv.style.path_error, "path_invalid:7")
+  let tt = doc.get("tt").unwrap()
+  assert_eq(tt.style.sketch_oid, "OID-TXT")
+  assert_eq(tt.style.source_class, "text")
+  assert_eq(tt.style.path_frame_w, 0.0)
+  assert_eq(tt.style.path_frame_h, 0.0)
+  assert_eq(tt.style.path_error, "")
+  // 字节稳定：二次 canonical 与首次一致
+  let model2 = match project_to_mbt(back.project) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  assert_eq(model2.to_mbt(), mbt)
+}
+
+///|
+/// R1：commit_and_render 信封带 path_debt 数组且空集为 []。
+test "R1: commit_and_render 信封带 path_debt 数组且空集为 []" {
+  let good = "---\nmoonviz:\n  format: visual-document\n  revision: 1\n  entry: a\n---\n\n# T\n\n<!-- moonviz:artboard a -->\n```mbt\nfn visual_a() -> @decl.Prototype {\n  let page = @decl.prototype(name=\"a\", width=390.0, height=844.0)\n  page.add(@decl.rect(id=\"r\", width=@decl.fixed(100.0), height=@decl.fixed(50.0), fill=\"#FFFFFF\"))\n  page\n}\n```\n"
+  let model = match load_mbt_project(good) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  let out = match model.commit_and_render(@core.HumanGate) {
+    Ok(s) => s
+    Err(e) => abort(e)
+  }
+  assert_true(out.contains("\"path_debt\":[]"), msg=out)
+  assert_true(out.contains("\"path_debt_count\":0"), msg=out)
+  assert_true(out.contains("\"debt\":0"), msg=out)
+  // legacy 非法 path 文档：path_debt 含 {node,error}，debt == path_debt_count + 基础债
+  let bad = "---\nmoonviz:\n  format: visual-document\n  revision: 1\n  entry: a\n---\n\n# T\n\n<!-- moonviz:artboard a -->\n```mbt\nfn visual_a() -> @decl.Prototype {\n  let page = @decl.prototype(name=\"a\", width=390.0, height=844.0)\n  page.add(@decl.generic_node(id=\"bad\", component=\"rect\", kind=\"rect\", width=@decl.fixed(100.0), height=@decl.fixed(50.0), fill=\"#FFFFFF\", path=\"M 0 0 L\"))\n  page\n}\n```\n"
+  let bad_model = match load_mbt_project(bad) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  let base_debt = match bad_model.validate_for(@core.HumanGate) {
+    Ok(n) => n
+    Err(e) => abort(e)
+  }
+  let bad_out = match bad_model.commit_and_render(@core.HumanGate) {
+    Ok(s) => s
+    Err(e) => abort(e)
+  }
+  assert_true(bad_out.contains("\"path_debt\":[{\"node\":\"bad\",\"error\":\"path_invalid:"), msg=bad_out)
+  assert_true(bad_out.contains("\"path_debt_count\":1"), msg=bad_out)
+  let want_debt = base_debt.to_string()
+  assert_true(bad_out.contains("\"debt\":" + want_debt + ","), msg=bad_out)
+}
+
+///|
+/// R1：validate_for/project_gate_check debt_count 合并 path 债务且不重复计数。
+test "R1: validate_for/project_gate_check debt_count 合并 path 债务且不重复计数" {
+  let src = "---\nmoonviz:\n  format: visual-document\n  revision: 1\n  entry: a\n---\n\n# T\n\n<!-- moonviz:artboard a -->\n```mbt\nfn visual_a() -> @decl.Prototype {\n  let page = @decl.prototype(name=\"a\", width=390.0, height=844.0)\n  page.add(@decl.generic_node(id=\"b1\", component=\"rect\", kind=\"rect\", width=@decl.fixed(100.0), height=@decl.fixed(50.0), fill=\"#FFFFFF\", path=\"M 0 0 L\"))\n  page.add(@decl.generic_node(id=\"b2\", component=\"rect\", kind=\"rect\", width=@decl.fixed(100.0), height=@decl.fixed(50.0), fill=\"#FFFFFF\", path=\"M 0 0 Z\"))\n  page\n}\n```\n\n<!-- moonviz:artboard b -->\n```mbt\nfn visual_b() -> @decl.Prototype {\n  let page = @decl.prototype(name=\"b\", width=390.0, height=844.0)\n  page.add(@decl.generic_node(id=\"b3\", component=\"rect\", kind=\"rect\", width=@decl.fixed(100.0), height=@decl.fixed(50.0), fill=\"#FFFFFF\", path=\"M 0 0 L\"))\n  page\n}\n```\n"
+  let model = match load_mbt_project(src) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  let debt_vf = match model.validate_for(@core.HumanGate) {
+    Ok(n) => n
+    Err(e) => abort(e)
+  }
+  let debt_pg = match project_gate_check(model.project, @core.HumanGate) {
+    Ok(n) => n
+    Err(e) => abort(e)
+  }
+  assert_eq(debt_vf, debt_pg)
+  assert_eq(debt_pg, 3)
+  let out = match model.commit_and_render(@core.HumanGate) {
+    Ok(s) => s
+    Err(e) => abort(e)
+  }
+  assert_true(out.contains("\"debt\":3,"), msg=out)
+  assert_true(out.contains("\"path_debt_count\":3"), msg=out)
+}
+
+///|
+/// R1：path_debt 多画板顺序确定且 JSON 转义。
+test "R1: path_debt 多画板顺序确定且 JSON 转义" {
+  let p = @core.Project::new()
+  let ab1 = p.create_artboard(name="first", width=200.0, height=200.0)
+  let ab2 = p.create_artboard(name="second", width=200.0, height=200.0)
+  match p.artboards.get(ab1) {
+    Some(a) => {
+      let n = {
+        ..@core.Node::make("q\"id", @core.Rect),
+        width: @core.Fixed(100.0),
+        height: @core.Fixed(50.0),
+        style: { ..@core.NodeStyle::default(), path: "M 0 0 L" },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => ()
+  }
+  match p.artboards.get(ab2) {
+    Some(a) => {
+      let n = {
+        ..@core.Node::make("z", @core.Rect),
+        width: @core.Fixed(100.0),
+        height: @core.Fixed(50.0),
+        style: { ..@core.NodeStyle::default(), path: "M 0 0 Z" },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => ()
+  }
+  let model = match project_to_mbt(p) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  let out = match model.commit_and_render(@core.HumanGate) {
+    Ok(s) => s
+    Err(e) => abort(e)
+  }
+  // 画板 keys 顺序（或与 keys 序一致）串联：断言转义形态与成员
+  assert_true(out.contains("\"node\":\"q\\\"id\""), msg=out)
+  assert_true(out.contains("\"node\":\"z\""), msg=out)
+  assert_true(out.contains("\"path_debt_count\":2"), msg=out)
+  // 两元素按 project.artboards.keys 顺序
+  let keys : Array[String] = []
+  for k in model.project.artboards.keys() {
+    keys.push(k)
+  }
+  let i0 = match out.find("path_debt\":[") {
+    Some(i) => i
+    None => abort("缺 path_debt")
+  }
+  let frag = out[i0:].to_owned()
+  let first_node = if keys[0] == ab1 { "q\\\"id" } else { "z" }
+  let p_first = match frag.find(first_node) {
+    Some(i) => i
+    None => abort("缺首板节点")
+  }
+  let p_second = match frag.find("path_debt_count") {
+    Some(i) => i
+    None => abort("缺 count")
+  }
+  assert_true(p_first < p_second, msg=frag)
+}
+
+///|
+/// R1：path 修复/清空后 path_debt 归零且 path_error 清空。
+test "R1: path 修复/清空后 path_debt 归零且 path_error 清空" {
+  let src = "---\nmoonviz:\n  format: visual-document\n  revision: 1\n  entry: a\n---\n\n# T\n\n<!-- moonviz:artboard a -->\n```mbt\nfn visual_a() -> @decl.Prototype {\n  let page = @decl.prototype(name=\"a\", width=390.0, height=844.0)\n  page.add(@decl.generic_node(id=\"bad\", component=\"rect\", kind=\"rect\", width=@decl.fixed(100.0), height=@decl.fixed(50.0), fill=\"#FFFFFF\", path=\"M 0 0 L\"))\n  page\n}\n```\n"
+  let model = match load_mbt_project(src) {
+    Ok(m) => m
+    Err(e) => abort(e)
+  }
+  match
+    model.project.edit_node(
+      artboard="a",
+      node_id="bad",
+      kvs=[("path", "M 0 0 L 100 0 L 100 50 Z")],
+    ) {
+    Ok(_) => ()
+    Err(e) => abort(e)
+  }
+  let out = match model.commit_and_render(@core.HumanGate) {
+    Ok(s) => s
+    Err(e) => abort(e)
+  }
+  assert_true(out.contains("\"path_debt\":[]"), msg=out)
+  assert_true(out.contains("\"path_debt_count\":0"), msg=out)
+  // 清空后同样归零
+  match
+    model.project.edit_node(artboard="a", node_id="bad", kvs=[("path", "none")]) {
+    Ok(_) => ()
+    Err(e) => abort(e)
+  }
+  let out2 = match model.commit_and_render(@core.HumanGate) {
+    Ok(s) => s
+    Err(e) => abort(e)
+  }
+  assert_true(out2.contains("\"path_debt\":[]"), msg=out2)
+  assert_true(out2.contains("\"path_debt_count\":0"), msg=out2)
+}
+
+///|
+/// R6：generated generic_node 形状静态调用编译（5 个新命名参数）。
+test "R6: generated generic_node 形状静态调用编译" {
+  let n = generic_node(
+    id="shape",
+    component="rect",
+    kind="rect",
+    width=fixed(100.0),
+    height=fixed(50.0),
+    fill="#FF0000",
+    path="M 0 0 L 100 0 L 100 50 Z",
+    path_frame_w=100.0,
+    path_frame_h=50.0,
+    sketch_oid="OID-SHAPE",
+    source_class="shapePath",
+    path_error="",
+  )
+  assert_eq(n.style.path, "M 0 0 L 100 0 L 100 50 Z")
+  assert_eq(n.style.path_frame_w, 100.0)
+  assert_eq(n.style.path_frame_h, 50.0)
+  assert_eq(n.style.sketch_oid, "OID-SHAPE")
+  assert_eq(n.style.source_class, "shapePath")
+  assert_eq(n.style.path_error, "")
+}

@@ -207,3 +207,68 @@ test "collab：0 冲突时 conflict_detail 恒输出 []" {
   assert_true(json.contains("\"conflict_detail\":[]"))
   assert_true(json.contains("\"conflicts\":0"))
 }
+
+///|
+/// R2：DesignOp::from_text_strict 数值 12x 返回 invalid_number:<field>。
+test "R2: DesignOp::from_text_strict 数值 12x 返回 invalid_number:<field>" {
+  match DesignOp::from_text_strict("radius:btn:12x:8") {
+    Ok(_) => assert_false(true, msg="radius old 12x 应报错")
+    Err(e) => assert_eq(e, "invalid_number:radius_old")
+  }
+  match DesignOp::from_text_strict("radius:btn:8:12x") {
+    Ok(_) => assert_false(true, msg="radius new 12x 应报错")
+    Err(e) => assert_eq(e, "invalid_number:radius_new")
+  }
+  match DesignOp::from_text_strict("font:btn:12x:16") {
+    Ok(_) => assert_false(true)
+    Err(e) => assert_eq(e, "invalid_number:font_size_old")
+  }
+  match DesignOp::from_text_strict("pos:btn:0:12x:0:10") {
+    Ok(_) => assert_false(true)
+    Err(e) => assert_eq(e, "invalid_number:x_new")
+  }
+  match DesignOp::from_text_strict("pos:btn:0:10:0:12x") {
+    Ok(_) => assert_false(true)
+    Err(e) => assert_eq(e, "invalid_number:y_new")
+  }
+  match DesignOp::from_text_strict("size:btn:10:12x:10:20") {
+    Ok(_) => assert_false(true)
+    Err(e) => assert_eq(e, "invalid_number:w_new")
+  }
+  match DesignOp::from_text_strict("size:btn:10:20:10:abc") {
+    Ok(_) => assert_false(true)
+    Err(e) => assert_eq(e, "invalid_number:h_new")
+  }
+  match DesignOp::from_text_strict("gap:btn:12x:16") {
+    Ok(_) => assert_false(true)
+    Err(e) => assert_eq(e, "invalid_number:gap_old")
+  }
+  match DesignOp::from_text_strict("gap:btn:8:16") {
+    Ok(op) =>
+      match op {
+        OpSetGap(id, a, b) => {
+          assert_eq(id, "btn")
+          assert_eq(a, 8.0)
+          assert_eq(b, 16.0)
+        }
+        _ => assert_false(true)
+      }
+    Err(e) => assert_false(true, msg=e)
+  }
+  // 既有 Some 模式保持
+  assert_true(DesignOp::from_text("gap:btn:8:16") is Some(_))
+  assert_true(DesignOp::from_text("gap:btn:12x:16") is None)
+}
+
+///|
+/// R2：merge_sessions_from_spec 数值非法返回 error 信封。
+test "R2: merge_sessions_from_spec 数值非法返回 error 信封" {
+  let j = merge_sessions_from_spec("1 a=gap:btn:12x:16 b=fill:btn:#000:#111")
+  assert_true(j.contains("\"ok\":false"), msg=j)
+  assert_true(j.contains("invalid_number:gap_old"), msg=j)
+  let j2 = merge_sessions_from_spec("1 a=pos:btn:0:12x:0:10 b=fill:btn:#000:#111")
+  assert_true(j2.contains("invalid_number:x_new"), msg=j2)
+  // 未知 op 保持 collab_spec_bad_op
+  let j3 = merge_sessions_from_spec("1 a=bogus:1:2 b=gap:btn:8:16")
+  assert_true(j3.contains("collab_spec_bad_op:bogus:1:2"), msg=j3)
+}

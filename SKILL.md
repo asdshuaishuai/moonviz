@@ -154,14 +154,21 @@ recursive layout audit and same-device-class artboard-size consistency ·
 vector paths import as `style.path`, `w!=h` ovals become four-cubic Bezier paths,
 `w==h` ovals keep `corner_radius=w/2`, clipping-mask groups degrade to a bbox Rect
 with `sketch_clipping_mask_unsupported:<group>`, zero-dimension path frames are
-rebuilt from curvePoint bbox with `sketch_path_degenerate_frame`) ·
+rebuilt from curvePoint bbox with `sketch_path_degenerate_frame` (positive-frame
+degenerate paths report that single key), original layers keep `sketch_oid` /
+`source_class` provenance and path nodes `path_frame_w/h` while symbol-expanded
+clones carry none, duplicate `do_objectID` reports `sketch_duplicate_oid:<oid>` once) ·
 `sketch-export-b64 [board]` exports the current project as a deterministic .sketch
 (single-subpath `style.path` → shapePath, multi-subpath → shapeGroup union,
 `w==h` full-radius Rect → `_class=oval`; mixed winding reports
 `sketch_path_compound_union`, degenerate paths fall back to rectangle with
-`sketch_path_export_unsupported`; v1 has no source_class/raw-oid provenance, so
-oval-derived paths are emitted as plain shapePath and `sketch_oval_as_shape_path`
-does not exist) ·
+`sketch_path_export_unsupported`; vector provenance is persisted — original layers
+record raw `sketch_oid` + `source_class` and path nodes record `path_frame_w/h` —
+so an oval-sourced `w!=h` node exported as shapePath reports
+`sketch_oval_as_shape_path:<name>` while `w==h` ovals stay `_class=oval`; duplicate
+`do_objectID` reports `sketch_duplicate_oid:<oid>` once on import; exporting claims
+raw oids through a shared ledger so `do_objectID` stays unique per archive and
+round-trip oid multisets match) ·
 `sketch-patch-b64 <b64> [board]` patches the original archive (unknown fields preserved;
 vector points are rewritten only when `style.path` actually changed, point
 `cornerRadius` is kept by index when the point count is stable and reported as
@@ -223,15 +230,30 @@ pixels; only `kind=Rect` accepts it (`path_requires_rect:<kind>` otherwise).
 Numbers are strict decimal (optional sign, fraction, exponent |e|<=308, finite;
 coordinate |v|<=1e6); `A` flags accept only 0/1 (compact `0110` is allowed),
 negative radii are rejected (not abs'd), rx/ry=0 degrades to a line. Empty or
-`none` clears. Validation is atomic: `path_invalid:<offset>`,
-`path_numeric_range:<offset>`, `path_degenerate:no_drawable_segment|zero_length`,
-`path_size_unsupported:hug`; a failed batch leaves the document unchanged.
+`none` clears (and resets `path_frame_w/h` + `path_error`). Validation is atomic:
+`path_invalid:<offset>`, `path_numeric_range:<offset>`,
+`path_degenerate:no_drawable_segment|zero_length`, `path_size_unsupported:hug`,
+`invalid_number:<field>` (strict numeric keys; zero Fixed `w`/`h` on a path node);
+a failed batch leaves the document unchanged.
 Canonical form is `M/L/C/Z` with 4-decimal numbers; closing straight segments are
 omitted. Filling is always nonzero; SVG/HTML/React render the same `d` through
-solid/gradient/image/tile paints, while PNG/terminal/RenderPlan fall back to the
-node bbox (no vector geometry). `place ... path=...` uses the same validation but
-is not transactional (a failed path can leave the inserted node). Full standard:
-`docs/15-vector-standard.md`.
+solid/gradient/image/tile paints (consuming the resolved path), while
+PNG/terminal/RenderPlan fall back to the node bbox (no vector geometry). `place
+... path=...` is transactional: `validate_edit_kvs` checks every k=v on the staged
+node (unknown key -> `place_unknown_key:<key>`; position slots strict ->
+`place_invalid_arg:<token>`) before a single insert, so a failed path inserts
+nothing.
+Provenance & resolution: a path write records `path_frame_w/h` = final Fixed
+size; later `w/h` changes (update or resize-canvas) never rewrite authored
+`style.path` — they only validate strict scaling against the authored frame
+(overflow -> `path_numeric_range:0`, resize fails atomically) and reads/renders
+use the resolved path (`vec_node_resolved_path`; legacy `path_frame=0` returns
+authored unchanged). `.mbt.md`/JSON keep `path_frame_w/h`, `sketch_oid`,
+`source_class` (non-path nodes keep provenance too) and Rect-only `path_error`
+(written by lenient load; strict `from_json_strict` rejects invalid/non-Rect path;
+`Document::path_debts()` surfaces debts, `commit_and_render` envelopes carry
+`path_debt` + `path_debt_count` with `debt` = base debt + path_debt_count).
+Full standard: `docs/15-vector-standard.md`.
 
 Interaction and state (mutating):
 `interact <ab> <node> <trigger> <action_spec>` ·
@@ -390,7 +412,7 @@ The render path is:
 
 Markdown is available as a source-reading view. It is never converted to HTML as the visual source of truth. SVG and RenderPlan are derived display outputs only.
 
-Vector `style.path` is rendered faithfully only by SVG/HTML/React. `RenderPlan` has no path command: path nodes still appear as a bbox `CmdRect`, and PNG/terminal also draw the node bbox (with the node's `corner_radius` still applied). `render_plan_report()`/`render_plan_unsupported` are not implemented in v1. Invalid or degenerate paths fall back to the node rectangle in SVG-like backends and are reported by the separate `vector_issues` diagnostics, not by `render_svg`.
+Vector `style.path` is rendered faithfully only by SVG/HTML/React. `RenderPlan` has no path command and its `RenderPlan`/`RenderCommand` structures are unchanged: path nodes appear as a square bbox `CmdRect` (radius=0.0, `corner_radius` not applied; other nodes keep their radius), and PNG/terminal also draw the node bbox (PNG still applies `corner_radius` and still strokes `stroke=none` nodes — the R10 target of square bbox / no radius / no stroke is not implemented yet). `render_plan_report()` is implemented and returns `RenderPlanReport{plan,unsupported,protocol}` (protocol `render_plan_report:v1`), with `unsupported` listing `render_plan_unsupported:<node_id>` for path nodes (empty `[]` when none) and `RenderPlanReport::to_json` emitting canonical JSON; `plan` is the same command stream as `render_plan()`. Invalid or degenerate paths fall back to the node rectangle in SVG-like backends and are reported by the separate `vector_issues` diagnostics, not by `render_svg`.
 
 ## DDP
 

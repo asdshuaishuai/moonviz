@@ -140,6 +140,11 @@ pub fn generic_node(
   visible~ : Bool = true,
   name~ : String = "",
   path~ : String = "",
+  path_frame_w~ : Double = 0.0,
+  path_frame_h~ : Double = 0.0,
+  sketch_oid~ : String = "",
+  source_class~ : String = "",
+  path_error~ : String = "",
 ) -> @core.Node {
   let node_kind = match kind {
     "text" => @core.Text
@@ -185,6 +190,11 @@ pub fn generic_node(
       stroke_dash,
       visible,
       path,
+      path_frame_w,
+      path_frame_h,
+      sketch_oid,
+      source_class,
+      path_error,
     },
   }
 }

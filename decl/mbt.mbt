@@ -659,6 +659,10 @@ pub fn load_mbt_project(text : String) -> Result[MbtProject, String] {
         let root = prototype.root
         let (width, height) = mbt_root_size(root)
         let built = prototype.build()
+        // R4/R12：.mbt.md lenient 载入面与 Document::from_json 对齐——
+        // Rect 非法 path 保留原串并写入 path_error（vec_path_validate 码）；
+        // 非 Rect 丢弃 path；trim 空 / "none" 归一清空。
+        mbt_normalize_loaded_paths(built)
         project.artboards.set(artboard_id, {
           id: artboard_id,
           name: root.name,
@@ -739,7 +743,9 @@ pub fn project_gate_check(
       Some(artboard) => {
         let violations = @core.validate(artboard.doc)
         match @core.decide(gate, violations) {
-          @core.Allow(debt) => debt_count = debt_count + debt.length()
+          @core.Allow(debt) =>
+            debt_count =
+              debt_count + debt.length() + artboard.doc.path_debts().length()
           @core.Reject(blocking) =>
             match blocking.get(0) {
               Some(first) =>
@@ -774,7 +780,9 @@ pub fn MbtProject::validate_for(
       Some(artboard) => {
         let violations = @core.validate(artboard.doc)
         match @core.decide(gate, violations) {
-          @core.Allow(debt) => debt_count = debt_count + debt.length()
+          @core.Allow(debt) =>
+            debt_count =
+              debt_count + debt.length() + artboard.doc.path_debts().length()
           @core.Reject(blocking) =>
             match blocking.get(0) {
               Some(first) =>
@@ -892,7 +900,11 @@ pub fn MbtProject::to_mbt(self : MbtProject) -> String {
             let is_default = if role.has_prefix("motion.") {
               let key = role[7:].to_owned()
               match default_tokens.motion.get(key) {
-                Some(dv) => @core.parse_double(v) == dv
+                Some(dv) =>
+                  match @core.vec_number_parse(v) {
+                    Some(parsed) => parsed == dv
+                    None => false
+                  }
                 None => false
               }
             } else {
@@ -1059,9 +1071,34 @@ pub fn MbtProject::commit_and_render(
         Err(error) => Err(error)
         Ok(debt) => {
           let rendered = reloaded.render_json()
+          // R1：path_debt 数组按 project.artboards.keys 顺序串联各板
+          // doc.path_debts()；path_debt_count = 数组长度；信封 debt 为
+          // validate_for 返回的合并总数（基础 gate debt + path 债务）。
+          let path_items : Array[String] = []
+          for ab_id in reloaded.project.artboards.keys() {
+            match reloaded.project.artboards.get(ab_id) {
+              None => ()
+              Some(ab) =>
+                for d in ab.doc.path_debts().iter() {
+                  path_items.push(
+                    "{\"node\":\"" +
+                    @core.json_escape(d.node_id) +
+                    "\",\"error\":\"" +
+                    @core.json_escape(d.error) +
+                    "\"}",
+                  )
+                }
+            }
+          }
+          let path_debt_json = "[" + path_items.join(",") + "]"
+          let path_debt_count = path_items.length()
           Ok(
             "{\"ok\":true,\"debt\":" +
             debt.to_string() +
+            ",\"path_debt\":" +
+            path_debt_json +
+            ",\"path_debt_count\":" +
+            path_debt_count.to_string() +
             "," +
             rendered[11:].to_owned(),
           )
@@ -1227,4 +1264,47 @@ fn mbt_extra_front_matter(front : String) -> Array[String] {
     }
   }
   out
+}
+
+///|
+/// `.mbt.md` 载入面 path 归一（lenient，R4/R12）：
+/// - trim 空或 `"none"`：清空 path 与 frame/path_error
+/// - 非 Rect 携带 path：丢弃 path（与 `Document::from_json` 一致）
+/// - Rect 非空 path：经 `vec_path_validate` 写 `path_error`（合法为 `""`）
+fn mbt_normalize_loaded_paths(doc : @core.Document) -> Unit {
+  for id in doc.nodes.keys() {
+    match doc.nodes.get(id) {
+      None => ()
+      Some(n) => {
+        let t = n.style.path.trim().to_owned()
+        let cleared = t == "" || t == "none"
+        let is_rect = match n.kind {
+          @core.Rect => true
+          _ => false
+        }
+        if cleared || !is_rect {
+          doc.nodes.set(id, {
+            ..n,
+            style: {
+              ..n.style,
+              path: "",
+              path_frame_w: 0.0,
+              path_frame_h: 0.0,
+              path_error: "",
+            },
+          })
+        } else {
+          let err = match @core.vec_path_validate(n.style.path) {
+            Ok(_) => ""
+            Err(e) => e
+          }
+          doc.nodes.set(id, {
+            ..n,
+            style: { ..n.style, path_error: err },
+          })
+        }
+      }
+      _ => ()
+    }
+  }
 }

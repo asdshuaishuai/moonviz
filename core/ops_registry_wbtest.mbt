@@ -154,3 +154,95 @@ test "parse_place_args：w/h 槽 / - 占位 / k=v 反转义 / 非法 token" {
   ])
   assert_eq(bad.error, "place_invalid_arg:xx")
 }
+
+///|
+/// R2：create/template/move/copy/resize-canvas 12x/abc 报 invalid_number 且文档零变更。
+test "R2: create/template/move/copy/resize-canvas 12x/abc 报 invalid_number 且文档零变更" {
+  let p = Project::new()
+  let _ = p.create_artboard(name="ab", width=390.0, height=844.0)
+  let _ = p.place_component(artboard="ab", component_id="button", instance_id="b")
+  let base_rev = p.revision
+  let base_n = p.artboards.get("ab").unwrap().doc.nodes.length()
+  // create
+  match apply_operation(p, "create c2 12x 844") {
+    Ok(_) => assert_false(true, msg="create 12x 应报错")
+    Err(e) => assert_eq(e, "invalid_number:width")
+  }
+  match apply_operation(p, "create c2 390 abc") {
+    Ok(_) => assert_false(true, msg="create abc 应报错")
+    Err(e) => assert_eq(e, "invalid_number:height")
+  }
+  // template
+  match apply_operation(p, "template login lg 12x 844") {
+    Ok(_) => assert_false(true, msg="template 12x 应报错")
+    Err(e) => assert_eq(e, "invalid_number:width")
+  }
+  // move
+  match apply_operation(p, "move ab b 12x 10") {
+    Ok(_) => assert_false(true, msg="move 12x 应报错")
+    Err(e) => assert_eq(e, "invalid_number:x")
+  }
+  match apply_operation(p, "move ab b 10 abc") {
+    Ok(_) => assert_false(true, msg="move abc 应报错")
+    Err(e) => assert_eq(e, "invalid_number:y")
+  }
+  // copy
+  match apply_operation(p, "copy ab b b2 12x 24") {
+    Ok(_) => assert_false(true, msg="copy 12x 应报错")
+    Err(e) => assert_eq(e, "invalid_number:dx")
+  }
+  // resize-canvas
+  match apply_operation(p, "resize-canvas ab 12x 600") {
+    Ok(_) => assert_false(true, msg="resize-canvas 12x 应报错")
+    Err(e) => assert_eq(e, "invalid_number:width")
+  }
+  assert_eq(p.revision, base_rev)
+  assert_eq(p.artboards.get("ab").unwrap().doc.nodes.length(), base_n)
+  assert_eq(p.artboards.get("ab").unwrap().width, 390.0)
+  assert_false(p.artboards.contains("c2"))
+  assert_false(p.artboards.contains("lg"))
+}
+
+///|
+/// R2：parse_place_args 12x/abc 报 place_invalid_arg:<token>。
+test "R2: parse_place_args 12x/abc 报 place_invalid_arg:<token>" {
+  let a = parse_place_args(["place", "ab", "button", "b1", "-", "12x", "0"])
+  assert_eq(a.error, "place_invalid_arg:12x")
+  let b = parse_place_args(["place", "ab", "button", "b1", "-", "0", "abc"])
+  assert_eq(b.error, "place_invalid_arg:abc")
+  let c = parse_place_args(["place", "ab", "button", "b1", "-", "0", "0", "12x"])
+  assert_eq(c.error, "place_invalid_arg:12x")
+  let d = parse_place_args(["place", "ab", "button", "b1", "-", "0", "0", "100", "abc"])
+  assert_eq(d.error, "place_invalid_arg:abc")
+  // "-" 与省略槽语义不变
+  let e = parse_place_args(["place", "ab", "button", "b1", "-", "0", "0"])
+  assert_eq(e.error, "")
+  // apply_operation place 臂变更前直接 Err
+  let p = Project::new()
+  let _ = p.create_artboard(name="pl", width=390.0, height=844.0)
+  match apply_operation(p, "place pl button b1 - 0 0 12x 44") {
+    Ok(_) => assert_false(true, msg="place 12x 应报错")
+    Err(e) => assert_eq(e, "place_invalid_arg:12x")
+  }
+  assert_false(p.artboards.get("pl").unwrap().doc.has("b1"))
+}
+
+///|
+/// R2：state 非数值键不受严格解析影响（fill=#1E3FA8 通过，radius=12x 报 invalid_number:radius）。
+test "R2: state 非数值键不受严格解析影响" {
+  let p = Project::new()
+  let _ = p.create_artboard(name="s", width=390.0, height=844.0)
+  let _ = p.place_component(artboard="s", component_id="button", instance_id="b")
+  match apply_operation(p, "state s b pressed fill=#1E3FA8") {
+    Ok(_) => ()
+    Err(e) => assert_false(true, msg=e)
+  }
+  match apply_operation(p, "state s b pressed radius=12x") {
+    Ok(_) => assert_false(true, msg="radius=12x 应报错")
+    Err(e) => assert_eq(e, "invalid_number:radius")
+  }
+  match apply_operation(p, "state s b pressed font_size=abc") {
+    Ok(_) => assert_false(true, msg="font_size=abc 应报错")
+    Err(e) => assert_eq(e, "invalid_number:font_size")
+  }
+}

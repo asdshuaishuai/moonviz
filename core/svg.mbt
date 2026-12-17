@@ -913,7 +913,8 @@ fn render_path_shape(
   tok : DesignTokens,
 ) -> Unit {
   let lr = Rect::new(0.0, 0.0, r.width, r.height)
-  let d = n.style.path
+  // R6 读时 resolver：authored path 按 path_frame 解析到 solved 尺寸
+  let d = vec_node_resolved_path(n, r.width, r.height)
   sb.write_string("<g transform=\"translate(\{r.x} \{r.y})\"")
   if n.style.opacity != 1.0 {
     sb.write_string(" opacity=\"\{n.style.opacity}\"")

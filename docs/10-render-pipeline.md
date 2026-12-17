@@ -95,10 +95,14 @@ solve(doc) → SolvedLayout { rects: Map[id, Rect], failures: [SolveFailure] }
 （同一 `d` 服务 solid/渐变/图片/tile 填充与描边，`fill-rule`/`clip-rule` 固定
 `nonzero`，细节见 [15-vector-standard.md](15-vector-standard.md)）。PNG 与终端
 对 path 节点按**节点 bbox 矩形降级**（不描轮廓、不裁剪）；PNG **仍沿用节点
-`corner_radius`**，且 `stroke=none` 仍补 `#C8CDD6` 边（R10 目标未实现），终端
+`corner_radius`**，且 `stroke=none` 仍补 `#C8CDD6` 边（R10 目标行为——path 直角 bbox、
+不应用 `corner_radius`、`stroke=none` 不补边——**尚未实现，属边界**），终端
 按平面矩形。`RenderPlan`
-仍发 `CmdRect`，`CmdPath` 与 `render_plan_report()`（含 `unsupported` 清单）
-在本轮**未实现**，因此宿主不能期待显示列表里出现路径几何。非法/退化 path 在
+对 path 节点发**直角 bbox `CmdRect`（radius=0.0）**，`CmdPath` 不存在；
+`render_plan_report()` 与 `RenderPlanReport{plan,unsupported,protocol}`（protocol
+`render_plan_report:v1`，`unsupported` 条目 `render_plan_unsupported:<node_id>`）
+**已落地**（`core/runtime.mbt`），`RenderPlan` / `RenderCommand` 结构不变，
+`RenderPlanReport::to_json` 输出规范 JSON（空集合 `[]`）。非法/退化 path 在
 SVG/HTML/React 一律回退节点矩形，`render_svg` 仍返回 `String`，不新增诊断通道；
 诊断由 `vector_issues` 单独报告。
 
@@ -136,7 +140,7 @@ Document → solve() → 高分辨率 RGBA 帧缓冲（2x 超采样）
 - **帧缓冲 `HiResBuf`**：`FixedArray[Int]`（ARGB），尺寸 = 输出尺寸 × 超采样率（固定 ss=2），即像素密度 2 的内部画布；
 - **几何扫描**：圆角矩形扫描线填充（含每角半径）、描边；容器树序绘制、子覆盖父；
 - **填充边界**：paint 栈只取 `PaintList::representative_color()`（首个可见层的代表色）做平面填充，不做渐变光栅化、多 paint 合成或层 blend——SVG/React 才是 paint 栈的完整表达面；
-- **矢量路径**：`style.path` 不参与光栅化，按节点矩形 bbox 平面填充；**仍沿用节点 `corner_radius`**，且 `stroke=none` 时仍按 `#C8CDD6` 补边（R10 要求的“path 直角、stroke=none 不补边”尚未实现，属边界）；
+- **矢量路径**：`style.path` 不参与光栅化，按节点 bbox 平面填充（R10 目标为**直角 bbox**，当前实现**仍沿用节点 `corner_radius`**），且 `stroke=none` 时仍按 `#C8CDD6` 补边（R10 要求的“不应用 corner_radius、stroke=none 不补边”尚未实现，属边界）；
 - **抗锯齿**：在 2x 缓冲上光栅化，再 2×2 盒式滤波 downscale——边缘平滑、圆角柔和；
 - **文字**：内置 5×7 位图字体，支持节点文本标注（终端外预览无字体依赖的关键）；
 - **压缩 `deflate.mbt`**：纯 MoonBit 的 DEFLATE fixed-Huffman 实现（vendored from mizchi/zlib，Apache-2.0），`png_encode_deflate` 输出的 PNG 比 store-mode 小 **5–20 倍**；
@@ -167,11 +171,15 @@ rt.hot_reload(decl)          // 更新声明文本，保留运行时状态
 任何后端（HTML Canvas / Skia / SVG / 终端 / OpenGL）都能消费同一份 RenderPlan——宿主编辑器接入时不必理解场景图，只需实现一个显示列表解释器。事件与渲染分离也让交互流（tap 跳转画板）在任意宿主一致复现。
 
 **路径边界**：`RenderPlan` 只有 `CmdRect`/`CmdText` 等既有命令，没有 `CmdPath`；
-path 节点在本轮仍以 bbox `CmdRect` 出现，legacy `render_plan()` 对含 path 的文档
-**不会**返回 `render_plan_unsupported`（该错误码是计划项，未实现）。
-`render_plan_report()` 与 `RenderPlanReport{plan,unsupported,protocol}` 也未落地；
-需要识别“该文档含 path、当前显示列表不足以表达”的宿主，只能自行检查
-`query_nodes` 的 `style.path` 或消费 `vector_issues`。
+path 节点以**直角 bbox `CmdRect`（radius=0.0）** 出现（非 path 节点保持 `corner_radius`），
+`RenderPlan` / `RenderCommand` 结构未改。报告面**已落地**：
+`MoonVizRT::render_plan_report()` 返回 `RenderPlanReport{plan,unsupported,protocol}`
+（protocol 固定 `render_plan_report:v1`），`plan` 与 legacy `render_plan()` 同源
+（共用 `rt_build_plan`，命令序列逐条一致）；`unsupported` 按树遍历序列出
+`render_plan_unsupported:<node_id>`（无 path 节点时为 `[]`）；`RenderPlanReport::to_json`
+输出 `{"protocol":"render_plan_report:v1","unsupported":[...],"plan":{"artboard":...,"width":...,"height":...,"commands":[...]}}`。
+legacy `render_plan()` 仍返回裸 `RenderPlan`（不携带 unsupported 清单），需要识别降级面的
+宿主走 `render_plan_report()`。
 
 ## 4. 交互流渲染
 

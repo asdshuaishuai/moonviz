@@ -263,6 +263,569 @@ fn edit_is_numeric_key(k : String) -> Bool {
 }
 
 ///|
+/// 路径串归一（R1/R4）：trim 后空或 "none" 清除 → ""。
+fn edit_normalize_path(raw : String) -> String {
+  let t = raw.trim().to_owned()
+  if t == "" || t == "none" {
+    ""
+  } else {
+    t
+  }
+}
+
+///|
+/// 按 kvs 顺序计算最终宽/高规格（R6 零尺寸与同批 w/h+path 判定用）。
+fn edit_final_size_spec(
+  initial : SizeSpec,
+  kvs : Array[(String, String)],
+  is_width : Bool,
+) -> SizeSpec {
+  let mut spec = initial
+  for kv in kvs.iter() {
+    let (raw_k, v) = kv
+    let k = normalize_edit_key(raw_k)
+    if is_width {
+      match k {
+        "w" =>
+          spec = match v {
+            "fill" => Fill
+            "hug" => Hug
+            _ =>
+              match vec_number_parse(v) {
+                Some(d) => Fixed(d)
+                None => spec
+              }
+          }
+        "width_mode" =>
+          match v {
+            "hug" => spec = Hug
+            "fill" => spec = Fill
+            _ => ()
+          }
+        _ => ()
+      }
+    } else {
+      match k {
+        "h" =>
+          spec = match v {
+            "fill" => Fill
+            "hug" => Hug
+            _ =>
+              match vec_number_parse(v) {
+                Some(d) => Fixed(d)
+                None => spec
+              }
+          }
+        "height_mode" =>
+          match v {
+            "hug" => spec = Hug
+            "fill" => spec = Fill
+            _ => ()
+          }
+        _ => ()
+      }
+    }
+  }
+  spec
+}
+
+///|
+/// fields 计数（R4 共享校验器拆分后保留 edit_node 信封 fields 语义）：
+/// 与 apply 循环同条件计一次 —— x_mode/y_mode 仅 center/start、layout 仅
+/// none/vertical/horizontal、gap/justify/padding 仅 layout Some 时计。
+fn edit_fields_count(node : Node, kvs : Array[(String, String)]) -> Int32 {
+  let mut has_layout = match node.layout {
+    Some(_) => true
+    None => false
+  }
+  let mut n = 0
+  for kv in kvs.iter() {
+    let (raw_k, v) = kv
+    let k = normalize_edit_key(raw_k)
+    match k {
+      "x_mode" => if v == "center" || v == "start" { n = n + 1 }
+      "y_mode" => if v == "center" || v == "start" { n = n + 1 }
+      "layout" =>
+        if v == "none" {
+          n = n + 1
+          has_layout = false
+        } else if v == "vertical" || v == "horizontal" {
+          n = n + 1
+          has_layout = true
+        }
+      "gap" | "justify" | "padding" => if has_layout { n = n + 1 }
+      _ => n = n + 1
+    }
+  }
+  n
+}
+
+///|
+/// R4 共享 k=v 校验/应用器（edit_node 与 place_component 单一事实源）：
+/// 在节点副本上校验并应用全部 k=v，任一失败返回 Err 且不触碰文档；
+/// 未知键返回 unknown_prefix + raw_k。
+///
+/// 语义要点：
+/// - fill/text_color 先 paint_canonical 严格校验（非法 → paint_invalid），
+///   应用时按 self.tokens.resolve_paint 解析令牌；stroke 走 resolve_color。
+/// - 数值键整串严格解析（vec_number_parse），w/h 还须 0 ≤ v ≤ SIZE_SANITY_LIMIT。
+/// - path 写面：非 Rect → path_requires_rect:<kind>；vec_path_validate 严格校验；
+///   同批 path+Hug（最终状态）→ path_size_unsupported:hug。
+/// - R6：path 节点最终 Fixed w/h == 0（同批未清空 path）→ invalid_number:w|h。
+/// - R6：非同批 path 的 size 变更不改写 style.path；仅当 path 非空、
+///   path_frame 为 0 且原 Fixed 宽高 > 0 时先捕获旧 Fixed 宽高为 frame；
+///   以 vec_scale_path_strict(authored, frame→新尺寸) 校验越界，合法只在
+///   读时 resolved 缩放；失败且 authored 合法 → path_numeric_range:0 原子失败。
+/// - 同批 path 写（非清空）落 authored 并写 path_frame_w/h=最终 Fixed 尺寸
+///   （最终非 Fixed 写 0/0）并清 path_error；清空时 frame 归零、path_error=""。
+pub fn Project::validate_edit_kvs(
+  self : Project,
+  node : Node,
+  kvs : Array[(String, String)],
+  unknown_prefix~ : String,
+) -> Result[Node, String] {
+  let kind_name = edit_kind_name(node.kind)
+  let mut path_write = false
+  let mut path_kv_present = false
+  let mut size_mode_write = false
+  // ---- 前置校验 pass（任何失败均不触碰文档/节点） ----
+  for kv in kvs.iter() {
+    let (raw_k, v) = kv
+    let k = normalize_edit_key(raw_k)
+    if !is_edit_key(k) {
+      return Err(unknown_prefix + raw_k)
+    }
+    if k == "motion" {
+      match validate_node_motion(v) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    if k == "fill" || k == "text_color" {
+      match paint_canonical(v) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    if k == "path" {
+      path_kv_present = true
+      let t = edit_normalize_path(v)
+      if t != "" {
+        match node.kind {
+          Rect => ()
+          _ => return Err("path_requires_rect:" + kind_name)
+        }
+        match vec_path_validate(t) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        path_write = true
+      }
+    }
+    if k == "width_mode" || k == "height_mode" || k == "w" || k == "h" {
+      size_mode_write = true
+    }
+    if edit_is_numeric_key(k) {
+      if (k == "w" || k == "h") && (v == "fill" || v == "hug") {
+        // 尺寸模式简写
+      } else {
+        match vec_number_parse(v) {
+          Some(x) =>
+            if (k == "w" || k == "h") &&
+              (x < 0.0 || x > SIZE_SANITY_LIMIT) {
+              return Err("invalid_number:" + k)
+            }
+          None => return Err("invalid_number:" + k)
+        }
+      }
+    }
+  }
+  // ---- 最终状态判定：Hug / 零尺寸（与 k=v 顺序无关） ----
+  let current_norm = edit_normalize_path(node.style.path)
+  let mut final_has_path = current_norm != ""
+  let mut final_w_hug = match node.width {
+    Hug => true
+    _ => false
+  }
+  let mut final_h_hug = match node.height {
+    Hug => true
+    _ => false
+  }
+  for kv in kvs.iter() {
+    let (raw_k, v) = kv
+    let k = normalize_edit_key(raw_k)
+    match k {
+      "path" => final_has_path = edit_normalize_path(v) != ""
+      "w" => final_w_hug = v == "hug"
+      "width_mode" =>
+        if v == "hug" {
+          final_w_hug = true
+        } else if v == "fill" {
+          final_w_hug = false
+        }
+      "h" => final_h_hug = v == "hug"
+      "height_mode" =>
+        if v == "hug" {
+          final_h_hug = true
+        } else if v == "fill" {
+          final_h_hug = false
+        }
+      _ => ()
+    }
+  }
+  if (path_write || size_mode_write) &&
+    final_has_path &&
+    (final_w_hug || final_h_hug) {
+    return Err("path_size_unsupported:hug")
+  }
+  let final_w_spec = edit_final_size_spec(node.width, kvs, true)
+  let final_h_spec = edit_final_size_spec(node.height, kvs, false)
+  // R6 零尺寸门仅约束写面（同批写 path 或改尺寸）：legacy 零尺寸 path 节点
+  // 的无关属性编辑（name/fill/...）不得被拒——lenient 载入只诊断不阻断。
+  if (path_write || size_mode_write) && final_has_path {
+    match final_w_spec {
+      Fixed(v) => if v == 0.0 { return Err("invalid_number:w") }
+      _ => ()
+    }
+    match final_h_spec {
+      Fixed(v) => if v == 0.0 { return Err("invalid_number:h") }
+      _ => ()
+    }
+  }
+  // ---- 应用 pass（节点副本） ----
+  let mut cur = node
+  if size_mode_write &&
+    !path_kv_present &&
+    current_norm != "" &&
+    cur.style.path_frame_w == 0.0 &&
+    cur.style.path_frame_h == 0.0 {
+    match (node.width, node.height) {
+      (Fixed(ow), Fixed(oh)) =>
+        if ow > 0.0 && oh > 0.0 {
+          cur = {
+            ..cur,
+            style: { ..cur.style, path_frame_w: ow, path_frame_h: oh },
+          }
+        }
+      _ => ()
+    }
+  }
+  let applied : Array[String] = []
+  for kv in kvs.iter() {
+    let (raw_k, v) = kv
+    let k = normalize_edit_key(raw_k)
+    let d = match vec_number_parse(v) {
+      Some(x) => x
+      None => 0.0
+    }
+    match k {
+      // w/h 只改尺寸规格，不改写 authored path（R6 读时 resolver）
+      "w" => {
+        let next_w = match v {
+          "fill" => Fill
+          "hug" => Hug
+          _ => Fixed(d)
+        }
+        cur = { ..cur, width: next_w, }
+        applied.push("w")
+      }
+      "h" => {
+        let next_h = match v {
+          "fill" => Fill
+          "hug" => Hug
+          _ => Fixed(d)
+        }
+        cur = { ..cur, height: next_h, }
+        applied.push("h")
+      }
+      "text" => {
+        cur = { ..cur, text: v, }
+        applied.push("text")
+      }
+      "fill" => {
+        cur = {
+          ..cur,
+          style: { ..cur.style, fill: self.tokens.resolve_paint(v), },
+        }
+        applied.push("fill")
+      }
+      "text_color" => {
+        cur = {
+          ..cur,
+          style: {
+            ..cur.style,
+            text_color: self.tokens.resolve_paint(v),
+          },
+        }
+        applied.push("text_color")
+      }
+      "stroke" => {
+        cur = {
+          ..cur,
+          style: { ..cur.style, stroke: self.tokens.resolve_color(v), },
+        }
+        applied.push("stroke")
+      }
+      "radius" => {
+        cur = { ..cur, style: { ..cur.style, corner_radius: d, }, }
+        applied.push("radius")
+      }
+      "opacity" => {
+        let o = if d < 0.0 { 0.0 } else if d > 1.0 { 1.0 } else { d }
+        cur = { ..cur, style: { ..cur.style, opacity: o, }, }
+        applied.push("opacity")
+      }
+      "font_size" => {
+        cur = { ..cur, style: { ..cur.style, font_size: d, }, }
+        applied.push("font_size")
+      }
+      "weight" => {
+        cur = { ..cur, style: { ..cur.style, font_weight: v, }, }
+        applied.push("weight")
+      }
+      "shadow" => {
+        cur = { ..cur, style: { ..cur.style, shadow: v, }, }
+        applied.push("shadow")
+      }
+      "rotate" => {
+        cur = { ..cur, style: { ..cur.style, rotate: d, }, }
+        applied.push("rotate")
+      }
+      "blur" => {
+        let b = if d < 0.0 { 0.0 } else { d }
+        cur = { ..cur, style: { ..cur.style, blur: b, }, }
+        applied.push("blur")
+      }
+      "blend" => {
+        cur = { ..cur, style: { ..cur.style, blend: v, }, }
+        applied.push("blend")
+      }
+      "line" => {
+        let lh = if d < 1.0 { 1.0 } else { d }
+        cur = { ..cur, style: { ..cur.style, line_height: lh, }, }
+        applied.push("line")
+      }
+      "tracking" => {
+        cur = { ..cur, style: { ..cur.style, tracking: d, }, }
+        applied.push("tracking")
+      }
+      "constraint" => {
+        cur = { ..cur, constraint: v, }
+        applied.push("constraint")
+      }
+      "name" => {
+        cur = { ..cur, name: v, }
+        applied.push("name")
+      }
+      "stroke_width" => {
+        let sw = if d < 0.0 { 0.0 } else { d }
+        cur = { ..cur, style: { ..cur.style, stroke_width: sw, }, }
+        applied.push("stroke_width")
+      }
+      "align" => {
+        let a = if v == "center" || v == "right" { v } else { "left" }
+        cur = { ..cur, style: { ..cur.style, text_align: a, }, }
+        applied.push("align")
+      }
+      "italic" => {
+        let f = if v == "true" || v == "1" || v == "italic" {
+          "italic"
+        } else {
+          "normal"
+        }
+        cur = { ..cur, style: { ..cur.style, font_style: f, }, }
+        applied.push("italic")
+      }
+      "motion" => {
+        cur = { ..cur, style: { ..cur.style, motion: v, }, }
+        applied.push("motion")
+      }
+      "dash" => {
+        let ds = if v == "dashed" || v == "dotted" { v } else { "solid" }
+        cur = { ..cur, style: { ..cur.style, stroke_dash: ds, }, }
+        applied.push("dash")
+      }
+      "flip" => {
+        let f = match v {
+          "h" | "horizontal" => "h"
+          "v" | "vertical" => "v"
+          "both" => "both"
+          _ => "none"
+        }
+        cur = { ..cur, style: { ..cur.style, flip: f, }, }
+        applied.push("flip")
+      }
+      // R6：同批 path 落 authored，并按最终 Fixed 尺寸写 frame（非 Fixed
+      // 写 0/0）；清空时 frame 归零、path_error 清空。
+      "path" => {
+        let t = edit_normalize_path(v)
+        if t == "" {
+          cur = {
+            ..cur,
+            style: {
+              ..cur.style,
+              path: "",
+              path_frame_w: 0.0,
+              path_frame_h: 0.0,
+              path_error: "",
+            },
+          }
+        } else {
+          let (fw, fh) = match (final_w_spec, final_h_spec) {
+            (Fixed(w), Fixed(h)) => (w, h)
+            _ => (0.0, 0.0)
+          }
+          cur = {
+            ..cur,
+            style: {
+              ..cur.style,
+              path: t,
+              path_frame_w: fw,
+              path_frame_h: fh,
+              path_error: "",
+            },
+          }
+        }
+        applied.push("path")
+      }
+      "visible" => {
+        let vis = !(v == "false" ||
+          v == "0" ||
+          v == "off" ||
+          v == "hidden")
+        cur = { ..cur, style: { ..cur.style, visible: vis, }, }
+        applied.push("visible")
+      }
+      "width_mode" => {
+        match v {
+          "hug" => cur = { ..cur, width: Hug, }
+          "fill" => cur = { ..cur, width: Fill, }
+          _ => ()
+        }
+        applied.push("width_mode")
+      }
+      "height_mode" => {
+        match v {
+          "hug" => cur = { ..cur, height: Hug, }
+          "fill" => cur = { ..cur, height: Fill, }
+          _ => ()
+        }
+        applied.push("height_mode")
+      }
+      "x_mode" =>
+        if v == "center" {
+          cur = { ..cur, x: CenterInParent, }
+          applied.push("x_mode")
+        } else if v == "start" {
+          cur = { ..cur, x: AlignStart(pos_offset_x(cur.x)), }
+          applied.push("x_mode")
+        }
+      "y_mode" =>
+        if v == "center" {
+          cur = { ..cur, y: CenterInParent, }
+          applied.push("y_mode")
+        } else if v == "start" {
+          cur = { ..cur, y: AlignStart(pos_offset_y(cur.y)), }
+          applied.push("y_mode")
+        }
+      "layout" =>
+        match v {
+          "none" => {
+            cur = { ..cur, layout: None, }
+            applied.push("layout")
+          }
+          "vertical" | "horizontal" => {
+            let base = match cur.layout {
+              Some(l) => l
+              None =>
+                {
+                  dir: Vertical,
+                  gap: 0.0,
+                  justify: Start,
+                  padding: Padding::uniform(0.0),
+                }
+            }
+            let dir = if v == "horizontal" {
+              Horizontal
+            } else {
+              Vertical
+            }
+            cur = { ..cur, layout: Some({ ..base, dir, }), }
+            applied.push("layout")
+          }
+          _ => ()
+        }
+      "gap" =>
+        match cur.layout {
+          Some(l) => {
+            let g = if d < 0.0 { 0.0 } else { d }
+            cur = { ..cur, layout: Some({ ..l, gap: g, }), }
+            applied.push("gap")
+          }
+          None => ()
+        }
+      "justify" =>
+        match cur.layout {
+          Some(l) => {
+            let j = match v {
+              "center" => Center
+              "end" => End
+              _ => Start
+            }
+            cur = { ..cur, layout: Some({ ..l, justify: j, }), }
+            applied.push("justify")
+          }
+          None => ()
+        }
+      "padding" =>
+        match cur.layout {
+          Some(l) => {
+            let p = if d < 0.0 { 0.0 } else { d }
+            cur = {
+              ..cur,
+              layout: Some({ ..l, padding: Padding::uniform(p), }),
+            }
+            applied.push("padding")
+          }
+          None => ()
+        }
+      _ => ()
+    }
+  }
+  // ---- R6：非同批 path 的尺寸变更只做越界校验，不改写 authored ----
+  if size_mode_write && !path_kv_present {
+    let final_norm = edit_normalize_path(cur.style.path)
+    if final_norm != "" {
+      let fw = cur.style.path_frame_w
+      let fh = cur.style.path_frame_h
+      match (final_w_spec, final_h_spec) {
+        (Fixed(nw), Fixed(nh)) =>
+          if !fw.is_nan() &&
+            !fw.is_inf() &&
+            !fh.is_nan() &&
+            !fh.is_inf() &&
+            fw > 0.0 &&
+            fh > 0.0 &&
+            nw > 0.0 &&
+            nh > 0.0 &&
+            (nw != fw || nh != fh) {
+            let valid = match vec_path_validate(cur.style.path) {
+              Ok(_) => true
+              Err(_) => false
+            }
+            match vec_scale_path_strict(cur.style.path, nw / fw, nh / fh) {
+              Ok(_) => ()
+              Err(_) => if valid { return Err("path_numeric_range:0") }
+            }
+          }
+        _ => ()
+      }
+    }
+  }
+  Ok(cur)
+}
+
+///|
 /// 人类编辑：key=value 批量更新节点属性。
 /// 支持键：w h text fill text_color stroke radius opacity font_size weight path
 ///
@@ -281,432 +844,21 @@ pub fn Project::edit_node(
         Some(n) => n
         None => return Err("unknown_node: \{node_id}")
       }
-      let kind_name = edit_kind_name(node.kind)
-      let mut path_write = false
-      let mut path_kv_present = false
-      let mut size_mode_write = false
-      // 未识别 key 显式拒绝（不落任何字段）——与 restyle 的 no_kv_pairs
-      // 防御对称：typo 必须报错，而不是成功响应 + fields:0
-      for kv in kvs.iter() {
-        let (raw_k, v) = kv
-        let k = normalize_edit_key(raw_k)
-        if !is_edit_key(k) {
-          return Err("mbt_operation_unknown_key:" + raw_k)
-        }
-        // motion 前置白名单校验（update 闭包返回 Node 不能报错——
-        // 非法预设必须在进入闭包前拒绝）
-        if k == "motion" {
-          match validate_node_motion(v) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-        }
-        if k == "fill" || k == "text_color" {
-          match paint_canonical(v) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-        }
-        if k == "path" {
-          path_kv_present = true
-          let t = v.trim().to_owned()
-          if !(t == "" || t == "none") {
-            // R4：style.path 的唯一合法宿主是 kind=Rect（先于语法校验，
-            // 非 Rect 的类型错误优先于 offset 诊断）
-            match node.kind {
-              Rect => ()
-              _ => return Err("path_requires_rect:" + kind_name)
-            }
-            // R1/R2：严格语法 + 坐标范围 + 非退化
-            match vec_path_validate(t) {
-              Ok(_) => ()
-              Err(e) => return Err(e)
-            }
-            path_write = true
-          }
-        }
-        if k == "width_mode" || k == "height_mode" || k == "w" || k == "h" {
-          size_mode_write = true
-        }
-        if edit_is_numeric_key(k) {
-          if (k == "w" || k == "h") && (v == "fill" || v == "hug") {
-            // 尺寸模式简写（R6 的 Hug 限制在下面单独处理）
-          } else {
-            match vec_number_parse(v) {
-              Some(x) =>
-                // R7：尺寸硬写必须落在 size_is_valid 域内
-                if (k == "w" || k == "h") &&
-                  (x < 0.0 || x > SIZE_SANITY_LIMIT) {
-                  return Err("invalid_number:" + k)
-                }
-              None => return Err("invalid_number:" + k)
-            }
-          }
+      match
+        self.validate_edit_kvs(
+          node,
+          kvs,
+          unknown_prefix="mbt_operation_unknown_key:",
+        ) {
+        Err(e) => Err(e)
+        Ok(cur) => {
+          let _ = ab.doc.update_node(node_id, _ => cur)
+          self.revision = self.revision + 1
+          Ok(
+            "{\"ok\":true,\"op\":\"update\",\"node\":\"\{node_id}\",\"fields\":\{edit_fields_count(node, kvs)}}",
+          )
         }
       }
-      // R6 hard write：path 节点禁止 Hug（legacy hug+path 载入仍允许，
-      // 由债面报告）。判定必须与 k=v 顺序无关：取最终的 path 状态与最终的
-      // width/height 模式（w=hug/h=hug 简写与 width_mode/height_mode=hug 同权）。
-      let current_path = node.style.path.trim().to_owned()
-      let has_path_now = current_path != "" && current_path != "none"
-      let mut final_has_path = has_path_now
-      let mut final_w_hug = match node.width {
-        Hug => true
-        _ => false
-      }
-      let mut final_h_hug = match node.height {
-        Hug => true
-        _ => false
-      }
-      for kv in kvs.iter() {
-        let (raw_k, v) = kv
-        let k = normalize_edit_key(raw_k)
-        match k {
-          "path" => {
-            let t = v.trim()
-            final_has_path = !(t == "" || t == "none")
-          }
-          "w" => final_w_hug = v == "hug"
-          "width_mode" =>
-            if v == "hug" {
-              final_w_hug = true
-            } else if v == "fill" {
-              final_w_hug = false
-            }
-          "h" => final_h_hug = v == "hug"
-          "height_mode" =>
-            if v == "hug" {
-              final_h_hug = true
-            } else if v == "fill" {
-              final_h_hug = false
-            }
-          _ => ()
-        }
-      }
-      if (path_write || size_mode_write) &&
-        final_has_path &&
-        (final_w_hug || final_h_hug) {
-        return Err("path_size_unsupported:hug")
-      }
-      let applied : Array[String] = []
-      let mut cur = node
-      for kv in kvs.iter() {
-          let (raw_k, v) = kv
-          let k = normalize_edit_key(raw_k)
-          let d = match vec_number_parse(v) {
-            Some(x) => x
-            None => 0.0
-          }
-          match k {
-            // w/h 接受数字（Fixed）或 "fill"/"hug" 简写（与 @decl.fill/@decl.hug 同义）
-            "w" => {
-              let next_w = match v {
-                "fill" => Fill
-                "hug" => Hug
-                _ => Fixed(d)
-              }
-              // 矢量节点跟框缩放：路径坐标是节点局部像素，改宽必须同步 x。
-              // R6：同批写 path 时 path 按最终 frame 解释，不得二次放大。
-              if cur.style.path != "" && d > 0.0 && !path_kv_present {
-                let ow = match cur.width {
-                  Fixed(x) => x
-                  _ => 0.0
-                }
-                if ow > 0.0 && d != ow {
-                  // R2：合法 path 缩放后越界必须原子失败；legacy 非法 path
-                  // 保持原样（由债面报告），不得因改宽而被拒绝。
-                  let valid = match vec_path_validate(cur.style.path) {
-                    Ok(_) => true
-                    Err(_) => false
-                  }
-                  match vec_scale_path_strict(cur.style.path, d / ow, 1.0) {
-                    Ok(p) => cur = { ..cur, style: { ..cur.style, path: p } }
-                    Err(e) =>
-                      if valid {
-                        return Err(e)
-                      }
-                  }
-                }
-              }
-              cur = { ..cur, width: next_w, }
-              applied.push("w")
-            }
-            "h" => {
-              let next_h = match v {
-                "fill" => Fill
-                "hug" => Hug
-                _ => Fixed(d)
-              }
-              if cur.style.path != "" && d > 0.0 && !path_kv_present {
-                let oh = match cur.height {
-                  Fixed(x) => x
-                  _ => 0.0
-                }
-                if oh > 0.0 && d != oh {
-                  let valid = match vec_path_validate(cur.style.path) {
-                    Ok(_) => true
-                    Err(_) => false
-                  }
-                  match vec_scale_path_strict(cur.style.path, 1.0, d / oh) {
-                    Ok(p) => cur = { ..cur, style: { ..cur.style, path: p } }
-                    Err(e) =>
-                      if valid {
-                        return Err(e)
-                      }
-                  }
-                }
-              }
-              cur = { ..cur, height: next_h, }
-              applied.push("h")
-            }
-            "text" => {
-              cur = { ..cur, text: v, }
-              applied.push("text")
-            }
-            "fill" => {
-              // 令牌名在此解析（place_comp 补丁同语义）——模板编辑与 Agent 传
-              // "primary" 等角色名即得主题色，字面 hex 原样透传不受影响
-              cur = {
-                ..cur,
-                style: { ..cur.style, fill: self.tokens.resolve_paint(v), },
-              }
-              applied.push("fill")
-            }
-            "text_color" => {
-              // 令牌名在此解析（place_comp 补丁同语义）——模板编辑与 Agent 传
-              // "primary" 等角色名即得主题色，字面 hex 原样透传不受影响
-              cur = {
-                ..cur,
-                style: {
-                  ..cur.style,
-                  text_color: self.tokens.resolve_paint(v),
-                },
-              }
-              applied.push("text_color")
-            }
-            "stroke" => {
-              // 令牌名在此解析（place_comp 补丁同语义）——模板编辑与 Agent 传
-              // "primary" 等角色名即得主题色，字面 hex 原样透传不受影响
-              cur = {
-                ..cur,
-                style: { ..cur.style, stroke: self.tokens.resolve_color(v), },
-              }
-              applied.push("stroke")
-            }
-            "radius" => {
-              cur = { ..cur, style: { ..cur.style, corner_radius: d, }, }
-              applied.push("radius")
-            }
-            "opacity" => {
-              let o = if d < 0.0 { 0.0 } else if d > 1.0 { 1.0 } else { d }
-              cur = { ..cur, style: { ..cur.style, opacity: o, }, }
-              applied.push("opacity")
-            }
-            "font_size" => {
-              cur = { ..cur, style: { ..cur.style, font_size: d, }, }
-              applied.push("font_size")
-            }
-            "weight" => {
-              cur = { ..cur, style: { ..cur.style, font_weight: v, }, }
-              applied.push("weight")
-            }
-            "shadow" => {
-              cur = { ..cur, style: { ..cur.style, shadow: v, }, }
-              applied.push("shadow")
-            }
-            "rotate" => {
-              cur = { ..cur, style: { ..cur.style, rotate: d, }, }
-              applied.push("rotate")
-            }
-            "blur" => {
-              let b = if d < 0.0 { 0.0 } else { d }
-              cur = { ..cur, style: { ..cur.style, blur: b, }, }
-              applied.push("blur")
-            }
-            "blend" => {
-              cur = { ..cur, style: { ..cur.style, blend: v, }, }
-              applied.push("blend")
-            }
-            "line" => {
-              let lh = if d < 1.0 { 1.0 } else { d }
-              cur = { ..cur, style: { ..cur.style, line_height: lh, }, }
-              applied.push("line")
-            }
-            "tracking" => {
-              cur = { ..cur, style: { ..cur.style, tracking: d, }, }
-              applied.push("tracking")
-            }
-            "constraint" => {
-              cur = { ..cur, constraint: v, }
-              applied.push("constraint")
-            }
-            // 节点显示名（交互标记的载体；仅当偏离 id 时写入 canonical MBT）
-            "name" => {
-              cur = { ..cur, name: v, }
-              applied.push("name")
-            }
-            "stroke_width" => {
-              let sw = if d < 0.0 { 0.0 } else { d }
-              cur = { ..cur, style: { ..cur.style, stroke_width: sw, }, }
-              applied.push("stroke_width")
-            }
-            "align" => {
-              let a = if v == "center" || v == "right" { v } else { "left" }
-              cur = { ..cur, style: { ..cur.style, text_align: a, }, }
-              applied.push("align")
-            }
-            "italic" => {
-              let f = if v == "true" || v == "1" || v == "italic" {
-                "italic"
-              } else {
-                "normal"
-              }
-              cur = { ..cur, style: { ..cur.style, font_style: f, }, }
-              applied.push("italic")
-            }
-            // 节点级开场动效：与 canonical motion= 同一写面（白名单校验在 core）
-            "motion" => {
-              cur = { ..cur, style: { ..cur.style, motion: v, }, }
-              applied.push("motion")
-            }
-            "dash" => {
-              let ds = if v == "dashed" || v == "dotted" { v } else { "solid" }
-              cur = { ..cur, style: { ..cur.style, stroke_dash: ds, }, }
-              applied.push("dash")
-            }
-            "flip" => {
-              let f = match v {
-                "h" | "horizontal" => "h"
-                "v" | "vertical" => "v"
-                "both" => "both"
-                _ => "none"
-              }
-              cur = { ..cur, style: { ..cur.style, flip: f, }, }
-              applied.push("flip")
-            }
-            // 自由路径（SVG path data，节点局部坐标）；trim 空/none 清除。
-            // 严格校验已在前置 pass 完成（R1/R2/R4），这里只落值。
-            "path" => {
-              let t = v.trim().to_owned()
-              let ps = if t == "none" || t == "" { "" } else { t }
-              cur = { ..cur, style: { ..cur.style, path: ps }, }
-              applied.push("path")
-            }
-            "visible" => {
-              let vis = !(v == "false" ||
-                v == "0" ||
-                v == "off" ||
-                v == "hidden")
-              cur = { ..cur, style: { ..cur.style, visible: vis, }, }
-              applied.push("visible")
-            }
-            // 尺寸模式：hug（包裹内容）/ fill（撑满父容器）——布局引擎早已支持，
-            // 此前只能通过 w/h 写死 Fixed。
-            "width_mode" => {
-              match v {
-                "hug" => cur = { ..cur, width: Hug, }
-                "fill" => cur = { ..cur, width: Fill, }
-                _ => ()
-              }
-              applied.push("width_mode")
-            }
-            "height_mode" => {
-              match v {
-                "hug" => cur = { ..cur, height: Hug, }
-                "fill" => cur = { ..cur, height: Fill, }
-                _ => ()
-              }
-              applied.push("height_mode")
-            }
-            // 位置模式：center（父容器居中）/ end（贴 end 边，offset 由 dx/dy 语义另给）
-            "x_mode" =>
-              if v == "center" {
-                cur = { ..cur, x: CenterInParent, }
-                applied.push("x_mode")
-              } else if v == "start" {
-                cur = { ..cur, x: AlignStart(pos_offset_x(cur.x)), }
-                applied.push("x_mode")
-              }
-            "y_mode" =>
-              if v == "center" {
-                cur = { ..cur, y: CenterInParent, }
-                applied.push("y_mode")
-              } else if v == "start" {
-                cur = { ..cur, y: AlignStart(pos_offset_y(cur.y)), }
-                applied.push("y_mode")
-              }
-            // 容器栈布局：layout=vertical|horizontal 启用/切换；none 还原为绝对定位。
-            // 此前 StackLayout 只能由模板或 place 产生，update 完全无法设置。
-            "layout" =>
-              match v {
-                "none" => {
-                  cur = { ..cur, layout: None, }
-                  applied.push("layout")
-                }
-                "vertical" | "horizontal" => {
-                  let base = match cur.layout {
-                    Some(l) => l
-                    None =>
-                      {
-                        dir: Vertical,
-                        gap: 0.0,
-                        justify: Start,
-                        padding: Padding::uniform(0.0),
-                      }
-                  }
-                  let dir = if v == "horizontal" {
-                    Horizontal
-                  } else {
-                    Vertical
-                  }
-                  cur = { ..cur, layout: Some({ ..base, dir, }), }
-                  applied.push("layout")
-                }
-                _ => ()
-              }
-            "gap" =>
-              match cur.layout {
-                Some(l) => {
-                  let g = if d < 0.0 { 0.0 } else { d }
-                  cur = { ..cur, layout: Some({ ..l, gap: g, }), }
-                  applied.push("gap")
-                }
-                None => ()
-              }
-            "justify" =>
-              match cur.layout {
-                Some(l) => {
-                  let j = match v {
-                    "center" => Center
-                    "end" => End
-                    _ => Start
-                  }
-                  cur = { ..cur, layout: Some({ ..l, justify: j, }), }
-                  applied.push("justify")
-                }
-                None => ()
-              }
-            // 统一内边距（四边同值）；细分方向由模板/组件承担
-            "padding" =>
-              match cur.layout {
-                Some(l) => {
-                  let p = if d < 0.0 { 0.0 } else { d }
-                  cur = {
-                    ..cur,
-                    layout: Some({ ..l, padding: Padding::uniform(p), }),
-                  }
-                  applied.push("padding")
-                }
-                None => ()
-              }
-            _ => ()
-          }
-      }
-      let _ = ab.doc.update_node(node_id, _ => cur)
-      self.revision = self.revision + 1
-      Ok(
-        "{\"ok\":true,\"op\":\"update\",\"node\":\"\{node_id}\",\"fields\":\{applied.length()}}",
-      )
     }
   }
 }

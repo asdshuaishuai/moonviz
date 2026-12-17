@@ -152,12 +152,12 @@ pub fn list_tools() -> Array[AgentTool] {
   // ---- 节点查询 / 编辑 ----
   add(
     "query_nodes",
-    "Query nodes of an artboard (id/kind/component/rect/style/text).",
+    "Query nodes of an artboard (id/kind/component/rect/style/text). style.path is the resolved path (authored path scaled from path_frame_w/h to the solved rect), suppressed for non-Rect nodes; style includes path_frame_w/h, and sketch_oid/source_class/path_error only when non-empty (path_error is Rect-only).",
     [s("artboard", "artboard id")],
   )
   add(
     "place_component",
-    "Place a component instance on an artboard at final size (w/h applied at place time, so gate surfaces evaluate the final bbox). k=v path writes use the same vector rules as update_node (kind=Rect only; path_invalid:<offset>, path_numeric_range:<offset>, path_degenerate:<reason>, path_requires_rect:<kind>). NOTE: place inserts (and applies w/h) before validating path, so a failed path k=v can leave the node inserted with the applied size.",
+    "Place a component instance on an artboard at final size (w/h applied at place time, so gate surfaces evaluate the final bbox). Transactional: all k=v (including path) are validated on the staged node before a single insert_node commit; any failure leaves the document unchanged and inserts nothing. k=v path writes use the shared validate_edit_kvs rules (kind=Rect only; path_invalid:<offset>, path_numeric_range:<offset>, path_degenerate:<reason>, path_requires_rect:<kind>, path_size_unsupported:hug, invalid_number:<field> for zero path-node w/h, unknown k=v -> place_unknown_key:<key>); a successful path write records path_frame_w/h and clears path_error. Numeric args x/y/w/h are strict decimals (invalid_number:<key>).",
     [
       s("artboard", "artboard id"),
       s("component_id", "component id from list_components"),
@@ -174,7 +174,7 @@ pub fn list_tools() -> Array[AgentTool] {
     s("artboard", "artboard id"),
     s("node_id", "node id"),
     s(
-      "args", "k=v keys: w h text fill text_color stroke stroke_width radius opacity font_size weight shadow rotate blur blend line_height tracking flip text_align font_style stroke_dash path visible constraint. Image src goes in text=<url>. path is SVG path data M/L/H/V/C/S/Q/T/A/Z in node-local pixels, kind=Rect only; empty or none clears. Validation is strict and atomic: path_invalid:<offset>, path_numeric_range:<offset>, path_degenerate:no_drawable_segment|zero_length, path_requires_rect:<kind>, path_size_unsupported:hug, invalid_number:<field>; on error the document is unchanged",
+      "args", "k=v keys: w h text fill text_color stroke stroke_width radius opacity font_size weight shadow rotate blur blend line_height tracking flip text_align font_style stroke_dash path visible constraint. Image src goes in text=<url>. path is SVG path data M/L/H/V/C/S/Q/T/A/Z in node-local pixels, kind=Rect only; empty or none clears (also resets path_frame_w/h and path_error). A path write records path_frame_w/h = final Fixed size; later w/h changes do NOT rewrite authored style.path, they only validate strict scaling against authored frame (path_numeric_range:0 on overflow) and reads/renders use the resolved path; path nodes reject zero Fixed w/h. All numeric keys are strict whole-token decimals. Validation is strict and atomic: path_invalid:<offset>, path_numeric_range:<offset>, path_degenerate:no_drawable_segment|zero_length, path_requires_rect:<kind>, path_size_unsupported:hug, invalid_number:<field>; on error the document is unchanged",
     ),
   ])
   add("move_node", "Move a node to absolute x/y.", [
@@ -201,11 +201,15 @@ pub fn list_tools() -> Array[AgentTool] {
       s("nodes", "comma-separated node ids"),
     ],
   )
-  add("resize_canvas", "Resize an artboard canvas.", [
-    s("artboard", "artboard id"),
-    n("width", "new width (finite, >0, <=1e6)"),
-    n("height", "new height (finite, >0, <=1e6)"),
-  ])
+  add(
+    "resize_canvas",
+    "Resize an artboard canvas. Atomic: width/height must be strict finite numbers >0 and <=1e6 (invalid_number:<key>); reflow failures return invalid_resize_size:<w>x<h> or invalid_resize_size:<node_id> and leave the original document unchanged. Authored style.path/path_frame are never rewritten: path scaling overflow fails the whole resize, valid paths resolve to the new solved size at read time.",
+    [
+      s("artboard", "artboard id"),
+      n("width", "new width (finite, >0, <=1e6)"),
+      n("height", "new height (finite, >0, <=1e6)"),
+    ],
+  )
   add(
     "restyle_component",
     "Restyle a user component definition (affects instances).",
@@ -295,7 +299,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "import_sketch",
-    "Import a .sketch archive (v123 baseline) into the session: artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap flows become a Project. Symbol instances expand against a cross-page symbolMaster index (instance scale, path-aware overrideValues for text/image/visibility/color/text style/layer style and nested symbol swap, background, cycle/depth/node-budget guards; definition subtrees keep nested instances static). Also derives a design_spec draft (source:sketch — background/primary/surface/text colors, body/h1/caption sizes, sm/md/lg radii), a spec_gaps array for missing keys (never invented), and report-only component candidates (app_bar/tab_bar/button/text_input/card/list_item in recognized.components), state candidates from layer names (pressed/disabled/hover/active in recognized.states), plus interaction_gaps. ZIP limits and path traversal are enforced; fills[] round-trip as a canonical paint stack (multi-fill, N-stop linear/radial gradients, pattern images, per-paint alpha/blend, disabled). ShapePath/line/triangle/polygon/star and compound shapeGroup paths import as vector NodeStyle.path (arcs converted to cubic Bezier); oval w==h keeps corner_radius=w/2 while w!=h becomes a four-cubic Bezier path (no capsule approximation), and clipping-mask groups degrade to a bbox Rect placeholder (children=[], sketch_clipping_mask_unsupported:<group>) with zero-dimension path frames rebuilt from curvePoint bbox (sketch_path_degenerate_frame). flips (isFlippedHorizontal/Vertical), border dashPattern (mapped to dashed/dotted), and node-level blendMode round-trip. Library symbols, Smart Layout dynamic semantics, boolean difference/intersection, clipping masks, point cornerRadius, shadows and angular/noise gradients or pattern-tile scaling are reported in lossy (never silently dropped); vector provenance (path_frame/source_class/raw oid) is NOT persisted in v1, so oval-derived paths carry no source marker on export. Returns board/node/text/image counts + device_classes + entry_board/entry_source (Sketch isFlowHome, else first board) + design_spec + spec_gaps + recognized + warnings/lossy (empty arrays are []).",
+    "Import a .sketch archive (v123 baseline) into the session: artboards, groups, text, rectangles/ovals, bitmaps (data URL) and tap flows become a Project. Symbol instances expand against a cross-page symbolMaster index (instance scale, path-aware overrideValues for text/image/visibility/color/text style/layer style and nested symbol swap, background, cycle/depth/node-budget guards; definition subtrees keep nested instances static). Also derives a design_spec draft (source:sketch — background/primary/surface/text colors, body/h1/caption sizes, sm/md/lg radii), a spec_gaps array for missing keys (never invented), and report-only component candidates (app_bar/tab_bar/button/text_input/card/list_item in recognized.components), state candidates from layer names (pressed/disabled/hover/active in recognized.states), plus interaction_gaps. ZIP limits and path traversal are enforced; fills[] round-trip as a canonical paint stack (multi-fill, N-stop linear/radial gradients, pattern images, per-paint alpha/blend, disabled). ShapePath/line/triangle/polygon/star and compound shapeGroup paths import as vector NodeStyle.path (arcs converted to cubic Bezier); oval w==h keeps corner_radius=w/2 while w!=h becomes a four-cubic Bezier path (no capsule approximation), and clipping-mask groups degrade to a bbox Rect placeholder (children=[], sketch_clipping_mask_unsupported:<group>) with zero-dimension path frames rebuilt from curvePoint bbox (sketch_path_degenerate_frame). flips (isFlippedHorizontal/Vertical), border dashPattern (mapped to dashed/dotted), and node-level blendMode round-trip. Library symbols, Smart Layout dynamic semantics, boolean difference/intersection, clipping masks, point cornerRadius, shadows and angular/noise gradients or pattern-tile scaling are reported in lossy (never silently dropped); Vector provenance IS persisted: original layers record sketch_oid (raw do_objectID) and source_class (text/image/oval/rectangle/shapeGroup/shapePath/group); path nodes record path_frame_w/h; symbol-expanded clones carry empty provenance. Duplicate do_objectID among original layers reports sketch_duplicate_oid:<oid> once (node ids keep _1/_2 suffixes). A positive-frame path whose outline is degenerate reports only sketch_path_degenerate_frame (single key, no sketch_shape_unsupported). Lenient JSON load records path_error for invalid Rect path; strict load is from_json_strict. Returns board/node/text/image counts + device_classes + entry_board/entry_source (Sketch isFlowHome, else first board) + design_spec + spec_gaps + recognized + warnings/lossy (empty arrays are []).",
     [
       s(
         "data_b64", "base64 of the .sketch ZIP bytes (line protocol safe; no file path needed)",
@@ -304,7 +308,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "export_sketch",
-    "Export the current Project as a deterministic .sketch ZIP (v123, stable UUIDs/entry order): fills[] are written layer by layer (solid/gradient with all stops/pattern image, per-paint alpha/blend, isEnabled), vector paths become shapePath/shapeGroup (single subpath -> shapePath, multiple -> shapeGroup union; mixed winding reports sketch_path_compound_union; degenerate paths fall back to rectangle with sketch_path_export_unsupported), and a w==h full-radius Rect is written as _class=oval without fixedRadius. No vector provenance exists, so an oval imported as a w!=h path exports as a plain shapePath. Node flip/dash/node-level blend are written; text colour falls back to a representative solid when it is a gradient. Returns base64 in b64 plus boards/nodes/images counts, the board written as isFlowHome (entry_board), and warnings/lossy. entry_board defaults to the first board with no incoming flow, else the first board. Regenerate semantics. Use patch_sketch instead when the original archive should keep its unknown fields/unmapped layers.",
+    "Export the current Project as a deterministic .sketch ZIP (v123, stable UUIDs/entry order): fills[] are written layer by layer (solid/gradient with all stops/pattern image, per-paint alpha/blend, isEnabled), vector paths become shapePath/shapeGroup (single subpath -> shapePath, multiple -> shapeGroup union; mixed winding reports sketch_path_compound_union; degenerate paths fall back to rectangle with sketch_path_export_unsupported), and a w==h full-radius Rect is written as _class=oval without fixedRadius. Vector provenance is honored: raw sketch_oid is claimed through a shared SkOidLedger (first holder keeps the raw oid; missing/duplicate nodes fall back to a derived UUID, keeping do_objectID unique across boards/page/document), points are built from the resolved path (authored path scaled by path_frame_w/h to the target frame), and an oval-sourced node (source_class==oval) with w!=h exported as shapePath reports sketch_oval_as_shape_path:<name>; w==h ovals export as _class=oval and single-rectangle shapeGroups do not report. Node flip/dash/node-level blend are written; text colour falls back to a representative solid when it is a gradient. Returns base64 in b64 plus boards/nodes/images counts, the board written as isFlowHome (entry_board), and warnings/lossy. entry_board defaults to the first board with no incoming flow, else the first board. Regenerate semantics. Use patch_sketch instead when the original archive should keep its unknown fields/unmapped layers.",
     [
       so(
         "entry_board",
@@ -314,7 +318,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "patch_sketch",
-    "Patch the ORIGINAL .sketch archive with the current Project: mapped layers are rewritten (frame/style/text/visibility/rotation/flip/dash/context blendMode; fills[] merge with the original by index — disabled layers stay put, extra enabled layers are removed with sketch_patch_fill_removed, unknown fill keys are preserved), mapped-but-missing layers are removed, new Project nodes are appended, and unknown JSON fields (userInfo/plugin data/future fields) are preserved. Vector paths are written back per subpath: single shapePath or shapeGroup children keep original points unless style.path actually changed; point cornerRadius is preserved by index when the point count is stable, otherwise written 0 with sketch_patch_point_radius_lost; an unknown baseline reports sketch_patch_baseline_unknown and leaves points untouched. shapeGroup radius writes the unique rectangle child (never the group) and reports sketch_patch_radius_unsupported for multi-child/non-implicit cases. Expanded symbolInstance layers whose rendered children were edited (signature changed, including layout/flow) detach to a plain group (symbolID/overrideValues dropped, sketch_symbol_detached reported); unedited expanded instances and unresolved instances keep their original symbolInstance. Boards pair in import order. Returns base64 in b64 plus boards/updated/added/removed counts, entry_board and warnings/lossy. Use the original bytes returned by import_sketch.",
+    "Patch the ORIGINAL .sketch archive with the current Project: mapped layers are rewritten (frame/style/text/visibility/rotation/flip/dash/context blendMode; fills[] merge with the original by index — disabled layers stay put, extra enabled layers are removed with sketch_patch_fill_removed, unknown fill keys are preserved), mapped-but-missing layers are removed, new Project nodes are appended, and unknown JSON fields (userInfo/plugin data/future fields) are preserved. Vector provenance is honored: layers match back by raw sketch_oid first (duplicate oids keep the deterministic base/base_1 allocation order; nodes without provenance fall back to the legacy sk_<oid> match), and materialized new layers claim oIDs from a ledger seeded with the original archive do_objectIDs so no duplicate do_objectID is created. Vector paths are written back per subpath from the resolved path (authored path scaled by path_frame_w/h): single shapePath or shapeGroup children keep original points unless the resolved path actually changed; point cornerRadius is preserved by index when the point count is stable, otherwise written 0 with sketch_patch_point_radius_lost; an unknown baseline reports sketch_patch_baseline_unknown and leaves points untouched. shapeGroup radius writes the unique rectangle child (never the group) and reports sketch_patch_radius_unsupported for multi-child/non-implicit cases. Expanded symbolInstance layers whose rendered children were edited (signature changed, including layout/flow) detach to a plain group (symbolID/overrideValues dropped, sketch_symbol_detached reported); unedited expanded instances and unresolved instances keep their original symbolInstance. Boards pair in import order. Returns base64 in b64 plus boards/updated/added/removed counts, entry_board and warnings/lossy. Use the original bytes returned by import_sketch.",
     [
       s(
         "data_b64", "base64 of the ORIGINAL .sketch ZIP that was imported (patch base)",
@@ -374,7 +378,7 @@ pub fn list_tools() -> Array[AgentTool] {
   )
   add(
     "define_state",
-    "Define a component state variant (patch applied at render).",
+    "Define a component state variant (patch applied at render). Numeric args radius/font_size are strict whole-token decimals (invalid_number:<key>).",
     [
       s("artboard", "artboard id"),
       s("node_id", "node id"),
@@ -401,7 +405,7 @@ pub fn list_tools() -> Array[AgentTool] {
   ])
   add(
     "render_mbt",
-    "Validate + render canonical .mbt.md (full artboards JSON).",
+    "Validate + render canonical .mbt.md (full artboards JSON). Invalid or degenerate style.path falls back to the node rectangle in SVG/HTML/React (render_svg returns String, no diagnostics channel); diagnostics are reported separately by vector_issues, and lenient document debts by Document::path_debts (path_debt array and path_debt_count in commit_and_render envelopes). Strict JSON load (from_json_strict) rejects invalid or non-Rect path; lenient from_json keeps the authored string and records path_error (Rect only). Display list hosts needing degradation boundaries use render_plan_report() -> RenderPlanReport{plan,unsupported,protocol} (protocol render_plan_report:v1, entries render_plan_unsupported:<node_id> for path nodes, empty list []); RenderPlan/RenderCommand are unchanged (no CmdPath) and path nodes emit a square bbox CmdRect (radius=0.0, corner_radius not applied).",
     [s("source_b64", "base64(utf8) .mbt.md source")],
   )
   add(
@@ -546,7 +550,7 @@ pub fn op_entries() -> Array[OpEntry] {
   )
   add(
     "place", "place <artboard> <component> <id> [variant|-] [x] [y] [w] [h] [k=v ...]",
-    "structural", "Place a component instance at final size (gate evaluates final bbox; user-component params as trailing k=v). path k=v follows update_node rules (kind=Rect; path_invalid/path_numeric_range/path_degenerate/path_requires_rect) but place inserts and applies w/h before validating, so a failed path can leave the node inserted with the applied size.",
+    "structural", "Place a component instance at final size (gate evaluates final bbox; user-component params as trailing k=v). Transactional: validate_edit_kvs validates all k=v (including path) on the staged node before a single insert_node commit; failure leaves the document unchanged and inserts nothing. path k=v follows update_node rules (kind=Rect; path_invalid/path_numeric_range/path_degenerate/path_requires_rect/path_size_unsupported:hug/invalid_number for zero path-node w/h; unknown k=v -> place_unknown_key:<key>); a successful path write records path_frame_w/h. Position args x/y/w/h are strict decimals (place_invalid_arg:<token>); k=v w/h zero on a path node returns invalid_number:w|h.",
   )
   add(
     "duplicate", "duplicate <artboard> <new_name>", "structural", "Duplicate an artboard.",
@@ -555,7 +559,7 @@ pub fn op_entries() -> Array[OpEntry] {
     "delete-artboard", "delete-artboard <artboard>", "structural", "Delete an artboard and its flows.",
   )
   add(
-    "update", "update <artboard> <node> k=v", "structural", "Edit node properties via k=v pairs (w h text fill text_color stroke radius opacity font_size ...). fill is a canonical paint-list (linear:/radial:/image:/multi separated by ';'; *alpha, ~blend, !disabled); invalid paint returns paint_invalid. Image src lives in text=<url>. path is SVG path data M/L/H/V/C/S/Q/T/A/Z in node-local pixels, kind=Rect only; empty/none clears; strict errors path_invalid:<offset>, path_numeric_range:<offset>, path_degenerate:<reason>, path_requires_rect:<kind>, path_size_unsupported:hug, invalid_number:<field>, and a failed batch leaves the document unchanged.",
+    "update", "update <artboard> <node> k=v", "structural", "Edit node properties via k=v pairs (w h text fill text_color stroke radius opacity font_size ...). fill is a canonical paint-list (linear:/radial:/image:/multi separated by ';'; *alpha, ~blend, !disabled); invalid paint returns paint_invalid. Image src lives in text=<url>. path is SVG path data M/L/H/V/C/S/Q/T/A/Z in node-local pixels, kind=Rect only; empty/none clears and resets path_frame_w/h/path_error; a path write records path_frame_w/h = final Fixed size; later w/h changes never rewrite authored style.path (read/render use resolved path; scale overflow -> path_numeric_range:0); path nodes reject zero Fixed w/h. Numeric keys are strict whole-token decimals. Strict errors path_invalid:<offset>, path_numeric_range:<offset>, path_degenerate:<reason>, path_requires_rect:<kind>, path_size_unsupported:hug, invalid_number:<field>, and a failed batch leaves the document unchanged.",
   )
   add(
     "move", "move <artboard> <node> <x> <y>", "structural", "Move a node to absolute x/y.",
@@ -580,7 +584,7 @@ pub fn op_entries() -> Array[OpEntry] {
     "align", "align <artboard> <mode> <n1> <n2> [n3 ...]", "structural", "Align >=2 nodes (left/right/top/bottom/hcenter/vcenter).",
   )
   add(
-    "resize-canvas", "resize-canvas <artboard> <width> <height>", "structural", "Resize an artboard canvas. width/height must be finite, >0 and <=1e6; the whole resize is atomic: invalid_resize_size:<w>x<h> or invalid_resize_size:<node_id> leaves the original document unchanged.",
+    "resize-canvas", "resize-canvas <artboard> <width> <height>", "structural", "Resize an artboard canvas. width/height must be strict finite decimals >0 and <=1e6 (invalid_number:<field>); the whole resize is atomic: invalid_resize_size:<w>x<h> or invalid_resize_size:<node_id> leaves the original document unchanged. Authored style.path/path_frame are never rewritten; path scaling overflow fails the whole resize, valid paths resolve to the new solved size at read time.",
   )
   add(
     "responsive", "responsive <artboard>", "structural", "Generate responsive variants (_tablet/_desktop) of an artboard.",
@@ -598,7 +602,7 @@ pub fn op_entries() -> Array[OpEntry] {
   )
   // ---- 组件状态 ----
   add(
-    "state", "state <artboard> <node> <state_name> k=v [k=v ...]", "state", "Define a state patch (fill/text_color/stroke/text/radius/font_size). State fill/text_color only accepts none or one solid (#hex/token); multi/gradient/image returns state_paint_unsupported (base multi-paint returns state_paint_multi_unsupported).",
+    "state", "state <artboard> <node> <state_name> k=v [k=v ...]", "state", "Define a state patch (fill/text_color/stroke/text/radius/font_size). radius/font_size are strict whole-token decimals (invalid_number:<field>); non-numeric keys are unaffected. State fill/text_color only accepts none or one solid (#hex/token); multi/gradient/image returns state_paint_unsupported (base multi-paint returns state_paint_multi_unsupported).",
   )
   add(
     "set-state", "set-state <node> <state_name> [toggle] [artboard]", "state", "Set the current state; [cur:<name>] marker persists it in the document.",

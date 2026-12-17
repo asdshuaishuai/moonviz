@@ -255,28 +255,24 @@ pub fn Project::create_artboard(
 /// place 后尺寸直设（issue #18）：AgentGate 在最终 bbox 上评估，消除
 /// 「默认尺寸 place → update 修正」的中间态拒绝（真实 LLM run 111 次
 /// 拒绝的主根因）。w/h ≤ 0 表示不覆盖（沿用组件默认尺寸）。
-fn apply_place_size(
-  doc : Document,
-  instance_id : String,
-  w : Double,
-  h : Double,
-) -> Unit {
+/// 返回应用尺寸后的节点副本（不触碰文档；R4 原子 place 在提交前调用）。
+fn apply_place_size_node(n : Node, w : Double, h : Double) -> Node {
   if w > 0.0 || h > 0.0 {
-    let _ = doc.update_node(instance_id, fn(x) {
-      {
-        ..x,
-        width: if w > 0.0 {
-          Fixed(w)
-        } else {
-          x.width
-        },
-        height: if h > 0.0 {
-          Fixed(h)
-        } else {
-          x.height
-        },
-      }
-    })
+    {
+      ..n,
+      width: if w > 0.0 {
+        Fixed(w)
+      } else {
+        n.width
+      },
+      height: if h > 0.0 {
+        Fixed(h)
+      } else {
+        n.height
+      },
+    }
+  } else {
+    n
   }
 }
 
@@ -312,7 +308,11 @@ pub fn Project::place_component(
             ) {
             Err(error) => Err(error)
             Ok(root_id) => {
-              apply_place_size(ab.doc, root_id, w, h)
+              if w > 0.0 || h > 0.0 {
+                let _ = ab.doc.update_node(root_id, fn(x) {
+                  apply_place_size_node(x, w, h)
+                })
+              }
               self.revision = self.revision + 1
               // node 透传实例真实根节点 id（instance::<cid>）：
               // 调用方据此做 move/update/query（见 usercomp.mbt 的 id 命名契约）。
@@ -347,12 +347,9 @@ pub fn Project::place_component(
                 variant~,
                 tokens=self.tokens,
               )
-              // issue #29：内置组件的 k=v 槽此前静默丢弃（text/fill/motion
-              // 全无效且返回 ok:true）。这里在插入前以 edit 词表落到节点：
-              // 未知键显式拒绝（返回 place_unknown_key:<k>），motion 走
-              // 白名单校验；用户组件参数槽不受影响（上方分支）
-              // 顺序敏感键先落：layout 必须先于 gap/justify/padding
-              // （Map 迭代序不稳定，否则 place layout=... gap=... 可能丢 gap）。
+              // issue #29 + R4：内置组件 k=v 槽与尺寸/坐标在插入前完成全部
+              // 校验与暂存，一次 insert_node 提交；任一失败零变更（不留下节点）。
+              // 顺序敏感键先落：layout 必须先于 gap/justify/padding。
               let kv_patch : Array[(String, String)] = []
               let ordered : Array[String] = []
               for k in [
@@ -389,77 +386,64 @@ pub fn Project::place_component(
                   None => ()
                 }
               }
-              for pair in kv_patch.iter() {
-                let (raw_k, v) = pair
-                let k = normalize_edit_key(raw_k)
-                if k == "motion" {
-                  match validate_node_motion(v) {
-                    Err(e) => return Err(e)
-                    Ok(_) => ()
-                  }
-                } else if !is_edit_key(k) {
-                  return Err(
-                    "place_unknown_key:" +
-                    raw_k +
-                    "（place k=v 仅接受 edit 词表键：text/fill/stroke/text_color/radius/opacity/motion/…）",
-                  )
-                } else if k == "fill" || k == "text_color" {
-                  // 插入前严格校验：非法 paint 不留下半插入节点
-                  match paint_canonical(v) {
-                    Ok(_) => ()
-                    Err(e) => return Err(e)
-                  }
-                }
-              }
-              // 统一边界策略：负坐标夹回 0；右上不夹紧——按默认尺寸夹紧会在
-              // 先 place 后 resize 的流程里留下被夹坏的坐标（模板 2×2 网格因此
-              // 重叠）。越界由 contained_in_parent 谓词显式报告为视觉债。
               let safe_x = if x < 0.0 { 0.0 } else { x }
               let safe_y = if y < 0.0 { 0.0 } else { y }
-              let placed = {
-                ..node,
+              let staged = {
+                ..apply_place_size_node(node, w, h),
                 x: AlignStart(safe_x),
                 y: AlignStart(safe_y),
               }
+              let final_node = match
+                self.validate_edit_kvs(
+                  staged,
+                  kv_patch,
+                  unknown_prefix="place_unknown_key:",
+                ) {
+                Err(e) => return Err(e)
+                Ok(n) => n
+              }
+              // R4：place 写入 path（非清空）时记录最终 Fixed 尺寸为 path_frame
+              let final_has_path = edit_normalize_path(final_node.style.path) != ""
+              let placed = if final_has_path &&
+                final_node.style.path_frame_w == 0.0 &&
+                final_node.style.path_frame_h == 0.0 {
+                match (final_node.width, final_node.height) {
+                  (Fixed(fw), Fixed(fh)) =>
+                    if fw > 0.0 && fh > 0.0 {
+                      {
+                        ..final_node,
+                        style: {
+                          ..final_node.style,
+                          path_frame_w: fw,
+                          path_frame_h: fh,
+                        },
+                      }
+                    } else {
+                      final_node
+                    }
+                  _ => final_node
+                }
+              } else {
+                final_node
+              }
+              // 同批 w/h（k=v）且同批写 path：validate_edit_kvs 已按最终尺寸
+              // 写 frame；若 path 为继承自组件且没有同批 path 则上面补 frame。
               let pid = if parent_id == "" { "root" } else { parent_id }
               match pid {
-                "root" => {
-                  let _ = ab.doc.insert_node(placed, "root")
-                  apply_place_size(ab.doc, instance_id, w, h)
-                  if kv_patch.length() > 0 {
-                    match
-                      self.edit_node(
-                        artboard~,
-                        node_id=instance_id,
-                        kvs=kv_patch,
-                      ) {
-                      Ok(_) => ()
-                      Err(e) => return Err(e)
+                "root" =>
+                  match ab.doc.insert_node(placed, "root") {
+                    true => {
+                      self.revision = self.revision + 1
+                      Ok(
+                        "{\"ok\":true,\"op\":\"place\",\"node\":\"\{instance_id}\",\"x\":\{safe_x},\"y\":\{safe_y},\"artboard\":\"\{artboard}\"}",
+                      )
                     }
-                  } else {
-                    self.revision = self.revision + 1
+                    false => Err("duplicate_node: \{instance_id}")
                   }
-                  Ok(
-                    "{\"ok\":true,\"op\":\"place\",\"node\":\"\{instance_id}\",\"x\":\{safe_x},\"y\":\{safe_y},\"artboard\":\"\{artboard}\"}",
-                  )
-                }
                 _ =>
                   match ab.doc.insert_node(placed, pid) {
                     true => {
-                      apply_place_size(ab.doc, instance_id, w, h)
-                      if kv_patch.length() > 0 {
-                        match
-                          self.edit_node(
-                            artboard~,
-                            node_id=instance_id,
-                            kvs=kv_patch,
-                          ) {
-                          Ok(_) => ()
-                          Err(e) => return Err(e)
-                        }
-                      } else {
-                        self.revision = self.revision + 1
-                      }
+                      self.revision = self.revision + 1
                       Ok(
                         "{\"ok\":true,\"op\":\"place\",\"node\":\"\{instance_id}\",\"x\":\{safe_x},\"y\":\{safe_y},\"parent\":\"\{pid}\"}",
                       )
@@ -749,7 +733,38 @@ fn query_node_json(id : String, n : Node, r : Rect, parent : String) -> String {
   out.write_string("\"italic\":\"" + json_escape_field(n.style.font_style) + "\",")
   out.write_string("\"flip\":\"" + json_escape_field(n.style.flip) + "\",")
   out.write_string("\"dash\":\"" + json_escape_field(n.style.stroke_dash) + "\",")
-  out.write_string("\"path\":\"" + json_escape_field(n.style.path) + "\",")
+  // R4：非 Rect 抑制 path；trim 空/"none" 归一为空串。
+  // R6：query 输出 resolved path（target = solved rect 宽高）
+  let eff_path = if node_effective_path(n) == "" {
+    ""
+  } else {
+    vec_node_resolved_path(n, r.width, r.height)
+  }
+  out.write_string("\"path\":\"" + json_escape_field(eff_path) + "\",")
+  // R6：path_frame_w/h 恒输出；provenance/path_error 非空时输出（固定空串占位
+  // 会让旧断言/宿主读取歧义）
+  out.write_string("\"path_frame_w\":" + n.style.path_frame_w.to_string() + ",")
+  out.write_string("\"path_frame_h\":" + n.style.path_frame_h.to_string() + ",")
+  if n.style.sketch_oid != "" {
+    out.write_string(
+      "\"sketch_oid\":\"" + json_escape_field(n.style.sketch_oid) + "\",",
+    )
+  }
+  if n.style.source_class != "" {
+    out.write_string(
+      "\"source_class\":\"" + json_escape_field(n.style.source_class) + "\",",
+    )
+  }
+  // R4：path_error 仅 Rect 持久化/输出（非 Rect 恒为空串）
+  let q_error = match n.kind {
+    Rect => n.style.path_error
+    _ => ""
+  }
+  if q_error != "" {
+    out.write_string(
+      "\"path_error\":\"" + json_escape_field(q_error) + "\",",
+    )
+  }
   out.write_string(
     "\"visible\":" + (if n.style.visible { "true" } else { "false" }),
   )

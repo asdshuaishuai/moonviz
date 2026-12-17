@@ -1330,7 +1330,9 @@ fn is_swipe_dir(dir : String) -> Bool {
 }
 
 ///|
-/// 严格十进制数字段（仅数字/小数点/前导负号；必须有数字）。
+/// R2：严格十进制数字段（保持既有字符白名单：数字/单个小数点/前导负号，
+/// 必须有数字），再经 @core.vec_number_parse 整串解析（12x/abc 不再前缀
+/// 解析成 12/0）。
 fn viz_num(s : String) -> Double? {
   if s == "" {
     return None
@@ -1355,7 +1357,7 @@ fn viz_num(s : String) -> Double? {
   if !seen_digit {
     return None
   }
-  Some(@core.parse_double(s))
+  @core.vec_number_parse(s)
 }
 
 ///|

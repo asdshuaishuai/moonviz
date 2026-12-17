@@ -5,8 +5,28 @@
 /// to_json 结构：{"revision":N,"root_id":"root","nodes":{嵌套树}}
 
 ///|
-/// 从 JSON 文本重建 Document（失败返回 Err）
+/// 从 JSON 文本重建 Document（失败返回 Err）。lenient 载入：
+/// - 非 Rect 携带 path 时丢弃 path（style.path="" / path_error=""）
+/// - Rect 非空 path 校验失败保留原串并记录 path_error（vec_path_validate 码）
+/// - trim 后空 / "none" 归一为 ""
 pub fn Document::from_json(text : String) -> Result[Document, String] {
+  parse_document_json(text, strict=false)
+}
+
+///|
+/// R4 严格载入：同一 JSON 语法，但 path 违反宿主/语法/退化约束直接 Err：
+/// - 非 Rect 带非空 path → path_requires_rect:<kind>
+/// - Rect 非空 path 经 vec_path_validate 失败 → 其错误码
+/// - 合法返回 Ok 且所有节点 path_error=""
+pub fn Document::from_json_strict(text : String) -> Result[Document, String] {
+  parse_document_json(text, strict=true)
+}
+
+///|
+fn parse_document_json(
+  text : String,
+  strict~ : Bool,
+) -> Result[Document, String] {
   // 找 nodes 树起点
   let marker = "\"nodes\":"
   let idx = match text.find(marker) {
@@ -14,7 +34,7 @@ pub fn Document::from_json(text : String) -> Result[Document, String] {
     None => return Err("json_missing_nodes")
   }
   let body = text[idx:].to_owned()
-  let store : JsonNodeStore = { nodes: Map([]), }
+  let store : JsonNodeStore = { nodes: Map([]), strict, }
   match parse_node_obj(body, 0, store) {
     ParseFail(msg) => Err(msg)
     ParseOk(root, _end) => {
@@ -22,10 +42,31 @@ pub fn Document::from_json(text : String) -> Result[Document, String] {
       let h = root_fixed(root.height, 844.0)
       let doc = Document::new({ width: w, height: h, })
       // 树中已注册全部节点（含 root 原id），统一改挂到 "root"
-      let rn = { ..root, id: "root", x: Fixed(0.0), y: Fixed(0.0), }
+      let rn = {
+        ..root,
+        id: "root",
+        x: Fixed(0.0),
+        y: Fixed(0.0),
+        style: {
+          ..root.style,
+          path_error: if strict { "" } else { root.style.path_error },
+        },
+      }
       // 先把 store 里 root 原id 的 children 转移过来
       doc.nodes.set("root", rn)
       remap_children(doc, store, root.id, "root")
+      if strict {
+        for id in doc.nodes.keys() {
+          match doc.nodes.get(id) {
+            Some(n) => {
+              if n.style.path_error != "" {
+                doc.nodes.set(id, { ..n, style: { ..n.style, path_error: "" } })
+              }
+            }
+            None => ()
+          }
+        }
+      }
       Ok(doc)
     }
   }
@@ -43,6 +84,7 @@ fn root_fixed(s : SizeSpec, fallback : Double) -> Double {
 /// parse 期间注册的节点表（id → Node，children id 已带）
 struct JsonNodeStore {
   nodes : Map[String, Node]
+  strict : Bool
 }
 
 ///|
@@ -118,6 +160,11 @@ fn parse_node_obj(
   let mut constraint = "lt"
   let mut flip = "none"
   let mut motion = ""
+  let mut path_frame_w = 0.0
+  let mut path_frame_h = 0.0
+  let mut sketch_oid = ""
+  let mut source_class = ""
+  let mut path_error = ""
   let mut layout : StackLayout? = None
   let kids : Array[Node] = []
   let mut seen_children = false
@@ -211,6 +258,15 @@ fn parse_node_obj(
           stroke_dash = sp.stroke_dash
         }
         path = sp.path
+        path_frame_w = sp.path_frame_w
+        path_frame_h = sp.path_frame_h
+        if sp.sketch_oid != "" {
+          sketch_oid = sp.sketch_oid
+        }
+        if sp.source_class != "" {
+          source_class = sp.source_class
+        }
+        path_error = sp.path_error
         visible = sp.visible
         motion = sp.motion
         pos = send
@@ -283,6 +339,42 @@ fn parse_node_obj(
     "group" => Group
     _ => Frame
   }
+  // R4：path 归一（trim 空 / "none" → ""）与 kind 宿主校验
+  let path_norm = edit_normalize_path(path)
+  let is_rect = match k {
+    Rect => true
+    _ => false
+  }
+  let mut eff_path = path
+  let mut eff_path_error = ""
+  let mut eff_fw = path_frame_w
+  let mut eff_fh = path_frame_h
+  if path_norm == "" {
+    eff_path = ""
+    eff_fw = 0.0
+    eff_fh = 0.0
+  } else if !is_rect {
+    if store.strict {
+      return ParseFail("path_requires_rect:" + kind_component(k))
+    }
+    eff_path = ""
+    eff_path_error = ""
+    eff_fw = 0.0
+    eff_fh = 0.0
+  } else {
+    match vec_path_validate(eff_path) {
+      Ok(_) => eff_path_error = ""
+      Err(e) =>
+        if store.strict {
+          return ParseFail(e)
+        } else {
+          eff_path_error = e
+        }
+    }
+  }
+  // provenance（sketch_oid / source_class）对所有 kind 保留（R12）
+  let eff_oid = sketch_oid
+  let eff_src = source_class
   let mut node = {
     ..Node::make(if id == "" { "n_auto" } else { id }, k),
     name: if name == "" {
@@ -321,8 +413,13 @@ fn parse_node_obj(
       font_style,
       stroke_dash,
       visible,
-      path,
+      path: eff_path,
       motion,
+      path_frame_w: eff_fw,
+      path_frame_h: eff_fh,
+      sketch_oid: eff_oid,
+      source_class: eff_src,
+      path_error: eff_path_error,
     },
     constraint,
     layout,
@@ -761,6 +858,11 @@ struct StyleParse {
   path : String
   visible : Bool
   motion : String
+  path_frame_w : Double
+  path_frame_h : Double
+  sketch_oid : String
+  source_class : String
+  path_error : String
 }
 
 ///|
@@ -800,6 +902,11 @@ fn parse_style_obj(obj : String) -> StyleParse {
   let mut path = ""
   let mut visible = true
   let mut motion = ""
+  let mut path_frame_w = 0.0
+  let mut path_frame_h = 0.0
+  let mut sketch_oid = ""
+  let mut source_class = ""
+  let mut path_error = ""
   let n = obj.length()
   let mut pos = 1 // 跳过 {
   while pos < n {
@@ -834,6 +941,9 @@ fn parse_style_obj(obj : String) -> StyleParse {
         "stroke_dash" => stroke_dash = vt
         "path" => path = vt
         "motion" => motion = vt
+        "sketch_oid" => sketch_oid = vt
+        "source_class" => source_class = vt
+        "path_error" => path_error = vt
         _ => ()
       }
     } else if key_t == "fills" {
@@ -871,6 +981,8 @@ fn parse_style_obj(obj : String) -> StyleParse {
         "blur" => blur = num
         "line_height" => line_height = num
         "tracking" => tracking = num
+        "path_frame_w" => path_frame_w = num
+        "path_frame_h" => path_frame_h = num
         _ => ()
       }
       pos = end
@@ -903,6 +1015,11 @@ fn parse_style_obj(obj : String) -> StyleParse {
     path,
     visible,
     motion,
+    path_frame_w,
+    path_frame_h,
+    sketch_oid,
+    source_class,
+    path_error,
   }
 }
 

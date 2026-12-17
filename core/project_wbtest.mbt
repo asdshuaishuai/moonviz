@@ -588,9 +588,10 @@ test "project_json：user_components 结构与源码往返" {
   }
 }
 
+
 ///|
-/// 回归：resize_canvas 只改 frame 宽高，矢量 path 不缩放会让轮廓与框脱节。
-test "resize_canvas：stretch 约束同步缩放矢量 path" {
+/// 回归：resize_canvas 不改写 authored path，仅 resolved 随 solved 尺寸缩放（R6）。
+test "resize_canvas：stretch 约束同步缩放矢量 path（R6 resolved 缩放）" {
   let p = Project::new()
   let ab = p.create_artboard(name="rz", width=300.0, height=300.0)
   match p.artboards.get(ab) {
@@ -606,6 +607,8 @@ test "resize_canvas：stretch 约束同步缩放矢量 path" {
           ..NodeStyle::default(),
           fill: "#00FF00",
           path: "M 0 0 L 100 0 L 100 50 Z",
+          path_frame_w: 100.0,
+          path_frame_h: 50.0,
         },
       }
       let _ = a.doc.insert_node(n, "root")
@@ -628,19 +631,598 @@ test "resize_canvas：stretch 约束同步缩放矢量 path" {
             Fixed(h) => assert_eq(h, 350.0)
             _ => assert_true(false)
           }
-          match vec_path_parse(n.style.path) {
-            Some(subs) => {
-              assert_eq(subs.length(), 1)
-              let pts = vec_subpath_points(subs[0])
-              assert_eq(pts.length(), 3)
-              assert_eq(pts[1].x, 400.0)
-              assert_eq(pts[2].y, 350.0)
-            }
-            None => assert_true(false, msg="path 解析失败: " + n.style.path)
-          }
+          // authored 与 frame 均不改写
+          assert_eq(n.style.path, "M 0 0 L 100 0 L 100 50 Z")
+          assert_eq(n.style.path_frame_w, 100.0)
+          assert_eq(n.style.path_frame_h, 50.0)
+          // resolved 随 solved 尺寸缩放
+          let resolved = vec_node_resolved_path(n, 400.0, 350.0)
+          assert_eq(resolved, "M 0 0 L 400 0 L 400 350 Z")
         }
         None => assert_true(false)
       }
     None => assert_true(false)
   }
+}
+
+///|
+/// R4：from_json_strict 拒绝非法/非 Rect path 且 lenient 记录 path_error。
+test "R4: from_json_strict 拒绝非法/非 Rect path 且 lenient 记录 path_error" {
+  let node_json = fn(id : String, kind : String, path : String) -> String {
+    "{\"id\":\"" + id + "\",\"kind\":\"" + kind + "\",\"name\":\"n\",\"component\":\"" +
+    kind +
+    "\",\"width\":{\"kind\":\"fixed\",\"value\":100},\"height\":{\"kind\":\"fixed\",\"value\":50},\"x\":{\"kind\":\"fixed\",\"value\":0},\"y\":{\"kind\":\"fixed\",\"value\":0},\"text\":\"\",\"constraint\":\"lt\",\"style\":{\"fill\":\"#FFFFFF\",\"stroke\":\"none\",\"stroke_width\":0,\"corner_radius\":0,\"opacity\":1,\"font_size\":14,\"text_color\":\"#111111\",\"font_weight\":\"normal\",\"shadow\":\"none\",\"rotate\":0,\"blur\":0,\"blend\":\"normal\",\"line_height\":1.5,\"tracking\":0,\"flip\":\"none\",\"text_align\":\"left\",\"font_style\":\"normal\",\"stroke_dash\":\"solid\",\"path\":\"" +
+    path + "\",\"visible\":true},\"children\":[]}"
+  }
+  let doc_json = fn(child : String) -> String {
+    "{\"revision\":1,\"root_id\":\"root\",\"nodes\":{\"id\":\"root\",\"kind\":\"frame\",\"name\":\"r\",\"component\":\"frame\",\"width\":{\"kind\":\"fixed\",\"value\":390},\"height\":{\"kind\":\"fixed\",\"value\":844},\"x\":{\"kind\":\"fixed\",\"value\":0},\"y\":{\"kind\":\"fixed\",\"value\":0},\"text\":\"\",\"constraint\":\"lt\",\"style\":{\"fill\":\"#FFFFFF\",\"stroke\":\"none\",\"stroke_width\":0,\"corner_radius\":0,\"opacity\":1,\"font_size\":14,\"text_color\":\"#111111\",\"font_weight\":\"normal\",\"shadow\":\"none\",\"rotate\":0,\"blur\":0,\"blend\":\"normal\",\"line_height\":1.5,\"tracking\":0,\"flip\":\"none\",\"text_align\":\"left\",\"font_style\":\"normal\",\"stroke_dash\":\"solid\",\"path\":\"\",\"visible\":true},\"children\":[" +
+    child + "]}}"
+  }
+  let mk = fn(id : String, kind : String, path : String) -> String {
+    doc_json(node_json(id, kind, path))
+  }
+  // 非法 Rect path：strict 返回 vec_path_validate 错误码；lenient 保留原串 + path_error
+  let bad_json = mk("bad", "rect", "M 0 0 L")
+  match Document::from_json_strict(bad_json) {
+    Ok(_) => assert_true(false, msg="非法 path 不应 strict 通过")
+    Err(e) => assert_true(e.has_prefix("path_invalid:"), msg=e)
+  }
+  let lenient = match Document::from_json(bad_json) {
+    Ok(d) => d
+    Err(e) => {
+      assert_true(false, msg=e)
+      abort("x")
+    }
+  }
+  let bad_node = lenient.get("bad").unwrap()
+  assert_eq(bad_node.style.path, "M 0 0 L")
+  assert_true(
+    bad_node.style.path_error.has_prefix("path_invalid:"),
+    msg=bad_node.style.path_error,
+  )
+  // path_error 仅对 Rect 持久化并在 to_json → from_json 往返保留
+  let rejson = lenient.to_json()
+  assert_true(rejson.contains("\"path_error\":\"path_invalid:"), msg=rejson)
+  let back = Document::from_json(rejson).unwrap()
+  assert_true(
+    back.get("bad").unwrap().style.path_error.has_prefix("path_invalid:"),
+  )
+  // 非 Rect 带 path：strict 返回 path_requires_rect:<kind>；lenient 丢弃 path 无债务
+  let wrong_json = mk("wb", "text", "M 0 0 L 10 0")
+  match Document::from_json_strict(wrong_json) {
+    Ok(_) => assert_true(false, msg="非 Rect path 不应 strict 通过")
+    Err(e) => assert_eq(e, "path_requires_rect:text")
+  }
+  let len2 = Document::from_json(wrong_json).unwrap()
+  let wb = len2.get("wb").unwrap()
+  assert_eq(wb.style.path, "")
+  assert_eq(wb.style.path_error, "")
+  assert_eq(len2.path_debts().length(), 0)
+  // 合法 Rect path：strict Ok 且 path_error=""
+  let good_json = mk("ok", "rect", "M 0 0 L 10 0")
+  let ok = Document::from_json_strict(good_json).unwrap()
+  assert_eq(ok.get("ok").unwrap().style.path, "M 0 0 L 10 0")
+  assert_eq(ok.get("ok").unwrap().style.path_error, "")
+  // none/空归一为空
+  let none_json = mk("nn", "rect", "none")
+  let ok2 = Document::from_json_strict(none_json).unwrap()
+  assert_eq(ok2.get("nn").unwrap().style.path, "")
+}
+
+///|
+/// R4：query_nodes/to_json 对非 Rect 抑制 path 且 none 归一为空。
+test "R4: query_nodes/to_json 对非 Rect 抑制 path 且 none 归一为空" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="supp", width=200.0, height=200.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let nonrect = {
+        ..Node::make("nr", Text),
+        width: Fixed(50.0),
+        height: Fixed(20.0),
+        text: "hi",
+        style: { ..NodeStyle::default(), path: "M 0 0 L 10 0" },
+      }
+      let _ = a.doc.insert_node(nonrect, "root")
+      let rectnone = {
+        ..Node::make("rn", Rect),
+        width: Fixed(50.0),
+        height: Fixed(20.0),
+        style: { ..NodeStyle::default(), path: "none" },
+      }
+      let _ = a.doc.insert_node(rectnone, "root")
+    }
+    None => assert_true(false)
+  }
+  let doc = p.artboards.get(ab).unwrap().doc
+  let js = doc.to_json()
+  // 非 Rect 的 path 被抑制为空串（不出现 "path":"M 0 0 L 10 0"）
+  assert_false(js.contains("\"path\":\"M 0 0 L 10 0\""), msg=js)
+  // Rect 的 none 归一为空串
+  assert_true(js.contains("\"path\":\"\""), msg=js)
+  match p.query_nodes(artboard=ab) {
+    Ok(q) => {
+      assert_false(q.contains("\"path\":\"M 0 0 L 10 0\""), msg=q)
+    }
+    Err(e) => assert_true(false, msg=e)
+  }
+}
+
+///|
+/// R4：place path 校验失败文档零变更（root 与 parent），并保留 place_unknown_key
+/// 与位置槽 w=0 默认宽语义。
+test "R4: place path 校验失败文档零变更（root 与 parent）" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="pltrans", width=390.0, height=844.0)
+  let pnode = p.place_component(
+    artboard=ab,
+    component_id="button",
+    instance_id="btn_bg",
+    x=10.0,
+    y=10.0,
+  )
+  assert_true(pnode is Ok(_), msg="准备节点失败")
+  let before_rev = p.revision
+  let before_keys : Map[String, Bool] = Map([])
+  match p.artboards.get(ab) {
+    Some(a) => for k in a.doc.nodes.keys() { before_keys.set(k, true) }
+    None => ()
+  }
+  let bad_args1 : Map[String, String] = Map([])
+  bad_args1.set("path", "M 0 0 L")
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="bad_path",
+      x=10.0,
+      y=80.0,
+      args=bad_args1,
+    ) {
+    Ok(_) => assert_true(false, msg="非法 path place 应失败")
+    Err(e) => assert_true(e.has_prefix("path_invalid:"), msg=e)
+  }
+  // parent 分支同样零变更
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="bad_path_p",
+      parent_id="btn_bg",
+      x=0.0,
+      y=0.0,
+      args=bad_args1,
+    ) {
+    Ok(_) => assert_true(false, msg="非法 path parent place 应失败")
+    Err(e) => assert_true(e.has_prefix("path_invalid:"), msg=e)
+  }
+  // 非 Rect（link 组件 kind=text）带 path → path_requires_rect:text，零变更
+  let bad_args2 : Map[String, String] = Map([])
+  bad_args2.set("path", "M 0 0 L 10 0")
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="link",
+      instance_id="bad_nonrect",
+      x=10.0,
+      y=200.0,
+      args=bad_args2,
+    ) {
+    Ok(_) => assert_true(false, msg="非 Rect 组件带 path 应失败")
+    Err(e) => assert_eq(e, "path_requires_rect:text")
+  }
+  assert_false(p.artboards.get(ab).unwrap().doc.has("bad_nonrect"))
+  // 退化 path → path_degenerate 且零变更
+  let deg_args : Map[String, String] = Map([])
+  deg_args.set("path", "M 0 0 Z")
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="bad_deg",
+      x=10.0,
+      y=230.0,
+      args=deg_args,
+    ) {
+    Ok(_) => assert_true(false, msg="退化 path place 应失败")
+    Err(e) =>
+      assert_true(e.has_prefix("path_degenerate:"), msg=e)
+  }
+  assert_false(p.artboards.get(ab).unwrap().doc.has("bad_deg"))
+  // args w=0 对 path 节点 → invalid_number:w
+  let zero_args : Map[String, String] = Map([])
+  zero_args.set("w", "0")
+  zero_args.set("path", "M 0 0 L 100 0 L 100 50 Z")
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="bad_zero",
+      x=10.0,
+      y=260.0,
+      args=zero_args,
+    ) {
+    Ok(_) => assert_true(false, msg="w=0 path place 应失败")
+    Err(e) => assert_eq(e, "invalid_number:w")
+  }
+  // 断言键集/节点数/revision/既有节点尺寸不变
+  match p.artboards.get(ab) {
+    Some(a) => {
+      assert_eq(a.doc.nodes.length(), before_keys.length())
+      for k in before_keys.keys() {
+        assert_true(a.doc.has(k), msg="既有节点丢失: " + k)
+      }
+      assert_false(a.doc.has("bad_path"))
+      assert_false(a.doc.has("bad_path_p"))
+      assert_false(a.doc.has("bad_zero"))
+      match a.doc.get("btn_bg") {
+        Some(n) => {
+          match n.width {
+            Fixed(w) => assert_eq(w, 120.0)
+            _ => assert_true(false)
+          }
+          match n.height {
+            Fixed(h) => assert_eq(h, 44.0)
+            _ => assert_true(false)
+          }
+        }
+        None => assert_true(false)
+      }
+    }
+    None => assert_true(false)
+  }
+  assert_eq(p.revision, before_rev)
+  // 保留 place_unknown_key 断言
+  let bad_kv : Map[String, String] = Map([])
+  bad_kv.set("not_a_key", "x")
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="bad_kv",
+      x=10.0,
+      y=320.0,
+      args=bad_kv,
+    ) {
+    Ok(_) => assert_true(false)
+    Err(e) => assert_true(e.has_prefix("place_unknown_key:"), msg=e)
+  }
+  assert_false(p.artboards.get(ab).unwrap().doc.has("bad_kv"))
+  // 位置参数 w=0 沿用默认宽（args 无 k=v w=0）仍成功：
+  // `place ab button b - 10 10 0 50` 保持默认宽度且成功
+  match
+    apply_operation(p, "place pltrans button ok_pos2 - 10 10 0 50") {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg="place 位置槽 w=0 应成功: " + e)
+  }
+  match p.artboards.get(ab).unwrap().doc.get("ok_pos2") {
+    Some(n) => {
+      match n.width {
+        Fixed(w) => assert_eq(w, 120.0)
+        _ => assert_true(false)
+      }
+      match n.height {
+        Fixed(h) => assert_eq(h, 50.0)
+        _ => assert_true(false)
+      }
+    }
+    None => assert_true(false)
+  }
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="ok_pos",
+      x=10.0,
+      y=380.0,
+      w=0.0,
+      h=50.0,
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.artboards.get(ab).unwrap().doc.get("ok_pos") {
+    Some(n) => {
+      match n.width {
+        Fixed(w) => assert_eq(w, 120.0)
+        _ => assert_true(false)
+      }
+      match n.height {
+        Fixed(h) => assert_eq(h, 50.0)
+        _ => assert_true(false)
+      }
+    }
+    None => assert_true(false)
+  }
+}
+
+///|
+/// R4：place 合法 path 一次提交并记录 path_frame。
+test "R4: place 合法 path 一次提交并记录 path_frame" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="plok", width=390.0, height=844.0)
+  let args : Map[String, String] = Map([])
+  args.set("path", "M 0 0 L 100 0 L 100 50 Z")
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="ok_path",
+      x=10.0,
+      y=10.0,
+      args=args,
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.artboards.get(ab).unwrap().doc.get("ok_path") {
+    Some(n) => {
+      assert_eq(n.style.path, "M 0 0 L 100 0 L 100 50 Z")
+      assert_eq(n.style.path_frame_w, 120.0)
+      assert_eq(n.style.path_frame_h, 44.0)
+    }
+    None => assert_true(false)
+  }
+}
+
+///|
+/// R4：place 与 update 共享 tokens 解析 fill/text_color 一致。
+test "R4: place 与 update 共享 tokens 解析 fill/text_color 一致" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="pltok", width=390.0, height=844.0)
+  let args : Map[String, String] = Map([])
+  args.set("fill", "primary")
+  args.set("text_color", "on_primary")
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="pl1",
+      x=10.0,
+      y=10.0,
+      args=args,
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match
+    p.place_component(
+      artboard=ab,
+      component_id="button",
+      instance_id="pl2",
+      x=10.0,
+      y=80.0,
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="pl2",
+      kvs=[("fill", "primary"), ("text_color", "on_primary")],
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  let d = p.artboards.get(ab).unwrap().doc
+  let n1 = d.get("pl1").unwrap()
+  let n2 = d.get("pl2").unwrap()
+  assert_eq(n1.style.fill, n2.style.fill)
+  assert_eq(n1.style.text_color, n2.style.text_color)
+  assert_eq(n1.style.fill, p.tokens.resolve_paint("primary"))
+}
+
+///|
+/// R6：update/resize_canvas 不改写 authored path 仅 resolved 缩放。
+test "R6: update/resize_canvas 不改写 authored path 仅 resolved 缩放" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6res", width=300.0, height=300.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("v", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        x: Fixed(0.0),
+        y: Fixed(0.0),
+        constraint: "ss",
+        style: {
+          ..NodeStyle::default(),
+          fill: "#00FF00",
+          path: "M 0 0 L 100 0 L 100 50 Z",
+        },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => assert_true(false)
+  }
+  match p.edit_node(artboard=ab, node_id="v", kvs=[("w", "200")]) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.artboards.get(ab).unwrap().doc.get("v") {
+    Some(n) => {
+      assert_eq(n.style.path, "M 0 0 L 100 0 L 100 50 Z")
+      assert_eq(n.style.path_frame_w, 100.0)
+      assert_eq(n.style.path_frame_h, 50.0)
+      assert_eq(
+        vec_node_resolved_path(n, 200.0, 50.0),
+        "M 0 0 L 200 0 L 200 50 Z",
+      )
+    }
+    None => assert_true(false)
+  }
+}
+
+///|
+/// R6：query 输出 resolved path 与 path_frame。
+test "R6: query 输出 resolved path 与 path_frame" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6q", width=300.0, height=300.0)
+  let _ = p.place_component(
+    artboard=ab,
+    component_id="button",
+    instance_id="qb",
+    x=10.0,
+    y=10.0,
+    w=120.0,
+    h=44.0,
+  )
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="qb",
+      kvs=[("path", "M 0 0 L 120 0 L 120 44 Z")],
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.edit_node(artboard=ab, node_id="qb", kvs=[("w", "240")]) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match p.query_nodes(artboard=ab) {
+    Ok(q) => {
+      assert_true(q.contains("\"path\":\"M 0 0 L 240 0 L 240 44 Z\""), msg=q)
+      assert_true(q.contains("\"path_frame_w\":120"), msg=q)
+      assert_true(q.contains("\"path_frame_h\":44"), msg=q)
+    }
+    Err(e) => assert_true(false, msg=e)
+  }
+}
+
+///|
+/// R6：path 节点 update w=0/h=0 返回 invalid_number 且文档零变更。
+test "R6: path 节点 update w=0/h=0 返回 invalid_number 且文档零变更" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6zero", width=300.0, height=300.0)
+  let _ = p.place_component(
+    artboard=ab,
+    component_id="button",
+    instance_id="zb",
+    x=10.0,
+    y=10.0,
+  )
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="zb",
+      kvs=[("path", "M 0 0 L 120 0 L 120 44 Z")],
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  let before_rev = p.revision
+  match p.edit_node(artboard=ab, node_id="zb", kvs=[("w", "0")]) {
+    Ok(_) => assert_true(false, msg="path 节点 w=0 应被拒")
+    Err(e) => assert_eq(e, "invalid_number:w")
+  }
+  match p.edit_node(artboard=ab, node_id="zb", kvs=[("h", "0")]) {
+    Ok(_) => assert_true(false, msg="path 节点 h=0 应被拒")
+    Err(e) => assert_eq(e, "invalid_number:h")
+  }
+  let n = p.artboards.get(ab).unwrap().doc.get("zb").unwrap()
+  assert_eq(n.style.path, "M 0 0 L 120 0 L 120 44 Z")
+  assert_eq(n.style.path_frame_w, 120.0)
+  assert_eq(n.style.path_frame_h, 44.0)
+  match n.width {
+    Fixed(w) => assert_eq(w, 120.0)
+    _ => assert_true(false)
+  }
+  assert_eq(p.revision, before_rev)
+}
+
+///|
+/// R6：修复/清空 path 后 path_error 清空。
+test "R6: 修复/清空 path 后 path_error 清空" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6err", width=300.0, height=300.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("ep", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: {
+          ..NodeStyle::default(),
+          path: "M 0 0 L",
+          path_error: "path_invalid:7",
+        },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => assert_true(false)
+  }
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="ep",
+      kvs=[("path", "M 0 0 L 100 0 L 100 50 Z")],
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  let fixed = p.artboards.get(ab).unwrap().doc.get("ep").unwrap()
+  assert_eq(fixed.style.path, "M 0 0 L 100 0 L 100 50 Z")
+  assert_eq(fixed.style.path_error, "")
+  assert_eq(fixed.style.path_frame_w, 100.0)
+  // 再写非法 path 失败零变更
+  match p.edit_node(artboard=ab, node_id="ep", kvs=[("path", "M 0 0 L")]) {
+    Ok(_) => assert_true(false, msg="非法 path 应被拒")
+    Err(e) => assert_true(e.has_prefix("path_invalid:"), msg=e)
+  }
+  assert_eq(
+    p.artboards.get(ab).unwrap().doc.get("ep").unwrap().style.path,
+    "M 0 0 L 100 0 L 100 50 Z",
+  )
+  // 清空 path 同时清 frame/path_error
+  match p.edit_node(artboard=ab, node_id="ep", kvs=[("path", "none")]) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  let cleared = p.artboards.get(ab).unwrap().doc.get("ep").unwrap()
+  assert_eq(cleared.style.path, "")
+  assert_eq(cleared.style.path_frame_w, 0.0)
+  assert_eq(cleared.style.path_frame_h, 0.0)
+  assert_eq(cleared.style.path_error, "")
+}
+
+///|
+/// R6：.mvz.json 往返保留 path_frame/sketch_oid/source_class/path_error。
+test "R6: .mvz.json 往返保留 path_frame/sketch_oid/source_class/path_error" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6json", width=300.0, height=300.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("jn", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: {
+          ..NodeStyle::default(),
+          path: "M 0 0 L 100 0 L 100 50 Z",
+          path_frame_w: 100.0,
+          path_frame_h: 50.0,
+          sketch_oid: "ABCD-1234",
+          source_class: "shapePath",
+        },
+      }
+      let _ = a.doc.insert_node(n, "root")
+    }
+    None => assert_true(false)
+  }
+  let saved = p.to_project_json()
+  let q = Project::new()
+  match q.from_project_json(saved) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  let n = q.artboards.get(ab).unwrap().doc.get("jn").unwrap()
+  assert_eq(n.style.path, "M 0 0 L 100 0 L 100 50 Z")
+  assert_eq(n.style.path_frame_w, 100.0)
+  assert_eq(n.style.path_frame_h, 50.0)
+  assert_eq(n.style.sketch_oid, "ABCD-1234")
+  assert_eq(n.style.source_class, "shapePath")
+  assert_eq(n.style.path_error, "")
 }

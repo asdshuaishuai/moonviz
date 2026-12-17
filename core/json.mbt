@@ -106,6 +106,34 @@ fn write_node_json(
       } else {
         ""
       }
+      // R4：非 Rect 抑制 path；trim 空/"none" 归一为空串；path_error 仅 Rect 持久化
+      let path_out = node_effective_path(n)
+      let path_error_out = match n.kind {
+        Rect => n.style.path_error
+        _ => ""
+      }
+      // R6/R4 新字段：完整文档投影恒输出；符号签名（include_extras=false）
+      // 仅在非默认时附加，保持既有签名字节稳定（未触碰节点零漂移）。
+      let extra_fields = if include_extras ||
+        n.style.path_frame_w != 0.0 ||
+        n.style.path_frame_h != 0.0 ||
+        n.style.sketch_oid != "" ||
+        n.style.source_class != "" ||
+        path_error_out != "" {
+        ",\"path_frame_w\":" +
+        n.style.path_frame_w.to_string() +
+        ",\"path_frame_h\":" +
+        n.style.path_frame_h.to_string() +
+        ",\"sketch_oid\":\"" +
+        json_escape(n.style.sketch_oid) +
+        "\",\"source_class\":\"" +
+        json_escape(n.style.source_class) +
+        "\",\"path_error\":\"" +
+        json_escape(path_error_out) +
+        "\""
+      } else {
+        ""
+      }
       sb.write_string(
         "{\"id\":\"\{json_escape(n.id)}\",\"kind\":\"\{kind}\",\"name\":\"\{json_escape(n.name)}\"," +
         "\"component\":\"\{json_escape(n.component)}\"," +
@@ -113,7 +141,7 @@ fn write_node_json(
         "\"x\":\{pos_spec_json(n.x)},\"y\":\{pos_spec_json(n.y)},\"text\":\"\{json_escape(n.text)}\"," +
         "\"constraint\":\"\{json_escape(n.constraint)}\"," +
         extras_prefix +
-        "\"style\":{\"fill\":\"\{json_escape(n.style.fill)}\",\"stroke\":\"\{json_escape(n.style.stroke)}\",\"stroke_width\":\{n.style.stroke_width},\"corner_radius\":\{n.style.corner_radius},\"opacity\":\{n.style.opacity},\"font_size\":\{n.style.font_size},\"text_color\":\"\{json_escape(n.style.text_color)}\",\"font_weight\":\"\{json_escape(n.style.font_weight)}\",\"shadow\":\"\{json_escape(n.style.shadow)}\",\"rotate\":\{n.style.rotate},\"blur\":\{n.style.blur},\"blend\":\"\{json_escape(n.style.blend)}\",\"line_height\":\{n.style.line_height},\"tracking\":\{n.style.tracking},\"flip\":\"\{json_escape(n.style.flip)}\",\"text_align\":\"\{json_escape(n.style.text_align)}\",\"font_style\":\"\{json_escape(n.style.font_style)}\",\"stroke_dash\":\"\{json_escape(n.style.stroke_dash)}\",\"path\":\"\{json_escape(n.style.path)}\"," +
+        "\"style\":{\"fill\":\"\{json_escape(n.style.fill)}\",\"stroke\":\"\{json_escape(n.style.stroke)}\",\"stroke_width\":\{n.style.stroke_width},\"corner_radius\":\{n.style.corner_radius},\"opacity\":\{n.style.opacity},\"font_size\":\{n.style.font_size},\"text_color\":\"\{json_escape(n.style.text_color)}\",\"font_weight\":\"\{json_escape(n.style.font_weight)}\",\"shadow\":\"\{json_escape(n.style.shadow)}\",\"rotate\":\{n.style.rotate},\"blur\":\{n.style.blur},\"blend\":\"\{json_escape(n.style.blend)}\",\"line_height\":\{n.style.line_height},\"tracking\":\{n.style.tracking},\"flip\":\"\{json_escape(n.style.flip)}\",\"text_align\":\"\{json_escape(n.style.text_align)}\",\"font_style\":\"\{json_escape(n.style.font_style)}\",\"stroke_dash\":\"\{json_escape(n.style.stroke_dash)}\",\"path\":\"\{json_escape(path_out)}\"" + extra_fields + "," +
         motion_field +
         "\"visible\":\{n.style.visible}},\"children\":[",
       )

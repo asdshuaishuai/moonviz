@@ -618,9 +618,10 @@ fn apply_token_overrides(tokens : DesignTokens, ov : Map[String, String]) -> Uni
       Some(v) =>
         if role.has_prefix("motion.") {
           let key = role[7:].to_owned()
-          let ms = parse_double(v)
-          if ms > 0.0 {
-            tokens.motion.set(key, ms)
+          // R2：严格整串；非法 legacy 覆盖 token 丢弃（不前缀落值）
+          match vec_number_parse(v) {
+            Some(ms) => if ms > 0.0 { tokens.motion.set(key, ms) }
+            None => ()
           }
         } else {
           tokens.colors.set(role, v)

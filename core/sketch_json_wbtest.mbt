@@ -1799,6 +1799,10 @@ test "sketch: 补丁按导入规则反查重复 do_objectID 的 _1 后缀" {
   let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
   assert_true(doc.nodes.contains("sk_dup1"))
   assert_true(doc.nodes.contains("sk_dup1_1"))
+  // R12：重复 do_objectID 恰好上报一条 sketch_duplicate_oid；两节点均保留
+  // 原稿 raw oid provenance。
+  assert_eq(sk_test_count_lossy(imported.lossy, "sketch_duplicate_oid"), 1)
+  assert_true(sk_test_has_lossy(imported.lossy, "sketch_duplicate_oid: DUP1"))
   let n1 = match sk_find_node_by_name(doc, "First") {
     Some(n) => n
     None => fail("缺 First")
@@ -1807,6 +1811,8 @@ test "sketch: 补丁按导入规则反查重复 do_objectID 的 _1 后缀" {
     Some(n) => n
     None => fail("缺 Second")
   }
+  assert_eq(n1.style.sketch_oid, "DUP1")
+  assert_eq(n2.style.sketch_oid, "DUP1")
   let _ = doc.update_node(n1.id, fn(n) { { ..n, text: "Changed1", } })
   let _ = doc.update_node(n2.id, fn(n) { { ..n, text: "Changed2", } })
   let patched = match sketch_patch_export(data, imported.project) {
@@ -2945,6 +2951,21 @@ test "sketch: symbol 跨页索引/多实例 scale/文本 override" {
   assert_true(sk_find_text(defs.doc, "Label"))
   assert_true(sk_test_has_lossy(imported.lossy, "sketch_symbol_flattened"))
   assert_false(sk_test_has_lossy(imported.lossy, "master_missing"))
+  // R12：克隆节点不参与 duplicate、不带 provenance；定义点原稿层带 raw oid。
+  assert_false(sk_test_has_lossy(imported.lossy, "sketch_duplicate_oid"))
+  let mut clone_count = 0
+  for id in screen.doc.nodes.keys() {
+    match screen.doc.nodes.get(id) {
+      Some(n) =>
+        if n.name == "Label Node" {
+          clone_count = clone_count + 1
+          assert_eq(n.style.sketch_oid, "", msg=n.id)
+          assert_eq(n.style.source_class, "", msg=n.id)
+        }
+      None => ()
+    }
+  }
+  assert_eq(clone_count, 2)
   // 只有定义点摊平一条：实例来自 master，不额外报缺失/尺寸问题
   assert_eq(imported.lossy.length(), 1, msg=imported.lossy.join(" | "))
 }
@@ -4646,6 +4667,7 @@ test "sketch: 符号预算耗尽只报一次" {
     idx_cache: Map([]),
     in_master_def: false,
     budget: [1],
+    oid_counts: Map([]),
   }
   let lossy : Array[String] = []
   assert_true(sk_symbol_take_budget(ctx, "A", lossy))
@@ -4685,6 +4707,7 @@ test "sketch: 克隆预算在导入路径耗尽后停止插入" {
     idx_cache: Map([]),
     in_master_def: false,
     budget: [1],
+    oid_counts: Map([]),
   }
   let warnings : Array[String] = []
   let lossy : Array[String] = []
@@ -9594,4 +9617,1070 @@ test "R12: 单 oval shapeGroup 隐式半径 no-op" {
   let kids = sk_jarr(g, "layers")
   assert_eq(kids.length(), 1)
   assert_eq(sk_jclass(kids[0]), "oval")
+}
+
+///|
+/// R12：重复 do_objectID 恰好上报一条 sketch_duplicate_oid（非空 raw oid，
+/// 按 do_objectID 计数 >1 的每个值一条），节点 id 仍用 _1 后缀；第三个
+/// 同 oid 不重复上报；匿名层（无 do_objectID）不计数。
+test "R12: 重复 do_objectID 上报 sketch_duplicate_oid 且节点 id 带 _1" {
+  let r1 = sk_test_rect_layer("DUPX", "R1", 0.0, 0.0, 40.0, 20.0)
+  let r2 = sk_test_rect_layer("DUPX", "R2", 0.0, 30.0, 40.0, 20.0)
+  let r3 = sk_test_rect_layer("DUPX", "R3", 0.0, 60.0, 40.0, 20.0)
+  let r4 = sk_test_rect_layer("UNIQ", "R4", 0.0, 90.0, 40.0, 20.0)
+  // 匿名层（无 do_objectID）：不参与 duplicate 统计
+  let anon1 = "{\"_class\":\"rectangle\",\"name\":\"Anon1\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":120,\"width\":40,\"height\":20}}"
+  let anon2 = "{\"_class\":\"rectangle\",\"name\":\"Anon2\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":150,\"width\":40,\"height\":20}}"
+  let archive = sk_test_archive_custom(
+    r1 + "," + r2 + "," + r3 + "," + r4 + "," + anon1 + "," + anon2,
+    [],
+  )
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.lossy.length(), 1, msg=imported.lossy.join(" | "))
+  assert_eq(imported.lossy[0], "sketch_duplicate_oid: DUPX")
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  assert_true(doc.nodes.contains("sk_dupx"))
+  assert_true(doc.nodes.contains("sk_dupx_1"))
+  assert_true(doc.nodes.contains("sk_dupx_2"))
+  assert_true(doc.nodes.contains("sk_uniq"))
+  let mut anon_ids = 0
+  for id in doc.nodes.keys() {
+    if id.starts_with("sk_path_") {
+      anon_ids = anon_ids + 1
+    }
+  }
+  assert_eq(anon_ids, 2)
+}
+
+///|
+/// R12：导出按确定性遍历序，每个 raw oid 仅首个持有者使用非空
+/// style.sketch_oid，同 oid 后续节点回落派生 UUID sketch_uuid(board:id)；
+/// 输出归档内全部 do_objectID 唯一。
+test "R12: 导出重复 oid 仅首个用 raw oid 其余回落派生 UUID" {
+  let r1 = sk_test_rect_layer("SAME", "First", 0.0, 0.0, 40.0, 20.0)
+  let r2 = sk_test_rect_layer("SAME", "Second", 0.0, 30.0, 40.0, 20.0)
+  let r3 = sk_test_rect_layer("OWN", "Third", 0.0, 60.0, 40.0, 20.0)
+  let archive = sk_test_archive_custom(r1 + "," + r2 + "," + r3, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let first = match sk_find_node_by_name(doc, "First") {
+    Some(n) => n
+    None => fail("缺 First")
+  }
+  let second = match sk_find_node_by_name(doc, "Second") {
+    Some(n) => n
+    None => fail("缺 Second")
+  }
+  // 克隆/新建无 provenance 节点（sketch_oid=""）保持派生 UUID
+  let plain = {
+    ..Node::make("plain_node", Rect),
+    name: "Plain",
+    width: Fixed(20.0),
+    height: Fixed(20.0),
+    x: Fixed(0.0),
+    y: Fixed(90.0),
+  }
+  let _ = doc.insert_node(plain, doc.root_id)
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let first_layer = match sk_test_exported_layer(exported.bytes, "First") {
+    Some(j) => j
+    None => fail("导出缺 First")
+  }
+  let second_layer = match sk_test_exported_layer(exported.bytes, "Second") {
+    Some(j) => j
+    None => fail("导出缺 Second")
+  }
+  let third_layer = match sk_test_exported_layer(exported.bytes, "Third") {
+    Some(j) => j
+    None => fail("导出缺 Third")
+  }
+  let plain_layer = match sk_test_exported_layer(exported.bytes, "Plain") {
+    Some(j) => j
+    None => fail("导出缺 Plain")
+  }
+  assert_eq(sk_jstr(first_layer, "do_objectID"), "SAME")
+  assert_eq(
+    sk_jstr(second_layer, "do_objectID"),
+    sketch_uuid("sk_board_0:" + second.id),
+  )
+  assert_true(sk_jstr(second_layer, "do_objectID") != "SAME")
+  assert_eq(sk_jstr(third_layer, "do_objectID"), "OWN")
+  assert_eq(
+    sk_jstr(plain_layer, "do_objectID"),
+    sketch_uuid("sk_board_0:plain_node"),
+  )
+  // 整个页面 do_objectID 唯一
+  let arch = match SketchArchive::open(exported.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let seen : Map[String, Bool] = Map([])
+  assert_true(sk_test_collect_unique_oids(arch, seen))
+}
+
+///|
+/// 递归收集归档全部 page 层 do_objectID，返回是否唯一（重复即 false）。
+fn sk_test_collect_unique_oids(
+  arch : SketchArchive,
+  seen : Map[String, Bool],
+) -> Bool {
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") {
+      match arch.json(name) {
+        Ok(page) =>
+          if !sk_test_unique_oids_walk(page, seen) {
+            return false
+          }
+        Err(_) => ()
+      }
+    }
+  }
+  true
+}
+
+///|
+fn sk_test_unique_oids_walk(
+  j : @json.Json,
+  seen : Map[String, Bool],
+) -> Bool {
+  let oid = sk_jstr(j, "do_objectID")
+  if oid != "" {
+    if seen.get(oid) is Some(_) {
+      return false
+    }
+    seen.set(oid, true)
+  }
+  for child in sk_jarr(j, "layers").iter() {
+    if !sk_test_unique_oids_walk(child, seen) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// R12：固定 fixture 经 E1(import)→export→reimport→export 两轮后，
+/// do_objectID 排序多重集相等且包含原 raw oid（幂等）。
+test "R12: 两轮导出/重导入 do_objectID 多重集相等" {
+  let rect = sk_test_rect_layer("RID", "Box", 20.0, 30.0, 80.0, 40.0)
+  let oval = sk_test_oval_layer("OID", "Pill", 120.0, 60.0)
+  let group = sk_test_group_layer(
+    "GID",
+    "Grp",
+    0.0,
+    100.0,
+    200.0,
+    80.0,
+    "",
+    [
+      sk_test_rect_layer("CID", "Child", 0.0, 0.0, 30.0, 30.0),
+      sk_test_oval_layer("OCH", "Dot", 30.0, 30.0),
+    ],
+  )
+  let archive = sk_test_archive_custom(rect + "," + oval + "," + group, [])
+  let imp1 = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("首次导入失败：" + e)
+  }
+  let exp1 = match sketch_export(imp1.project) {
+    Ok(r) => r
+    Err(e) => fail("首次导出失败：" + e)
+  }
+  let imp2 = match sketch_import(exp1.bytes) {
+    Ok(r) => r
+    Err(e) => fail("回读导入失败：" + e)
+  }
+  let exp2 = match sketch_export(imp2.project) {
+    Ok(r) => r
+    Err(e) => fail("二次导出失败：" + e)
+  }
+  let ids1 = sk_test_sorted_oids(exp1.bytes)
+  let ids2 = sk_test_sorted_oids(exp2.bytes)
+  assert_eq(ids1.length(), ids2.length(), msg=ids1.join(",") + " vs " + ids2.join(","))
+  for i in 0..<ids1.length() {
+    assert_eq(ids1[i], ids2[i], msg=ids1.join(",") + " vs " + ids2.join(","))
+  }
+  let joined = ids2.join(",")
+  for raw in ["RID", "OID", "GID", "CID", "OCH"].iter() {
+    assert_true(joined.contains(raw + ","), msg=joined)
+  }
+  // 同一 Project 重复导出字节稳定
+  let exp1b = match sketch_export(imp1.project) {
+    Ok(r) => r
+    Err(e) => fail(e)
+  }
+  assert_eq(
+    @base64.encode(exp1.bytes.exact_view()),
+    @base64.encode(exp1b.bytes.exact_view()),
+  )
+}
+
+///|
+fn sk_test_sorted_oids(bytes : Bytes) -> Array[String] {
+  let arch = match SketchArchive::open(bytes) {
+    Ok(a) => a
+    Err(_) => return []
+  }
+  let out : Array[String] = []
+  for name in arch.names.iter() {
+    if name.has_prefix("pages/") {
+      match arch.json(name) {
+        Ok(page) => sk_test_collect_oids_walk(page, out)
+        Err(_) => ()
+      }
+    }
+  }
+  let n = out.length()
+  for a in 0..<n {
+    for b in 0..<(n - 1 - a) {
+      if out[b] > out[b + 1] {
+        let tmp = out[b]
+        out[b] = out[b + 1]
+        out[b + 1] = tmp
+      }
+    }
+  }
+  out
+}
+
+///|
+fn sk_test_collect_oids_walk(j : @json.Json, out : Array[String]) -> Unit {
+  let oid = sk_jstr(j, "do_objectID")
+  if oid != "" {
+    out.push(oid)
+  }
+  for child in sk_jarr(j, "layers").iter() {
+    sk_test_collect_oids_walk(child, out)
+  }
+}
+
+///|
+/// R12：w≠h oval（含 shapeGroup 单 oval primitive）导入 provenance
+/// source_class="oval"；导出按 shapePath 时上报 sketch_oval_as_shape_path。
+/// w==h 正圆导出 _class=oval 不报；shapeGroup 单 rectangle 不报。
+test "R12: w≠h oval（含 shapeGroup 单 oval）导出 shapePath 上报 sketch_oval_as_shape_path" {
+  let oval = sk_test_oval_layer("OVW", "Pill", 200.0, 100.0)
+  let dot = sk_test_oval_layer("OVS", "Dot", 100.0, 100.0)
+  let inner_oval = "{\"_class\":\"oval\",\"do_objectID\":\"SGOC\",\"name\":\"OvalInner\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":160,\"height\":80},\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let group_oval = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"SGO1\",\"name\":\"GroupOval\",\"frame\":{\"_class\":\"rect\",\"x\":10,\"y\":200,\"width\":160,\"height\":80},\"layers\":[" +
+    inner_oval +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let group_rect = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"SGR1\",\"name\":\"GroupRect\",\"frame\":{\"_class\":\"rect\",\"x\":200,\"y\":200,\"width\":100,\"height\":100},\"layers\":[" +
+    sk_test_rect_layer("SGRC", "RectInner", 0.0, 0.0, 100.0, 100.0) +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.2, 0.4, 1.0) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(
+    oval + "," + dot + "," + group_oval + "," + group_rect,
+    [],
+  )
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_oval_as_shape_path"),
+    msg=imported.lossy.join(" | "),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let pill = match sk_find_node_by_name(doc, "Pill") {
+    Some(n) => n
+    None => fail("缺 Pill")
+  }
+  assert_eq(pill.style.source_class, "oval")
+  assert_eq(pill.style.sketch_oid, "OVW")
+  assert_eq(pill.style.path_frame_w, 200.0)
+  assert_eq(pill.style.path_frame_h, 100.0)
+  let goval = match sk_find_node_by_name(doc, "GroupOval") {
+    Some(n) => n
+    None => fail("缺 GroupOval")
+  }
+  assert_eq(goval.style.source_class, "oval")
+  assert_eq(goval.style.sketch_oid, "SGO1")
+  assert_true(goval.style.path != "")
+  assert_eq(goval.style.path_frame_w, 160.0)
+  assert_eq(goval.style.path_frame_h, 80.0)
+  let grect = match sk_find_node_by_name(doc, "GroupRect") {
+    Some(n) => n
+    None => fail("缺 GroupRect")
+  }
+  assert_eq(grect.style.source_class, "rectangle")
+  assert_eq(grect.style.path, "")
+  let grect_node = match sk_find_node_by_name(doc, "GroupRect") {
+    Some(n) => n
+    None => fail("缺 GroupRect")
+  }
+  assert_eq(grect_node.style.path_frame_w, 0.0)
+  let dot_node = match sk_find_node_by_name(doc, "Dot") {
+    Some(n) => n
+    None => fail("缺 Dot")
+  }
+  assert_eq(dot_node.style.source_class, "oval")
+  assert_eq(dot_node.style.path, "")
+  assert_eq(dot_node.style.path_frame_w, 0.0)
+  // 导出：w≠h 单 oval 与 shapeGroup 单 oval 均走 shapePath 并上报 lossy
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  assert_true(
+    sk_test_has_lossy(exported.lossy, "sketch_oval_as_shape_path: Pill"),
+    msg=exported.lossy.join(" | "),
+  )
+  assert_true(
+    sk_test_has_lossy(exported.lossy, "sketch_oval_as_shape_path: GroupOval"),
+    msg=exported.lossy.join(" | "),
+  )
+  assert_false(
+    sk_test_has_lossy(exported.lossy, "sketch_oval_as_shape_path: Dot"),
+    msg=exported.lossy.join(" | "),
+  )
+  assert_false(
+    sk_test_has_lossy(exported.lossy, "sketch_oval_as_shape_path: GroupRect"),
+    msg=exported.lossy.join(" | "),
+  )
+  assert_eq(sk_test_count_lossy(exported.lossy, "sketch_oval_as_shape_path"), 2)
+  let pill_layer = match sk_test_exported_layer(exported.bytes, "Pill") {
+    Some(j) => j
+    None => fail("导出缺 Pill")
+  }
+  assert_eq(sk_jclass(pill_layer), "shapePath")
+  let goval_layer = match sk_test_exported_layer(exported.bytes, "GroupOval") {
+    Some(j) => j
+    None => fail("导出缺 GroupOval")
+  }
+  assert_eq(sk_jclass(goval_layer), "shapePath")
+  let dot_layer = match sk_test_exported_layer(exported.bytes, "Dot") {
+    Some(j) => j
+    None => fail("导出缺 Dot")
+  }
+  assert_eq(sk_jclass(dot_layer), "oval")
+  let grect_layer = match sk_test_exported_layer(exported.bytes, "GroupRect") {
+    Some(j) => j
+    None => fail("导出缺 GroupRect")
+  }
+  assert_eq(sk_jclass(grect_layer), "rectangle")
+}
+
+///|
+/// R12：symbol 展开克隆无 sketch_oid/source_class；克隆不参与 duplicate
+/// 统计（原稿层与克隆同 do_objectID 不报 duplicate）；克隆 path 节点写
+/// 导入后尺寸 path_frame；lossy 仅定义点摊平 1 条。
+test "R12: symbol 展开克隆无 sketch_oid、不参与 duplicate 且 lossy 仅 1 条" {
+  let sp_points = "[" +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"}," +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0}\"}," +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 1}\"}" +
+    "]"
+  let shape = "{\"_class\":\"shapePath\",\"do_objectID\":\"SHP1\",\"name\":\"Shape\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":24,\"width\":100,\"height\":24},\"isClosed\":true,\"points\":" +
+    sp_points +
+    ",\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let master = sk_test_symbol_master(
+    "M_DUP",
+    "DUP",
+    "Dup Master",
+    0.0,
+    0.0,
+    100.0,
+    48.0,
+    "",
+    [sk_test_symbol_text("TXT1", "Master Text", 0.0, 0.0, 80.0, 24.0, 12.0, "Cloned"), shape],
+  )
+  let inst = sk_test_symbol_instance(
+    "INST_D",
+    "DUP",
+    "Dup Instance",
+    100.0,
+    100.0,
+    50.0,
+    24.0,
+    ",\"scale\":0.5",
+  )
+  let orig = sk_test_rect_layer("ORIG1", "Original", 0.0, 0.0, 40.0, 20.0)
+  let data = sk_test_symbol_archive([master], [orig, inst], false)
+  let imported = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_duplicate_oid"),
+    msg=imported.lossy.join(" | "),
+  )
+  let screen = imported.project.artboards.get("sk_board_0").unwrap()
+  let orig_node = match sk_find_node_by_name(screen.doc, "Original") {
+    Some(n) => n
+    None => fail("缺 Original")
+  }
+  assert_eq(orig_node.style.sketch_oid, "ORIG1")
+  assert_eq(orig_node.style.source_class, "rectangle")
+  // 定义点原稿子层（sk_board_1）带 raw oid（TXT1），与实例克隆同 oid；
+  // 只有原稿层计数（=1），克隆不参与 → 不报 duplicate。
+  let defs_board = imported.project.artboards.get("sk_board_1").unwrap()
+  let def_text = match sk_find_node_by_name(defs_board.doc, "Master Text") {
+    Some(n) => n
+    None => fail("缺定义点文本")
+  }
+  assert_eq(def_text.style.sketch_oid, "TXT1")
+  assert_eq(def_text.style.source_class, "text")
+  let mut clone_text : Node? = None
+  let mut clone_shape : Node? = None
+  for id in screen.doc.nodes.keys() {
+    match screen.doc.nodes.get(id) {
+      Some(n) =>
+        if n.text == "Cloned" {
+          clone_text = Some(n)
+        } else if n.name == "Shape" {
+          clone_shape = Some(n)
+        }
+      None => ()
+    }
+  }
+  let ct = match clone_text {
+    Some(n) => n
+    None => fail("缺克隆文本")
+  }
+  assert_eq(ct.style.sketch_oid, "")
+  assert_eq(ct.style.source_class, "")
+  let cs = match clone_shape {
+    Some(n) => n
+    None => fail("缺克隆 shapePath")
+  }
+  assert_eq(cs.style.sketch_oid, "")
+  assert_eq(cs.style.source_class, "")
+  assert_true(cs.style.path != "")
+  // 实例 scale 0.5：节点尺寸 50×12，path_frame 为导入后尺寸
+  assert_eq(node_w(cs), 50.0)
+  assert_eq(node_h(cs), 12.0)
+  assert_eq(cs.style.path_frame_w, 50.0)
+  assert_eq(cs.style.path_frame_h, 12.0)
+  // 仅定义点摊平一条 lossy（无 duplicate/尺寸/缺失）
+  assert_eq(imported.lossy.length(), 1, msg=imported.lossy.length().to_string() + ":" + imported.lossy.join(" | "))
+  assert_eq(imported.lossy[0], "sketch_symbol_flattened: Dup Master")
+}
+
+///|
+/// R12：sketch_patch 按 raw sketch_oid 匹配（候选 sketch_oid 不匹配时在
+/// base 族未消费节点中按分配次序取下一个）；未命中回退旧分配逻辑；
+/// 同 oid 多节点保持 sk_dup1/sk_dup1_1 确定性分配顺序，回写保留原 oid。
+test "R12: sketch_patch 按 raw sketch_oid 匹配且重复 oid 保持 sk_dup1/sk_dup1_1 分配顺序" {
+  let t1 = sk_test_symbol_text("DUP1", "First", 0.0, 0.0, 100.0, 24.0, 16.0, "One")
+  let t2 = sk_test_symbol_text("DUP1", "Second", 0.0, 30.0, 100.0, 24.0, 16.0, "Two")
+  let data = sk_test_archive_custom(t1 + "," + t2, [])
+  // Part A：默认（两节点均带 DUP1 provenance）→ 依序 sk_dup1/sk_dup1_1
+  let imp_a = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc_a = imp_a.project.artboards.get("sk_board_0").unwrap().doc
+  assert_eq(doc_a.nodes.get("sk_dup1").unwrap().style.sketch_oid, "DUP1")
+  assert_eq(doc_a.nodes.get("sk_dup1_1").unwrap().style.sketch_oid, "DUP1")
+  let _ = doc_a.update_node("sk_dup1", fn(n) { { ..n, text: "A1", } })
+  let _ = doc_a.update_node("sk_dup1_1", fn(n) { { ..n, text: "A2", } })
+  let patched_a = match sketch_patch_export(data, imp_a.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let again_a = match sketch_import(patched_a.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let doc_a2 = again_a.project.artboards.get("sk_board_0").unwrap().doc
+  assert_true(sk_find_text(doc_a2, "A1"))
+  assert_true(sk_find_text(doc_a2, "A2"))
+  let arch_a = match SketchArchive::open(patched_a.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let pg_a = match arch_a.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let l1 = match sk_test_json_layer(pg_a, "DUP1") {
+    Some(j) => j
+    None => fail("缺 DUP1")
+  }
+  assert_eq(sk_jstr(l1, "name"), "First")
+  let text_doc_a2 = again_a.project.artboards.get("sk_board_0").unwrap()
+  let nfirst = match sk_find_node_by_name(text_doc_a2.doc, "First") {
+    Some(n) => n
+    None => fail("缺 First")
+  }
+  assert_eq(nfirst.text, "A1")
+  let nsecond = match sk_find_node_by_name(text_doc_a2.doc, "Second") {
+    Some(n) => n
+    None => fail("缺 Second")
+  }
+  assert_eq(nsecond.text, "A2")
+  // Part B：候选 sk_dup1 的 provenance 为空（克隆/失配），sk_dup1_1 仍为
+  // DUP1 → 第一层跳过 sk_dup1，按同 base 族未消费顺序命中 sk_dup1_1
+  let imp_b = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc_b = imp_b.project.artboards.get("sk_board_0").unwrap().doc
+  let _ = doc_b.update_node("sk_dup1", fn(n) {
+    { ..n, style: { ..n.style, sketch_oid: "" } }
+  })
+  let _ = doc_b.update_node("sk_dup1_1", fn(n) { { ..n, text: "Matched", } })
+  let patched_b = match sketch_patch_export(data, imp_b.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  // 第一层命中 sk_dup1_1（name=Second, text=Matched）；第二层无未消费候选
+  // → 回退 allocate_id 得 sk_dup1_2（不在文档）→ 原稿第二层计 removed
+  assert_eq(patched_b.removed, 1, msg=patched_b.lossy.join(" | "))
+  let arch_b = match SketchArchive::open(patched_b.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let pg_b = match arch_b.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let lb = match sk_test_json_layer(pg_b, "DUP1") {
+    Some(j) => j
+    None => fail("补丁后缺 DUP1")
+  }
+  assert_eq(sk_jstr(lb, "name"), "Second")
+  let again_b = match sketch_import(patched_b.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  assert_true(sk_find_text(again_b.project.artboards.get("sk_board_0").unwrap().doc, "Matched"))
+  // Part C：全部无 provenance（旧文档）→ 回退旧 allocate_id 次序 First→sk_dup1、Second→sk_dup1_1
+  let imp_c = match sketch_import(data) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc_c = imp_c.project.artboards.get("sk_board_0").unwrap().doc
+  let _ = doc_c.update_node("sk_dup1", fn(n) {
+    { ..n, text: "Old1", style: { ..n.style, sketch_oid: "" } }
+  })
+  let _ = doc_c.update_node("sk_dup1_1", fn(n) {
+    { ..n, text: "Old2", style: { ..n.style, sketch_oid: "" } }
+  })
+  let patched_c = match sketch_patch_export(data, imp_c.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_eq(patched_c.removed, 0)
+  let arch_c = match SketchArchive::open(patched_c.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let pg_c = match arch_c.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let lc1 = match sk_test_json_layer(pg_c, "DUP1") {
+    Some(j) => j
+    None => fail("补丁后缺 DUP1")
+  }
+  assert_eq(sk_jstr(lc1, "name"), "First")
+  // 两文本在补丁后的页面里按序保留（旧逻辑回写）
+  let again_c = match sketch_import(patched_c.bytes) {
+    Ok(r) => r
+    Err(e) => fail("再导入失败：" + e)
+  }
+  let doc_c2 = again_c.project.artboards.get("sk_board_0").unwrap().doc
+  let cfirst = match sk_find_node_by_name(doc_c2, "First") {
+    Some(n) => n
+    None => fail("缺 First")
+  }
+  assert_eq(cfirst.text, "Old1")
+  let csecond = match sk_find_node_by_name(doc_c2, "Second") {
+    Some(n) => n
+    None => fail("缺 Second")
+  }
+  assert_eq(csecond.text, "Old2")
+}
+
+///|
+/// R12：导入 shapePath 改宽后导出 points 随 resolved 缩放（authored 不改写）；
+/// 未改尺寸节点 patch 不误判 changed / 不报 baseline_unknown；改宽后 patch
+/// 写回 resolved 坐标（x 轴按 200/100 缩放）。
+test "R12: 导入 shapePath 改宽后导出 points 随 resolved 缩放且未改节点 patch 不误判 changed" {
+  let points = "[" +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":3,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"}," +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":4,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0}\"}," +
+    "{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 1}\"}" +
+    "]"
+  let layer = "{\"_class\":\"shapePath\",\"do_objectID\":\"SPW\",\"name\":\"WidePath\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":50},\"isClosed\":true,\"points\":" +
+    points +
+    ",\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(layer, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let n0 = match sk_find_node_by_name(doc, "WidePath") {
+    Some(n) => n
+    None => fail("缺 WidePath")
+  }
+  assert_eq(n0.style.path, "M 0 0 L 100 0 L 100 50 Z")
+  assert_eq(n0.style.path_frame_w, 100.0)
+  assert_eq(n0.style.path_frame_h, 50.0)
+  assert_eq(node_w(n0), 100.0)
+  assert_eq(node_h(n0), 50.0)
+  // 未改尺寸 patch：points 不重写（含点级 cornerRadius 3/4 原样），不报
+  // point_radius_lost / baseline_unknown。
+  let patched0 = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched0.lossy, "sketch_patch_point_radius_lost"),
+    msg=patched0.lossy.join(" | "),
+  )
+  assert_false(
+    sk_test_has_lossy(patched0.lossy, "sketch_patch_baseline_unknown"),
+    msg=patched0.lossy.join(" | "),
+  )
+  let arch0 = match SketchArchive::open(patched0.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let pg0 = match arch0.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let l0 = match sk_test_json_layer(pg0, "SPW") {
+    Some(j) => j
+    None => fail("补丁后缺 SPW")
+  }
+  let pts0 = sk_jarr(l0, "points")
+  assert_eq(pts0.length(), 3)
+  assert_eq(sk_jnum(pts0[0], "cornerRadius", fallback=0.0), 3.0)
+  assert_eq(sk_jnum(pts0[1], "cornerRadius", fallback=0.0), 4.0)
+  // 改宽 100→200：authored path 不变、path_frame 不变
+  match
+    imported.project.edit_node(
+      artboard="sk_board_0",
+      node_id=n0.id,
+      kvs=[("w", "200")],
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("改宽失败：" + e)
+  }
+  let n1 = match sk_find_node_by_name(doc, "WidePath") {
+    Some(n) => n
+    None => fail("缺 WidePath")
+  }
+  assert_eq(n1.style.path, "M 0 0 L 100 0 L 100 50 Z")
+  assert_eq(n1.style.path_frame_w, 100.0)
+  assert_eq(n1.style.path_frame_h, 50.0)
+  assert_eq(node_w(n1), 200.0)
+  // 导出：points 随 resolved 缩放：终点 x 200 / 200 = 1，y 50 / 50 = 1
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let layer_exp = match sk_test_exported_layer(exported.bytes, "WidePath") {
+    Some(j) => j
+    None => fail("导出缺 WidePath")
+  }
+  assert_eq(sk_jclass(layer_exp), "shapePath")
+  let pts = sk_jarr(layer_exp, "points")
+  assert_eq(pts.length(), 3)
+  assert_eq(sk_jstr(pts[0], "point"), "{0, 0}")
+  assert_eq(sk_jstr(pts[1], "point"), "{1, 0}")
+  assert_eq(sk_jstr(pts[2], "point"), "{1, 1}")
+  let fr = match sk_jobj(layer_exp, "frame") {
+    Some(f) => f
+    None => fail("缺 frame")
+  }
+  assert_eq(sk_jnum(fr, "width", fallback=-1.0), 200.0)
+  assert_eq(sk_jnum(fr, "height", fallback=-1.0), 50.0)
+  // 改宽后 patch：resolved 与 baseline 按 rw/lfw、rh/lfh 缩放的 baseline
+  // 一致 → 判 unchanged，不报 point_radius_lost / baseline_unknown。
+  let patched1 = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched1.lossy, "sketch_patch_point_radius_lost"),
+    msg=patched1.lossy.join(" | "),
+  )
+  assert_false(
+    sk_test_has_lossy(patched1.lossy, "sketch_patch_baseline_unknown"),
+    msg=patched1.lossy.join(" | "),
+  )
+  let arch1 = match SketchArchive::open(patched1.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let pg1 = match arch1.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let l1 = match sk_test_json_layer(pg1, "SPW") {
+    Some(j) => j
+    None => fail("补丁后缺 SPW")
+  }
+  assert_eq(sk_jnum(sk_jobj(l1, "frame").unwrap(), "width", fallback=-1.0), 200.0)
+  // 改宽后同批写 path（edit_node 把 path_frame 重置为最终 Fixed 尺寸
+  // 200×50）：authored 即 resolved，points 归一化保持 1,0
+  match
+    imported.project.edit_node(
+      artboard="sk_board_0",
+      node_id=n0.id,
+      kvs=[("path", "M 0 0 L 200 0 L 200 50 Z")],
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("改 path 失败：" + e)
+  }
+  let patched2 = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch2 = match SketchArchive::open(patched2.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let pg2 = match arch2.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let l2 = match sk_test_json_layer(pg2, "SPW") {
+    Some(j) => j
+    None => fail("补丁后缺 SPW")
+  }
+  let pts2 = sk_jarr(l2, "points")
+  assert_eq(pts2.length(), 3)
+  assert_eq(sk_jstr(pts2[1], "point"), "{1, 0}")
+}
+
+///|
+/// R12：复合 shapeGroup 退化（path_geometry_ok 失败）只报
+/// sketch_path_degenerate_frame 单键，不再追加 sketch_shape_unsupported。
+test "R12: shapeGroup 复合退化只报 sketch_path_degenerate_frame 单键" {
+  // 两个子路径均为单点轮廓：子路径可建但向量长度 0（退化）
+  let dot1 = "{\"_class\":\"shapePath\",\"do_objectID\":\"DG1\",\"name\":\"D1\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"}]}"
+  let dot2 = "{\"_class\":\"shapePath\",\"do_objectID\":\"DG2\",\"name\":\"D2\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.25, 0.25}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.25, 0.25}\"}]}"
+  let group = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"DGSG\",\"name\":\"DegGroup\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"layers\":[" +
+    dot1 +
+    "," +
+    dot2 +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(group, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(
+    imported.lossy.length(),
+    1,
+    msg=imported.lossy.join(" | "),
+  )
+  assert_eq(imported.lossy[0], "sketch_path_degenerate_frame: DegGroup")
+  assert_false(
+    sk_test_has_lossy(imported.lossy, "sketch_shape_unsupported"),
+    msg=imported.lossy.join(" | "),
+  )
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "DegGroup") {
+    Some(n) => n
+    None => fail("缺 DegGroup")
+  }
+  assert_eq(node.style.path, "")
+  match node.kind {
+    Rect => ()
+    _ => fail("退化 shapeGroup 应落 Rect 占位")
+  }
+}
+
+///|
+/// R11/TEST（R12 联动）：正 frame（100×100）退化 shapePath 丢 path 落 Rect，
+/// 完整 lossy 键集合恰为 sketch_path_degenerate_frame 单键（不含
+/// sketch_shape_unsupported）。
+test "R11/TEST: 正 frame 退化 shapePath 丢 path 且只报 sketch_path_degenerate_frame" {
+  let single = "{\"_class\":\"shapePath\",\"do_objectID\":\"PTS1\",\"name\":\"SinglePoint\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":false,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"}],\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let zero = "{\"_class\":\"shapePath\",\"do_objectID\":\"PZL1\",\"name\":\"ZeroLen\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":false,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.2, 0.3}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.2, 0.3}\"}],\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(single + "," + zero, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.lossy.length(), 2, msg=imported.lossy.join(" | "))
+  assert_eq(imported.lossy[0], "sketch_path_degenerate_frame: SinglePoint")
+  assert_eq(imported.lossy[1], "sketch_path_degenerate_frame: ZeroLen")
+  assert_false(sk_test_has_lossy(imported.lossy, "sketch_shape_unsupported"))
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let ns = match sk_find_node_by_name(doc, "SinglePoint") {
+    Some(n) => n
+    None => fail("缺 SinglePoint")
+  }
+  assert_eq(ns.style.path, "")
+  assert_eq(node_w(ns), 100.0)
+  assert_eq(node_h(ns), 100.0)
+  let nz = match sk_find_node_by_name(doc, "ZeroLen") {
+    Some(n) => n
+    None => fail("缺 ZeroLen")
+  }
+  assert_eq(nz.style.path, "")
+}
+
+///|
+/// R11/TEST：正 frame 复合 shapeGroup 退化只报 sketch_path_degenerate_frame
+/// 单键（不含 sketch_shape_unsupported）。
+test "R11/TEST: 正 frame 复合 shapeGroup 退化只报单键" {
+  let z1 = "{\"_class\":\"shapePath\",\"do_objectID\":\"Z1\",\"name\":\"Z1\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"}]}"
+  let z2 = "{\"_class\":\"shapePath\",\"do_objectID\":\"Z2\",\"name\":\"Z2\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":false,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.1, 0.1}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.1, 0.1}\"}]}"
+  let group = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"ZGRP\",\"name\":\"ZeroGroup\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"layers\":[" +
+    z1 +
+    "," +
+    z2 +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.2, 0.4, 1.0) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(group, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  assert_eq(imported.lossy.length(), 1, msg=imported.lossy.join(" | "))
+  assert_eq(imported.lossy[0], "sketch_path_degenerate_frame: ZeroGroup")
+  assert_false(sk_test_has_lossy(imported.lossy, "sketch_shape_unsupported"))
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "ZeroGroup") {
+    Some(n) => n
+    None => fail("缺 ZeroGroup")
+  }
+  assert_eq(node.style.path, "")
+  assert_eq(node.style.source_class, "shapeGroup")
+  assert_eq(node.style.sketch_oid, "ZGRP")
+}
+
+///|
+/// R12：原稿层 provenance 语义矩阵：text→"text"、bitmap→"image"、
+/// group→"group"、line→"shapePath"、复合 shapeGroup→"shapeGroup"；
+/// 匿名层 sketch_oid 为空；path 节点 path_frame=导入尺寸，非 path 节点 0/0。
+test "R12: 原稿层 provenance source_class 语义与匿名层 sketch_oid 为空" {
+  let text = sk_test_symbol_text("PT1", "ProvText", 0.0, 0.0, 80.0, 20.0, 12.0, "Hi")
+  let bitmap = "{\"_class\":\"bitmap\",\"do_objectID\":\"PB1\",\"name\":\"ProvPic\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":30,\"width\":16,\"height\":16},\"image\":{\"_class\":\"MSJSONFileReference\",\"_ref_class\":\"MSImageData\",\"_ref\":\"images/pic.png\"}}"
+  let group = sk_test_group_layer(
+    "PG1",
+    "ProvGroup",
+    0.0,
+    60.0,
+    100.0,
+    40.0,
+    "",
+    [sk_test_rect_layer("PGC", "GroupChild", 0.0, 0.0, 20.0, 20.0)],
+  )
+  let line = "{\"_class\":\"line\",\"do_objectID\":\"PL1\",\"name\":\"ProvLine\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":120,\"width\":100,\"height\":100},\"isClosed\":false,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0.5}\"}]}"
+  let sp1 = "{\"_class\":\"shapePath\",\"do_objectID\":\"PSG1\",\"name\":\"A\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"}]}"
+  let sp2 = "{\"_class\":\"shapePath\",\"do_objectID\":\"PSG2\",\"name\":\"B\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":100,\"height\":100},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{1, 1}\"}]}"
+  let sgroup = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"PSG0\",\"name\":\"ProvSG\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":240,\"width\":100,\"height\":100},\"layers\":[" +
+    sp1 +
+    "," +
+    sp2 +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[],\"borders\":[]}}"
+  let anon = "{\"_class\":\"rectangle\",\"name\":\"AnonRect\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":350,\"width\":20,\"height\":20}}"
+  let archive = sk_test_archive_custom(
+    text + "," + bitmap + "," + group + "," + line + "," + sgroup + "," + anon,
+    [("images/pic.png", sk_test_data_url_bytes(sk_test_png_data_url))],
+  )
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let get = fn(name : String) -> Node raise {
+    match sk_find_node_by_name(doc, name) {
+      Some(n) => n
+      None => fail("缺 " + name)
+    }
+  }
+  let tx = get("ProvText")
+  assert_eq(tx.style.sketch_oid, "PT1")
+  assert_eq(tx.style.source_class, "text")
+  assert_eq(tx.style.path_frame_w, 0.0)
+  let pic = get("ProvPic")
+  assert_eq(pic.style.sketch_oid, "PB1")
+  assert_eq(pic.style.source_class, "image")
+  let grp = get("ProvGroup")
+  assert_eq(grp.style.sketch_oid, "PG1")
+  assert_eq(grp.style.source_class, "group")
+  let child = get("GroupChild")
+  assert_eq(child.style.sketch_oid, "PGC")
+  assert_eq(child.style.source_class, "rectangle")
+  let ln = get("ProvLine")
+  assert_eq(ln.style.sketch_oid, "PL1")
+  assert_eq(ln.style.source_class, "shapePath")
+  assert_true(ln.style.path != "")
+  assert_eq(ln.style.path_frame_w, 100.0)
+  assert_eq(ln.style.path_frame_h, 100.0)
+  let sg = get("ProvSG")
+  assert_eq(sg.style.sketch_oid, "PSG0")
+  assert_eq(sg.style.source_class, "shapeGroup")
+  assert_true(sg.style.path != "")
+  assert_eq(sg.style.path_frame_w, 100.0)
+  assert_eq(sg.style.path_frame_h, 100.0)
+  let an = get("AnonRect")
+  assert_eq(an.style.sketch_oid, "")
+  assert_eq(an.style.source_class, "rectangle")
+  assert_eq(an.style.path_frame_w, 0.0)
+  assert_eq(an.style.path_frame_h, 0.0)
+}
+
+///|
+/// R12：补丁物化路径（新增/复制节点）复用 raw sketch_oid 时必须回落派生
+/// UUID——原稿归档已占用该 oid，补丁输出 do_objectID 仍唯一。
+test "R12: 补丁物化复制节点复用 raw oid 回落派生 UUID" {
+  let r1 = sk_test_rect_layer("PRID", "Orig", 0.0, 0.0, 40.0, 20.0)
+  let archive = sk_test_archive_custom(r1, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  let cop = imported.project.copy_node(
+    artboard="sk_board_0",
+    node_id="sk_prid",
+    new_id="copy_orig",
+    dx=10.0,
+    dy=10.0,
+  )
+  assert_true(cop is Ok(_))
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let copy_node = doc.nodes.get("copy_orig").unwrap()
+  assert_eq(copy_node.style.sketch_oid, "PRID")
+  let patched = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let pg = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let pg_s = pg.stringify()
+  let derived = sketch_uuid("sk_board_0:copy_orig")
+  assert_true(pg_s.contains("\"do_objectID\":\"PRID\""), msg=pg_s)
+  assert_true(pg_s.contains("\"do_objectID\":\"" + derived + "\""), msg=pg_s)
+  let seen : Map[String, Bool] = Map([])
+  assert_true(sk_test_collect_unique_oids(arch, seen))
+}
+
+///|
+/// R12：复合 shapeGroup 改宽后导出与补丁均消费 resolved path（points 按
+/// 目标 frame 归一化；子层 frame 跟随；未编辑点不报 radius_lost/baseline_unknown）。
+test "R12: shapeGroup 复合路径改宽后导出与补丁随 resolved 缩放" {
+  let p1 = "{\"_class\":\"shapePath\",\"do_objectID\":\"GP1\",\"name\":\"P1\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":200,\"height\":250},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":2,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.25, 0}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.25, 0.5}\"}]}"
+  let p2 = "{\"_class\":\"shapePath\",\"do_objectID\":\"GP2\",\"name\":\"P2\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":200,\"height\":250},\"isClosed\":true,\"points\":[{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.5, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.75, 0.5}\"},{\"_class\":\"curvePoint\",\"cornerRadius\":0,\"hasCurveFrom\":false,\"hasCurveTo\":false,\"point\":\"{0.75, 1}\"}]}"
+  let group = "{\"_class\":\"shapeGroup\",\"do_objectID\":\"GG1\",\"name\":\"Compound\",\"frame\":{\"_class\":\"rect\",\"x\":0,\"y\":0,\"width\":200,\"height\":250},\"layers\":[" +
+    p1 +
+    "," +
+    p2 +
+    "],\"style\":{\"_class\":\"style\",\"fills\":[{\"_class\":\"fill\",\"isEnabled\":true,\"fillType\":0,\"color\":" +
+    sk_test_color(0.0, 0.8, 0.2) +
+    "}],\"borders\":[]}}"
+  let archive = sk_test_archive_custom(group, [])
+  let imported = match sketch_import(archive) {
+    Ok(r) => r
+    Err(e) => fail("导入失败：" + e)
+  }
+  // P1 带点级 cornerRadius=2：导入上报 sketch_path_corner_radius（单条）
+  assert_eq(imported.lossy.length(), 1, msg=imported.lossy.join(" | "))
+  assert_eq(imported.lossy[0], "sketch_path_corner_radius: Compound")
+  let doc = imported.project.artboards.get("sk_board_0").unwrap().doc
+  let node = match sk_find_node_by_name(doc, "Compound") {
+    Some(n) => n
+    None => fail("缺 Compound")
+  }
+  assert_eq(node.style.path_frame_w, 200.0)
+  assert_eq(node.style.path_frame_h, 250.0)
+  // 改宽 200→400：authored 与 path_frame 不变
+  match
+    imported.project.edit_node(
+      artboard="sk_board_0",
+      node_id=node.id,
+      kvs=[("w", "400")],
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("改宽失败：" + e)
+  }
+  let node2 = match sk_find_node_by_name(doc, "Compound") {
+    Some(n) => n
+    None => fail("缺 Compound")
+  }
+  assert_eq(node2.style.path, node.style.path)
+  assert_eq(node2.style.path_frame_w, 200.0)
+  assert_eq(node2.style.path_frame_h, 250.0)
+  // 导出：shapeGroup 子层 frame 宽跟随 400，归一化点不变
+  let exported = match sketch_export(imported.project) {
+    Ok(r) => r
+    Err(e) => fail("导出失败：" + e)
+  }
+  let gl = match sk_test_exported_layer(exported.bytes, "Compound") {
+    Some(j) => j
+    None => fail("导出缺 Compound")
+  }
+  assert_eq(sk_jclass(gl), "shapeGroup")
+  assert_eq(
+    sk_jnum(sk_jobj(gl, "frame").unwrap(), "width", fallback=-1.0),
+    400.0,
+  )
+  let kids = sk_jarr(gl, "layers")
+  assert_eq(kids.length(), 2)
+  assert_eq(
+    sk_jnum(sk_jobj(kids[0], "frame").unwrap(), "width", fallback=-1.0),
+    400.0,
+  )
+  let pts = sk_jarr(kids[0], "points")
+  assert_eq(sk_jstr(pts[0], "point"), "{0, 0}")
+  assert_eq(sk_jstr(pts[1], "point"), "{0.25, 0}")
+  // 补丁：resolved 与按 rw/gfw 缩放的 baseline 一致 → 不误判 changed、
+  // 不报 radius_lost / baseline_unknown，子层 frame 跟随 400。
+  let patched = match sketch_patch_export(archive, imported.project) {
+    Ok(r) => r
+    Err(e) => fail("补丁失败：" + e)
+  }
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_patch_point_radius_lost"),
+    msg=patched.lossy.join(" | "),
+  )
+  assert_false(
+    sk_test_has_lossy(patched.lossy, "sketch_patch_baseline_unknown"),
+    msg=patched.lossy.join(" | "),
+  )
+  let arch = match SketchArchive::open(patched.bytes) {
+    Ok(a) => a
+    Err(e) => fail(e)
+  }
+  let pg = match arch.json("pages/PAGE1.json") {
+    Ok(j) => j
+    Err(e) => fail(e)
+  }
+  let g = match sk_test_json_layer(pg, "GG1") {
+    Some(j) => j
+    None => fail("补丁后缺 GG1")
+  }
+  let patched_kids = sk_jarr(g, "layers")
+  assert_eq(patched_kids.length(), 2)
+  assert_eq(
+    sk_jnum(sk_jobj(patched_kids[0], "frame").unwrap(), "width", fallback=-1.0),
+    400.0,
+  )
+  let ppt = sk_jarr(patched_kids[0], "points")
+  assert_eq(sk_jnum(ppt[1], "cornerRadius", fallback=0.0), 2.0)
 }

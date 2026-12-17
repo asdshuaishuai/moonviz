@@ -1406,10 +1406,72 @@ pub fn vec_path_in_frame(
     height <= 0.0 {
     return d
   }
+  // 1:1 映射不改写 authored 字符串（避免对非 canonical authored 做隐式规范化）
+  if frame_w == width && frame_h == height {
+    return d
+  }
   match vec_scale_path_strict(d, width / frame_w, height / frame_h) {
     Ok(s) => s
     Err(_) => d
   }
+}
+
+///|
+/// R4：节点对外输出/查询/序列化的有效 path：
+/// 仅 Rect 且有几何（trim 非空且非 "none"）时返回 trim 后 path，否则 ""。
+pub fn node_effective_path(n : Node) -> String {
+  match n.kind {
+    Rect => {
+      let t = n.style.path.trim().to_owned()
+      if t == "" || t == "none" {
+        ""
+      } else {
+        t
+      }
+    }
+    _ => ""
+  }
+}
+
+///|
+/// R6 读时 resolver：把节点 authored path 解析到目标尺寸（solved rect 宽高）。
+/// - style.path 非路径（trim 空 / none）或 target ≤0 / 非有限 → authored 原串
+/// - frame = path_frame_w/h（两者有限且 >0），否则 frame=target（不缩放，
+///   原样返回 authored，不做 canonicalize）
+/// - frame == target 时同样原样返回 authored
+/// - 缩放经 vec_path_in_frame；任何失败回退 authored
+pub fn vec_node_resolved_path(
+  n : Node,
+  target_w : Double,
+  target_h : Double,
+) -> String {
+  let authored = n.style.path
+  let t = authored.trim()
+  if t == "" || t == "none" {
+    return authored
+  }
+  if target_w.is_nan() ||
+    target_w.is_inf() ||
+    target_h.is_nan() ||
+    target_h.is_inf() ||
+    target_w <= 0.0 ||
+    target_h <= 0.0 {
+    return authored
+  }
+  let fw = n.style.path_frame_w
+  let fh = n.style.path_frame_h
+  if fw.is_nan() ||
+    fw.is_inf() ||
+    fh.is_nan() ||
+    fh.is_inf() ||
+    fw <= 0.0 ||
+    fh <= 0.0 {
+    return authored
+  }
+  if fw == target_w && fh == target_h {
+    return authored
+  }
+  vec_path_in_frame(authored, fw, fh, target_w, target_h)
 }
 
 ///|
@@ -1508,13 +1570,14 @@ pub fn vec_path_out_of_frame(
   frame_h : Double,
   stroke_width : Double,
 ) -> Bool {
+  // R6：frame 未知（≤0/非有限）视为越界（零尺寸 legacy path 可被诊断）
   if frame_w.is_nan() ||
     frame_w.is_inf() ||
     frame_h.is_nan() ||
     frame_h.is_inf() ||
     frame_w <= 0.0 ||
     frame_h <= 0.0 {
-    return false
+    return true
   }
   match vec_path_control_bbox(d) {
     None => false
@@ -1580,4 +1643,60 @@ pub fn vec_path_compound_same_winding(d : String) -> Bool {
 pub fn vec_path_has_geometry(d : String) -> Bool {
   let t = d.trim()
   t != "" && t != "none"
+}
+
+// ---------------------------------------------------------------------------
+// R1：lenient 载入的 path 债务面（文档级、实时重算，不信任 path_error）
+// ---------------------------------------------------------------------------
+
+///|
+/// 单条 path 债务：node_id 与 vec_path_validate 错误码（或非 Rect 的
+/// path_requires_rect:<kind>）。
+pub(all) struct PathDebt {
+  node_id : String
+  error : String
+}
+
+///|
+fn vec_node_kind_name(kind : NodeKind) -> String {
+  match kind {
+    Frame => "frame"
+    Group => "group"
+    Rect => "rect"
+    Text => "text"
+    Image => "image"
+  }
+}
+
+///|
+/// 文档 path 债务：按 doc.nodes.keys 遍历序逐节点实时重算。
+/// - trim 后空或 "none"：无债务
+/// - Rect：vec_path_validate Err 产出 {node_id, error}
+/// - 非 Rect（内存中残留的防御性路径）：path_requires_rect:<kind>
+/// - 空文档返回 []
+pub fn Document::path_debts(self : Document) -> Array[PathDebt] {
+  let out : Array[PathDebt] = []
+  for id in self.nodes.keys() {
+    match self.nodes.get(id) {
+      None => ()
+      Some(n) => {
+        let t = n.style.path.trim()
+        if t != "" && t != "none" {
+          match n.kind {
+            Rect =>
+              match vec_path_validate(n.style.path) {
+                Ok(_) => ()
+                Err(e) => out.push({ node_id: id, error: e })
+              }
+            _ =>
+              out.push({
+                node_id: id,
+                error: "path_requires_rect:" + vec_node_kind_name(n.kind),
+              })
+          }
+        }
+      }
+    }
+  }
+  out
 }

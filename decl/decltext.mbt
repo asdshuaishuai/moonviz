@@ -376,9 +376,38 @@ fn node_call(n : @core.Node) -> String {
   parts.push("text_align=\"\{decl_escape(n.style.text_align)}\"")
   parts.push("font_style=\"\{decl_escape(n.style.font_style)}\"")
   parts.push("stroke_dash=\"\{decl_escape(n.style.stroke_dash)}\"")
-  // 自由路径只在设置时输出，未设置保持既有 canonical 字节面稳定
-  if n.style.path != "" {
-    parts.push("path=\"\{decl_escape(n.style.path)}\"")
+  // 自由路径只在 Rect 且规范化后非空时输出（R4：非 Rect 抑制 path；trim 后
+  // "none" 归一为空）。未设置保持既有 canonical 字节面稳定。
+  let path_norm = if kind == "rect" {
+    let pt = n.style.path.trim().to_owned()
+    if pt == "none" || pt == "" {
+      ""
+    } else {
+      pt
+    }
+  } else {
+    ""
+  }
+  let is_path_node = path_norm != ""
+  if is_path_node {
+    parts.push("path=\"\{decl_escape(path_norm)}\"")
+    // R6：path_frame 仅在 path 节点且非默认（>0）时输出；非 path 节点永不写 frame
+    if n.style.path_frame_w != 0.0 {
+      parts.push("path_frame_w=\{num_text(n.style.path_frame_w)}")
+    }
+    if n.style.path_frame_h != 0.0 {
+      parts.push("path_frame_h=\{num_text(n.style.path_frame_h)}")
+    }
+    if n.style.path_error != "" {
+      parts.push("path_error=\"\{decl_escape(n.style.path_error)}\"")
+    }
+  }
+  // R12 provenance：所有节点非空时输出（默认空串不写，canonical 字节不变）
+  if n.style.sketch_oid != "" {
+    parts.push("sketch_oid=\"\{decl_escape(n.style.sketch_oid)}\"")
+  }
+  if n.style.source_class != "" {
+    parts.push("source_class=\"\{decl_escape(n.style.source_class)}\"")
   }
   parts.push("visible=\{n.style.visible}")
   // 节点级开场动效仅在实际设置时输出（未设置不写 motion=，保持既有
@@ -979,6 +1008,28 @@ fn build_node(
         Some(v) => str_val(v)
         None => ""
       }
+      let path_frame_w = match num_opt(params, "path_frame_w", line) {
+        Ok(Some(v)) => v
+        Ok(None) => 0.0
+        Err(e) => return Err(e)
+      }
+      let path_frame_h = match num_opt(params, "path_frame_h", line) {
+        Ok(Some(v)) => v
+        Ok(None) => 0.0
+        Err(e) => return Err(e)
+      }
+      let sketch_oid = match opt_param(params, "sketch_oid") {
+        Some(v) => str_val(v)
+        None => ""
+      }
+      let source_class = match opt_param(params, "source_class") {
+        Some(v) => str_val(v)
+        None => ""
+      }
+      let path_error = match opt_param(params, "path_error") {
+        Some(v) => str_val(v)
+        None => ""
+      }
       let visible = match opt_param(params, "visible") {
         Some(v) => str_val(v) != "false"
         None => true
@@ -1029,6 +1080,11 @@ fn build_node(
             visible~,
             name=node_name,
             path~,
+            path_frame_w~,
+            path_frame_h~,
+            sketch_oid~,
+            source_class~,
+            path_error~,
           ),
           params,
           line,

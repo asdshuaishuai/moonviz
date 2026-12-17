@@ -436,6 +436,9 @@ priv struct SkSymCtx {
   idx_cache : Map[String, SkOvIndex]
   in_master_def : Bool
   budget : Array[Int]
+  /// R12：原稿层（ns==""）do_objectID → 出现次数（Map 内部引用共享，
+  /// 跨递归/跨板累计）；计数首次达到 2 时上报一条 sketch_duplicate_oid。
+  oid_counts : Map[String, Int]
 }
 
 ///|
@@ -1119,6 +1122,18 @@ fn sk_import_layer(
   // 无 objectID 的生成节点退回序号（补丁按缺失处理）。
   // 克隆子层用实例命名空间隔离，绝不与定义点/其它实例撞 id。
   let object_id = sk_jstr(layer, "do_objectID")
+  // R12：重复 do_objectID 检测只统计原稿层（sym.ns==""，克隆不参与）：
+  // 按 raw do_objectID 计数，首次达到 2 时上报恰好一条
+  // sketch_duplicate_oid（后续第 3+ 次不重复上报）；节点 id 仍沿用
+  // sk_import_node_id 的 _1/_2 后缀规则。
+  if sym.ns == "" && object_id != "" {
+    let prev = sym.oid_counts.get(object_id).unwrap_or(0)
+    let next = prev + 1
+    sym.oid_counts.set(object_id, next)
+    if next == 2 {
+      lossy.push("sketch_duplicate_oid: " + object_id)
+    }
+  }
   // 路径感知 override：本节点 canonical 路径 = 前缀 + 归一化 oid。
   // 匿名层（无 oid）不可寻址，子层前缀追加哨兵 `#`，绝不误配。
   let oid_norm = sk_oid_norm(object_id)
@@ -1207,10 +1222,35 @@ fn sk_import_layer(
     None => (rw, rh)
   }
   let primitive_oval_square = primitive_is_oval && sk_near(pkw, pkh, eps=0.01)
+  // R12：有效来源类（provenance.source_class）。仅原稿层（sym.ns==""）会
+  // 写入节点；克隆节点清空 provenance，不参与 duplicate/导出 raw oid/补丁匹配。
+  let source_class = if cls == "text" {
+    "text"
+  } else if cls == "bitmap" {
+    "image"
+  } else if cls == "oval" {
+    "oval"
+  } else if cls == "rectangle" {
+    "rectangle"
+  } else if cls == "shapeGroup" {
+    match shape_primitive {
+      Some(k) => if sk_jclass(k) == "oval" { "oval" } else { "rectangle" }
+      None => "shapeGroup"
+    }
+  } else if is_path_cls {
+    "shapePath"
+  } else if cls == "group" {
+    "group"
+  } else {
+    cls
+  }
   // 自由路径：shapePath 等 curvePoint 图层直接取轮廓；shapeGroup 单 primitive
   // 按 oval/rectangle 语义处理，多子层拼复合路径（保留顺序/绕向）。零维 frame
   // 的 path 按 curvePoint bbox 重建 frame（R11(c)），不用 100 兜底。
   let mut path_d : String? = None
+  // R12：path 退化（sketch_path_degenerate_frame）已上报标记——后续分支
+  // 不得再追加 sketch_shape_unsupported（单键契约）。
+  let mut path_degenerate_reported = false
   if !clipped {
     if is_path_cls {
       if rw > 0.0 && rh > 0.0 {
@@ -1221,9 +1261,13 @@ fn sk_import_layer(
             if path_geometry_ok(d) {
               path_d = Some(d)
             } else {
+              path_degenerate_reported = true
               lossy.push("sketch_path_degenerate_frame: " + name)
             }
-          None => lossy.push("sketch_path_degenerate_frame: " + name)
+          None => {
+            path_degenerate_reported = true
+            lossy.push("sketch_path_degenerate_frame: " + name)
+          }
         }
       } else {
         match sk_points_bbox(layer, rw, rh) {
@@ -1248,14 +1292,22 @@ fn sk_import_layer(
                   // 原点随之平移，保持原稿绝对位置（R11(c)）。
                   x = x + bx * gs
                   y = y + by * gs
+                  path_degenerate_reported = true
                   lossy.push("sketch_path_degenerate_frame: " + name)
                 } else {
                   // 单点/零长：丢弃 path，落 Rect 占位。
+                  path_degenerate_reported = true
                   lossy.push("sketch_path_degenerate_frame: " + name)
                 }
-              None => lossy.push("sketch_path_degenerate_frame: " + name)
+              None => {
+                path_degenerate_reported = true
+                lossy.push("sketch_path_degenerate_frame: " + name)
+              }
             }
-          None => lossy.push("sketch_path_degenerate_frame: " + name)
+          None => {
+            path_degenerate_reported = true
+            lossy.push("sketch_path_degenerate_frame: " + name)
+          }
         }
       }
     } else if cls == "shapeGroup" {
@@ -1287,6 +1339,7 @@ fn sk_import_layer(
               if path_geometry_ok(d) {
                 Some(d)
               } else {
+                path_degenerate_reported = true
                 lossy.push("sketch_path_degenerate_frame: " + name)
                 None
               }
@@ -1444,7 +1497,9 @@ fn sk_import_layer(
       match path_d {
         Some(d) => style = { ..style, path: d, }
         None =>
-          if !clipped && sk_jarr(layer, "layers").length() > 0 {
+          if !clipped &&
+            !path_degenerate_reported &&
+            sk_jarr(layer, "layers").length() > 0 {
             lossy.push("sketch_shape_unsupported: " + name)
           }
       }
@@ -1453,8 +1508,9 @@ fn sk_import_layer(
     match path_d {
       Some(d) => style = { ..style, path: d, }
       None =>
-        // 零维 frame 且无可绘制段已由 sketch_path_degenerate_frame 上报。
-        if rw > 0.0 && rh > 0.0 {
+        // R12：正 frame 退化已由 sketch_path_degenerate_frame 上报，不再
+        // 追加 sketch_shape_unsupported（degenerate 单键契约）。
+        if !path_degenerate_reported && rw > 0.0 && rh > 0.0 {
           lossy.push("sketch_shape_unsupported: " + name)
         }
     }
@@ -1677,6 +1733,24 @@ fn sk_import_layer(
       font_size: style.font_size * gs,
       corner_radius: style.corner_radius * gs,
     }
+  }
+  // R12：provenance 只在原稿层写入（sym.ns==""）；克隆节点不携带
+  // sketch_oid/source_class（不参与 duplicate/导出 raw oid/补丁匹配）。
+  // path 节点（含克隆）写 path_frame_w/h = 导入后最终节点尺寸（零维 frame
+  // 用 bbox 重建后的 w/h）。非 path 节点保持 0/0。
+  let prov_oid = if sym.ns == "" { object_id } else { "" }
+  let prov_class = if sym.ns == "" { source_class } else { "" }
+  let is_path_node = match style.path.trim() {
+    "" | "none" => false
+    _ => true
+  }
+  let (pf_w, pf_h) = if is_path_node { (w, h) } else { (0.0, 0.0) }
+  style = {
+    ..style,
+    sketch_oid: prov_oid,
+    source_class: prov_class,
+    path_frame_w: pf_w,
+    path_frame_h: pf_h,
   }
   let base = Node::make(nid, kind)
   // component 是补丁区分“已展开实例”的持久标记：展开成功的 symbolInstance
@@ -2028,6 +2102,7 @@ pub fn sketch_import(data : Bytes) -> Result[SketchImportResult, String] {
     idx_cache: Map([]),
     in_master_def: false,
     budget: [SK_SYMBOL_NODE_BUDGET],
+    oid_counts: Map([]),
   }
   for b in boards.iter() {
     let meta = match project.artboards.get(b.bid) {

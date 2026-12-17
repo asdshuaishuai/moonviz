@@ -350,7 +350,9 @@ Symbols 页）的 master。
 | `sketch_shape_unsupported` | 布尔差集/交集，或 shapeGroup 含无法轮廓化的子层（如圆角 rectangle、rect/oval 以外的未知类） | 外接框 Rect |
 | `sketch_clipping_mask_unsupported` | 普通组 / `shapeGroup` 带 `hasClippingMask` 或 `clippingMaskMode` | 整组 bbox `Rect` 占位（`children=[]`，子层与蒙版层都不导入）；detail 用**组名**，不是蒙版层名 |
 | `sketch_path_corner_radius` | curvePoint 带 `cornerRadius>0`（直连 path 与 shapeGroup 复合路径都查） | 轮廓按尖角导入（点级圆角未建模） |
-| `sketch_path_degenerate_frame` | path 类图层 frame 任一维为 0，或 frame 为正但轮廓退化（单点/零长） | 零维：按 curvePoint 真实 bbox 重建 frame（节点原点 = 原 frame 原点 + bbox min，保持绝对位置）；某维 bbox 为 0 但有可绘制段 → 该维置 `1 × scale`（顶层通常 1px）、坐标映射 0.5；无段 → 丢 path 落 Rect。正 frame 退化：丢 path 落 Rect |
+| `sketch_path_degenerate_frame` | path 类图层 frame 任一维为 0，或 frame 为正但轮廓退化（单点/零长） | 零维：按 curvePoint 真实 bbox 重建 frame（节点原点 = 原 frame 原点 + bbox min，保持绝对位置）；某维 bbox 为 0 但有可绘制段 → 该维置 `1 × scale`（顶层通常 1px）、坐标映射 0.5；无段 → 丢 path 落 Rect。正 frame 退化：丢 path 落 Rect；单键上报（不再追加 `sketch_shape_unsupported`） |
+| `sketch_duplicate_oid` | 原稿层（克隆不参与）出现重复 `do_objectID`；按 raw oid 计数，首次达到 2 时恰好上报一条 `sketch_duplicate_oid: <oid>`（第 3+ 次不重复上报） | 节点 id 仍按 `_1`/`_2` 后缀去重；原稿层保留 raw `sketch_oid`（导出仅首个持有者用 raw oid，其余回落派生 UUID） |
+| `sketch_oval_as_shape_path` | 导出时 `source_class=="oval"` 且 `w≠h`（±0.01）的 path 节点按 shapePath 发射（含 shapeGroup 单 oval primitive）；`w==h` 正圆导出 `_class=oval` 不报，shapeGroup 单 rectangle 不报 | 仍按 shapePath 导出（原稿 oval 语义无法在 shapePath 表达）；导入时 w≠h oval 已记为 provenance 来源 |
 | `sketch_path_export_unsupported` | `style.path` 不可解析，或控制多边形判据退化（R5，非“点数 <2”） | 导出回落 rectangle |
 | `sketch_patch_path_unsupported` | 原稿图层不是 curvePoint/shapeGroup，或 shapeGroup 子层不是 curvePoint（rectangle/oval），或子路径数与子层数不匹配/无法逐子路径映射 | 保留原稿 layers/points，只回写其余字段（不重建 shapePath 子层） |
 | `sketch_patch_radius_unsupported` | shapeGroup 半径无唯一目标（多子层/无目标）、单 oval（组内或顶层）半径非隐式 `min(w,h)/2` | 不写组层 `fixedRadius`；顶层 oval 保留原稿 |
@@ -533,10 +535,21 @@ detect(ZIP magic PK\x03\x04)
 - 克隆 id 只存在于 Project：补丁只分配原稿树 `sk_<oid>`/`sk_path_<path>`，
   克隆 id 不进入 `used_ids`，也不挤占定义点 id。
 - symbol 不建组件，因此没有 `symbol_` 组件 id。
-- **边界（v1）**：`NodeStyle` 没有 raw `sketch_oid` 字段；补丁只能靠
-  `sanitize_id("sk_" + do_objectID)` 反查。导入侧重复 node id 沿用既有 `_1`/`_2`
-  后缀规则；`sketch_duplicate_oid` 与“两轮导出/重导入 oid 多重集相等”的幂等
-  断言**未实现**。
+- **provenance 持久化（R12，已落地）**：原稿层节点写
+  `NodeStyle.sketch_oid`（原始 `do_objectID`，未 sanitize）与
+  `NodeStyle.source_class`（有效来源类：text/image/oval/rectangle/shapeGroup/
+  shapePath/group）；symbol 展开的克隆节点两字段均为空串（不参与 duplicate、
+  导出 raw oid 与补丁匹配）。path 节点（含克隆）另记 `path_frame_w/h` =
+  导入后最终节点尺寸。
+- **oid 唯一性/幂等（R12，已落地）**：导入侧重复 node id 沿用 `_1`/`_2` 后缀，
+  第 2 次见同一 raw oid 恰好上报一条 `sketch_duplicate_oid: <oid>`（克隆不计数、
+  第 3+ 次不重复上报）。导出经 `SkOidLedger` 共享账本：raw `sketch_oid` 仅首个
+  持有者可用，缺失或冲突回落派生 UUID（`sketch_uuid(seed)`，冲突追加 `-<n>`），
+  page/document/画板与全部节点共用同一账本，保证归档内 `do_objectID` 唯一。
+  补丁先登记原稿归档全部 `do_objectID` 再物化新节点（复用 raw oid 时回落派生
+  UUID），并按 `sketch_oid` 回写匹配（`sk_patch_resolve_id`：候选在文档且
+  `style.sketch_oid == oid` 即命中；同 oid 多节点保持 `base`/`base_1` 分配顺序）。
+  两轮导出/重导入 `do_objectID` 多重集相等已由测试锁定。
 
 ### 7.4 识别（语义还原）
 
@@ -935,10 +948,20 @@ symbol swap 与嵌套路径 override 是**仅导入侧支持**：导入时按路
   detach；未编辑展开实例补丁保留 `symbolInstance`；补丁扁平化与再导入/字节稳定；
   实例 flow 删/改/增（保留分支与扁平化分支）；实例背景合成与自带 layers 忽略；
   嵌套缩放 + oval 单次缩放；定义点嵌套实例不被自动 detach；空集合信封为 `[]`。
-- **自由路径测试**（`core/vector_wbtest.mbt` + `decl/decl_wbtest.mbt`）：
+- **自由路径测试**（`core/vector_wbtest.mbt` + `decl/decl_wbtest.mbt` +
+  `core/sketch_json_wbtest.mbt`）：
   curvePoint → `style.path` → SVG 渲染 → export → re-import 往返；闭合路径
   隐式闭合边、resize 缩放、补丁 points/isClosed 回写；shapeGroup 多 curvePoint
   子层并集转复合路径；非 union 布尔仍按 `sketch_shape_unsupported`。
+  provenance/oid 测试（`core/sketch_json_wbtest.mbt`）：`R12: 重复 do_objectID 上报 sketch_duplicate_oid 且节点 id 带 _1`、
+  `R12: 导出重复 oid 仅首个用 raw oid 其余回落派生 UUID`、`R12: 两轮导出/重导入 do_objectID 多重集相等`、
+  `R12: w≠h oval（含 shapeGroup 单 oval）导出 shapePath 上报 sketch_oval_as_shape_path`、
+  `R12: symbol 展开克隆无 sketch_oid、不参与 duplicate 且 lossy 仅 1 条`、
+  `R12: sketch_patch 按 raw sketch_oid 匹配且重复 oid 保持 sk_dup1/sk_dup1_1 分配顺序`、
+  `R12: 导入 shapePath 改宽后导出 points 随 resolved 缩放且未改节点 patch 不误判 changed`、
+  `R12: shapeGroup 复合路径改宽后导出与补丁随 resolved 缩放`、
+  `R12: 补丁物化复制节点复用 raw oid 回落派生 UUID`、
+  `R11/TEST: 正 frame 退化 shapePath 丢 path 且只报 sketch_path_degenerate_frame`。
   官方 v123 `shapes` / `shape-paths` 样本已人工复验（单图元 shapeGroup 与
   三点开放贝塞尔路径，导入 lossy 为空；`shape-paths` 是页面根裸图层，
   补丁已能原地回写）。
@@ -1037,9 +1060,14 @@ sketch-patch-b64 <base64(.sketch)> [board]  # 原稿 + 会话 Project 补丁回�
 4. 自由路径已建模为 `style.path`（curvePoint 互转；渲染/DSL/导出/补丁全链路，
    规范见 [15-vector-standard.md](15-vector-standard.md)）；`w≠h` oval 以四段三次
    path 导入、`w==h` 保留正圆、剪切蒙版整组 bbox 占位、零维 frame 按 bbox 重建。
+   provenance（raw `sketch_oid`/`source_class`/`path_frame_w/h`）与 oid 幂等已落地：
+   原稿层持久化 provenance（克隆节点为空串），重复 `do_objectID` 报
+   `sketch_duplicate_oid`，导出/补丁经共享 `SkOidLedger` 保持归档内 `do_objectID`
+   唯一且两轮导出/重导入 oid 多重集相等；`w≠h` oval 导出 shapePath 时上报
+   `sketch_oval_as_shape_path`（`w==h` 与 shapeGroup 单 rectangle 不报）；导出/补丁
+   消费 `vec_node_resolved_path`（authored 按 `path_frame` 解析到目标尺寸）。
    剩余缺口：布尔差集/交集（只报 `sketch_shape_unsupported`）、剪切蒙版真实裁剪、
-   curvePoint 点级圆角渲染、raw `sketch_oid`/`source_class` provenance 与两轮
-   oid 幂等；因此 `sketch_oval_as_shape_path` 不会发射（无来源标记）；
+   curvePoint 点级圆角渲染；
 5. Smart Layout（`MSImmutableInferredGroupLayout`）/ Flex（`MSImmutableFlexGroupLayout`）
    已做静态投影与可表达时的 Inferred 回写；动态 resize、Flex 换行与
    space-* 分布语义未映射；

@@ -85,6 +85,22 @@ pub(all) struct RenderPlan {
   commands : Array[RenderCommand]
 }
 
+///|
+/// R10：RenderPlan 能力报告——附加在既有显示列表之上的降级边界，
+/// 不改动 `RenderPlan` / `RenderCommand` 结构（不新增 `CmdPath`，不做路径光栅化）。
+/// - `plan`：与 `render_plan()` 同源的显示列表（path 节点发直角 bbox `CmdRect`）
+/// - `unsupported`：按树遍历序列出的无法表达项，当前仅 path 节点
+///   （`render_plan_unsupported:<node_id>`）；无 path 节点时恒为 `[]`
+/// - `protocol`：固定 `render_plan_report:v1`
+pub(all) struct RenderPlanReport {
+  plan : RenderPlan
+  unsupported : Array[String]
+  protocol : String
+}
+
+///|
+const RENDER_PLAN_REPORT_PROTOCOL : String = "render_plan_report:v1"
+
 // ---------------------------------------------------------------------------
 // 运行时
 // ---------------------------------------------------------------------------
@@ -306,9 +322,10 @@ fn MoonVizRT::run_long_press_flow(
     let t = e.trigger
     let mut matched = t == "long_press"
     if !matched && t.has_prefix("long_press:") && t.length() > 11 {
-      let sec = parse_double(t[11:t.length()].to_owned())
-      if sec > 0.0 && duration >= sec {
-        matched = true
+      // R2：严格整串解析——legacy 非法 spec（如 long_press:0.8x）不前缀落值
+      match vec_number_parse(t[11:t.length()].to_owned()) {
+        Some(sec) => if sec > 0.0 && duration >= sec { matched = true }
+        None => ()
       }
     }
     if matched {
@@ -525,8 +542,36 @@ fn MoonVizRT::run_marker(
 // ---------------------------------------------------------------------------
 
 ///|
-/// 当前状态 → 后端无关的渲染指令列表
+/// 当前状态 → 后端无关的渲染指令列表（legacy 入口；含 path 的文档仍静默发
+/// bbox `CmdRect`，需要识别降级面的宿主走 `render_plan_report()`）。
 pub fn MoonVizRT::render_plan(self : MoonVizRT) -> Result[RenderPlan, String] {
+  self.rt_build_plan([])
+}
+
+///|
+/// R10：当前状态 → 显示列表 + 降级报告。`plan` 与 `render_plan()` 完全同源；
+/// `unsupported` 按树遍历序收集（无 path 节点时为 `[]`）；protocol 固定
+/// `render_plan_report:v1`。
+pub fn MoonVizRT::render_plan_report(
+  self : MoonVizRT,
+) -> Result[RenderPlanReport, String] {
+  let unsupported : Array[String] = []
+  match self.rt_build_plan(unsupported) {
+    Ok(plan) =>
+      Ok({ plan, unsupported, protocol: RENDER_PLAN_REPORT_PROTOCOL })
+    Err(e) => Err(e)
+  }
+}
+
+///|
+/// 显示列表构建的单一实现：`render_plan` 与 `render_plan_report` 共用，
+/// 保证两条路径的命令序列逐条一致。`unsupported` 由调用方传入数组承接
+/// （legacy `render_plan` 传入一次性丢弃的局部数组，`render_plan_report`
+/// 返回给宿主）；两条路径均逐节点写入，无「空壳跳过」分支。
+fn MoonVizRT::rt_build_plan(
+  self : MoonVizRT,
+  unsupported : Array[String],
+) -> Result[RenderPlan, String] {
   match self.project.artboards.get(self.nav.current) {
     None => Err("unknown_artboard")
     Some(ab) => {
@@ -537,8 +582,8 @@ pub fn MoonVizRT::render_plan(self : MoonVizRT) -> Result[RenderPlan, String] {
         height: ab.height,
         commands: [],
       }
-      // 树序遍历生成渲染指令
-      rt_walk(plan, ab.doc, ab.doc.root_id, layout)
+      // 树序遍历生成渲染指令（路径节点降级为直角 bbox，并登记 unsupported）
+      rt_walk(plan, ab.doc, ab.doc.root_id, layout, unsupported)
       // toast 覆盖层
       match self.overlay_toast {
         Some(msg) => {
@@ -570,15 +615,30 @@ pub fn MoonVizRT::render_plan(self : MoonVizRT) -> Result[RenderPlan, String] {
 }
 
 ///|
+/// R10：path 节点判定——仅 `Rect` 宿主且 `style.path` trim 后非空且非 `"none"`。
+/// legacy 非法/退化 path 同样计入（只报告不校验，不代改）。
+fn rt_node_is_path(n : Node) -> Bool {
+  match n.kind {
+    Rect => vec_path_has_geometry(n.style.path)
+    _ => false
+  }
+}
+
+///|
 fn rt_walk(
   plan : RenderPlan,
   doc : Document,
   id : String,
   layout : SolvedLayout,
+  unsupported : Array[String],
 ) -> Unit {
   match (doc.nodes.get(id), layout.rect_of(id)) {
     (Some(n), Some(r)) if !n.style.visible => ()
     (Some(n), Some(r)) => {
+      let is_path = rt_node_is_path(n)
+      if is_path {
+        unsupported.push("render_plan_unsupported:" + id)
+      }
       match n.kind {
         Text =>
           plan.commands.push(
@@ -597,8 +657,11 @@ fn rt_walk(
           } else {
             paints.representative_color()
           }
+          // R10：path 节点直角 bbox（radius=0.0，不吃 corner_radius）；
+          // 非 path 节点保持既有 corner_radius。
+          let radius = if is_path { 0.0 } else { n.style.corner_radius }
           plan.commands.push(
-            CmdRect(r.x, r.y, r.width, r.height, fill, n.style.corner_radius),
+            CmdRect(r.x, r.y, r.width, r.height, fill, radius),
           )
           if n.text != "" {
             plan.commands.push(
@@ -614,11 +677,114 @@ fn rt_walk(
         }
       }
       for cid in n.children.iter() {
-        rt_walk(plan, doc, cid, layout)
+        rt_walk(plan, doc, cid, layout, unsupported)
       }
     }
     _ => ()
   }
+}
+
+///|
+/// JSON 数值编码：非有限值（legacy 文档可能携带 NaN/inf）不能进合法 JSON，
+/// 降级为 0；有限值沿用引擎既定 `Double::to_string` 口径（与 query_node_json 一致）。
+fn rt_json_num(v : Double) -> String {
+  if v.is_nan() || v.is_inf() {
+    "0"
+  } else {
+    v.to_string()
+  }
+}
+
+///|
+/// 单条 RenderCommand → JSON 对象文本（R10 协议：字段名/次序固定）。
+fn rt_write_command_json(sb : StringBuilder, cmd : RenderCommand) -> Unit {
+  match cmd {
+    CmdRect(x, y, w, h, fill, radius) =>
+      sb.write_string(
+        "{\"cmd\":\"rect\",\"x\":" +
+        rt_json_num(x) +
+        ",\"y\":" +
+        rt_json_num(y) +
+        ",\"w\":" +
+        rt_json_num(w) +
+        ",\"h\":" +
+        rt_json_num(h) +
+        ",\"fill\":\"" +
+        json_escape(fill) +
+        "\",\"radius\":" +
+        rt_json_num(radius) +
+        "}",
+      )
+    CmdText(x, y, text, font_size, color) =>
+      sb.write_string(
+        "{\"cmd\":\"text\",\"x\":" +
+        rt_json_num(x) +
+        ",\"y\":" +
+        rt_json_num(y) +
+        ",\"text\":\"" +
+        json_escape(text) +
+        "\",\"font_size\":" +
+        rt_json_num(font_size) +
+        ",\"color\":\"" +
+        json_escape(color) +
+        "\"}",
+      )
+    CmdLine(x1, y1, x2, y2, color) =>
+      sb.write_string(
+        "{\"cmd\":\"line\",\"x1\":" +
+        rt_json_num(x1) +
+        ",\"y1\":" +
+        rt_json_num(y1) +
+        ",\"x2\":" +
+        rt_json_num(x2) +
+        ",\"y2\":" +
+        rt_json_num(y2) +
+        ",\"color\":\"" +
+        json_escape(color) +
+        "\"}",
+      )
+    CmdClipPush(x, y, w, h) =>
+      sb.write_string(
+        "{\"cmd\":\"clip_push\",\"x\":" +
+        rt_json_num(x) +
+        ",\"y\":" +
+        rt_json_num(y) +
+        ",\"w\":" +
+        rt_json_num(w) +
+        ",\"h\":" +
+        rt_json_num(h) +
+        "}",
+      )
+    CmdClipPop => sb.write_string("{\"cmd\":\"clip_pop\"}")
+  }
+}
+
+///|
+/// R10：报告 → 规范 JSON 文本：
+/// `{"protocol":"render_plan_report:v1","unsupported":[...],"plan":{"artboard":"...","width":W,"height":H,"commands":[...]}}`
+/// 空集合一律输出 `[]`（issue #10 纪律）。
+pub fn RenderPlanReport::to_json(self : RenderPlanReport) -> String {
+  let sb = StringBuilder()
+  sb.write_string("{\"protocol\":\"")
+  sb.write_string(json_escape(self.protocol))
+  sb.write_string("\",\"unsupported\":")
+  // json_string_array：空数组恒输出 `[]`，逐项 json_escape
+  sb.write_string(json_string_array(self.unsupported))
+  sb.write_string(",\"plan\":{\"artboard\":\"")
+  sb.write_string(json_escape(self.plan.artboard))
+  sb.write_string("\",\"width\":")
+  sb.write_string(rt_json_num(self.plan.width))
+  sb.write_string(",\"height\":")
+  sb.write_string(rt_json_num(self.plan.height))
+  sb.write_string(",\"commands\":[")
+  for i in 0..<self.plan.commands.length() {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    rt_write_command_json(sb, self.plan.commands[i])
+  }
+  sb.write_string("]}}")
+  sb.to_string()
 }
 
 // ---------------------------------------------------------------------------

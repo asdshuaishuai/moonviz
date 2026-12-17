@@ -240,3 +240,50 @@ test "MCP：sketch import/export/patch 信封与 entry_board 参数" {
   assert_true(missing.contains("missing data_b64"), msg=missing)
   g_project.replace_with(saved)
 }
+
+///|
+/// R2：MCP extract_arg_num/define_state 拒绝 12x 并返回 invalid_number。
+test "R2: MCP extract_arg_num/define_state 拒绝 12x 并返回 invalid_number" {
+  match extract_arg_num("{\"arguments\":{\"x\":12x}}", "x") {
+    Err(e) => assert_eq(e, "invalid_number:x")
+    Ok(_) => assert_false(true, msg="12x 应被拒绝")
+  }
+  match extract_arg_num("{\"arguments\":{\"x\":12.5}}", "x") {
+    Ok(Some(v)) => assert_eq(v, 12.5)
+    _ => assert_false(true, msg="12.5 应解析")
+  }
+  match extract_arg_num("{\"arguments\":{}}", "x") {
+    Ok(None) => ()
+    _ => assert_false(true, msg="缺键应 Ok(None)")
+  }
+  let _ = g_project.create_artboard(name="r2mcp", width=390.0, height=844.0)
+  let _ = g_project.place_component(
+    artboard="r2mcp",
+    component_id="button",
+    instance_id="m1",
+  )
+  // place_component x 非数值 → invalid_number:x 且零变更
+  let rp = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"place_component\",\"arguments\":{\"artboard\":\"r2mcp\",\"component_id\":\"button\",\"instance_id\":\"badm\",\"x\":12x,\"y\":0}}}",
+    "place_component",
+  )
+  assert_true(rp.contains("invalid_number:x"), msg=rp)
+  assert_false(g_project.artboards.get("r2mcp").unwrap().doc.has("badm"))
+  // move_node / resize_canvas
+  let rm = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"move_node\",\"arguments\":{\"artboard\":\"r2mcp\",\"node_id\":\"m1\",\"x\":12x,\"y\":0}}}",
+    "move_node",
+  )
+  assert_true(rm.contains("invalid_number:x"), msg=rm)
+  let rr = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"resize_canvas\",\"arguments\":{\"artboard\":\"r2mcp\",\"width\":12x,\"height\":600}}}",
+    "resize_canvas",
+  )
+  assert_true(rr.contains("invalid_number:width"), msg=rr)
+  // define_state
+  let ds = execute_tool(
+    "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"define_state\",\"arguments\":{\"artboard\":\"r2mcp\",\"node_id\":\"m1\",\"state_name\":\"pressed\",\"args\":\"radius=12x\"}}}",
+    "define_state",
+  )
+  assert_true(ds.contains("invalid_number:radius"), msg=ds)
+}

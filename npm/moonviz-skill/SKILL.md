@@ -171,11 +171,13 @@ fill/text_color only accepts one solid and rejects multi/gradient/image.
   repeats) in node-local pixels; only `kind=Rect` accepts it
   (`path_requires_rect:<kind>` otherwise). Numbers are strict decimal (finite;
   coordinate `|v|<=1e6`); `A` flags accept only 0/1, negative radii are
-  rejected, rx/ry=0 degrades to a line. Empty/`none` clears. Validation is
-  atomic: `path_invalid:<offset>`, `path_numeric_range:<offset>`,
-  `path_degenerate:no_drawable_segment|zero_length`, `path_size_unsupported:hug`;
-  a failed batch leaves the document unchanged. Canonical form is `M/L/C/Z`
-  with 4-decimal numbers. v1 vector geometry is guaranteed only on
+  rejected, rx/ry=0 degrades to a line. Empty/`none` clears (and resets
+  `path_frame_w/h` + `path_error`). Validation is atomic:
+  `path_invalid:<offset>`, `path_numeric_range:<offset>`,
+  `path_degenerate:no_drawable_segment|zero_length`, `path_size_unsupported:hug`,
+  `invalid_number:<field>` (strict numeric keys; zero Fixed `w`/`h` on a path
+  node); a failed batch leaves the document unchanged. Canonical form is
+  `M/L/C/Z` with 4-decimal numbers. v1 vector geometry is guaranteed only on
   SVG/HTML/React; PNG/terminal/RenderPlan fall back to the node bbox. Full
   standard: `docs/15-vector-standard.md`.
 
@@ -334,6 +336,56 @@ The render path is:
 ```
 
 Markdown is available as a source-reading view. It is never converted to HTML as the visual source of truth. SVG and RenderPlan are derived display outputs only.
+
+Vector paths, provenance, strict numbers, and RenderPlan:
+
+- **Authoring & resolution.** A path write (`update ... path=` or `place ... path=`)
+  records `path_frame_w/h` = the final Fixed size (source class / provenance fields
+  below). Later `w/h` changes — `update` or `resize-canvas` — NEVER rewrite the
+  authored `style.path`; they only validate strict scaling against the authored
+  frame (overflow -> `path_numeric_range:0`; resize fails atomically with
+  `invalid_resize_size:<node_id>`), and reads/renderers consume the resolved path
+  (`vec_node_resolved_path`). Legacy nodes with `path_frame_w/h = 0` return the
+  authored string unchanged.
+- **Strict numbers & place transaction.** Every user-facing numeric entry is a
+  strict whole-token decimal: `update` keys (`invalid_number:<field>`), `create` /
+  `template` / `move` / `copy` / `resize-canvas` / `state`, `collab` op specs, MCP
+  numeric arguments, and wasm `session_event` / `session_apply_agent`. `place ...`
+  is transactional: `validate_edit_kvs` validates every k=v on the staged node
+  before a single insert (`place_unknown_key:<key>`, position-slot tokens
+  `place_invalid_arg:<token>`); a failed path inserts nothing and leaves the
+  document unchanged.
+- **Provenance.** `NodeStyle` persists `path_frame_w/h`, `sketch_oid` (raw
+  `do_objectID`, unsanitized), `source_class` (text/image/oval/rectangle/
+  shapeGroup/shapePath/group), and `path_error` (`vec_path_validate` code,
+  **Rect only**; non-Rect is always `""`). Sketch import writes provenance on
+  original layers only (symbol-expanded clones carry empty `sketch_oid` /
+  `source_class`); `path_frame_w/h` is written for path nodes (clones included).
+  `.mbt.md` canonical output keeps provenance for all kinds (non-empty only),
+  emits `path_frame_*` only for path nodes, and `path="none"` clears the path.
+- **Load & debt.** Lenient JSON load keeps invalid Rect paths and records
+  `path_error`; strict `Document::from_json_strict` rejects invalid or non-Rect
+  path. `Document::path_debts()` returns `PathDebt{node_id,error}`; gate checks
+  merge path debts into the debt count, and `commit_and_render` envelopes carry
+  `path_debt` (empty `[]`) plus `path_debt_count` with `debt` = base debt +
+  `path_debt_count`.
+- **Sketch lossy keys.** `sketch_duplicate_oid:<oid>` (duplicate original
+  `do_objectID`, reported once), `sketch_oval_as_shape_path:<name>` (an
+  oval-sourced node with `w!=h` exported as shapePath), plus the existing
+  `sketch_path_degenerate_frame` (single key for positive-frame degenerates),
+  `sketch_path_export_unsupported`, `sketch_path_corner_radius`,
+  `sketch_path_compound_union`, and the `sketch_patch_*` keys. Export claims raw
+  oids through a shared ledger so `do_objectID` is unique per archive and
+  two-round oid multisets match.
+- **RenderPlan report.** `render_plan_report()` returns `RenderPlanReport{plan,
+  unsupported,protocol}` with protocol `render_plan_report:v1`; `unsupported`
+  lists `render_plan_unsupported:<node_id>` for path nodes (empty `[]` if none)
+  and `RenderPlanReport::to_json` emits canonical JSON (fixed command encoding).
+  `RenderPlan` / `RenderCommand` are unchanged (no `CmdPath`); path nodes emit a
+  square bbox `CmdRect` (radius 0.0, `corner_radius` not applied). PNG/terminal
+  still draw node bbox with `corner_radius` applied and still stroke
+  `stroke=none` nodes (open R10 boundary); PNG/terminal pixel assertions are not
+  implemented.
 
 ## DDP
 

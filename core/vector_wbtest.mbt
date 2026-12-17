@@ -634,9 +634,18 @@ test "R1/R6 vector: 同批 w/h + path 按最终 frame 解释且失败全回滚" 
   assert_eq(vec_spec_fixed_w(out), 200.0)
   assert_eq(vec_spec_fixed_h(out), 100.0)
   assert_eq(out.style.path, "M 0 0 L 200 0")
-  // 既有 path 上只改 w：仍按比例缩放（R6 读时 resolver 未落地的兼容路径）
-  let _ = p.edit_node(artboard=ab, node_id="p1", kvs=[("w", "100")])
-  assert_eq(vec_spec_node(p, ab, "p1").style.path, "M 0 0 L 100 0")
+  assert_eq(out.style.path_frame_w, 200.0)
+  assert_eq(out.style.path_frame_h, 100.0)
+  // R6：既有 path 上只改 w（未同批写 path）→ authored 不变、resolved 随尺寸缩放
+  match p.edit_node(artboard=ab, node_id="p1", kvs=[("w", "100")]) {
+    Ok(_) => ()
+    Err(e) => fail("改宽失败：" + e)
+  }
+  let resized = vec_spec_node(p, ab, "p1")
+  assert_eq(resized.style.path, "M 0 0 L 200 0")
+  assert_eq(resized.style.path_frame_w, 200.0)
+  assert_eq(resized.style.path_frame_h, 100.0)
+  assert_eq(vec_node_resolved_path(resized, 100.0, 100.0), "M 0 0 L 100 0")
 }
 
 ///|
@@ -872,8 +881,10 @@ test "R5 vector: path_out_of_frame 控制点 bbox 容差" {
   assert_true(
     vec_path_out_of_frame("M 0 0 C 200 0 100 10 100 10", 100.0, 20.0, 0.0),
   )
-  // frame 未知不报
-  assert_true(!vec_path_out_of_frame("M 0 0 L 120 10", 0.0, 50.0, 0.0))
+  // R6：frame ≤0 / 非有限 → 视为越界（零尺寸 legacy path 可被诊断）
+  assert_true(vec_path_out_of_frame("M 0 0 L 120 10", 0.0, 50.0, 0.0))
+  assert_true(vec_path_out_of_frame("M 0 0 L 120 10", 100.0, 0.0, 0.0))
+  assert_true(vec_path_out_of_frame("M 0 0 L 10 0", -1.0, -1.0, 0.0))
   // 非法路径不报 out_of_frame（由 path_invalid 单独承载）
   assert_true(!vec_path_out_of_frame("M 0 0 L", 100.0, 50.0, 0.0))
 }
@@ -888,6 +899,16 @@ test "R5 vector: compound_same_winding 同向嵌套只报不修" {
 }
 
 ///|
+test "R6 vector: frame<=0 的 out_of_frame 返回 true" {
+  let d = "M 0 0 L 10 0 L 10 10 Z"
+  assert_true(vec_path_out_of_frame(d, 0.0, 50.0, 0.0))
+  assert_true(vec_path_out_of_frame(d, 50.0, 0.0, 0.0))
+  assert_true(vec_path_out_of_frame(d, -1.0, 50.0, 0.0))
+  assert_true(vec_path_out_of_frame(d, 0.0, 0.0, 0.0))
+  assert_true(!vec_path_out_of_frame(d, 10.0, 10.0, 0.0))
+}
+
+///|
 test "R6 vector: unknown path_frame 不缩放、双轴映射语义" {
   let authored = "M 0 0 L 100 0 L 100 50 Z"
   assert_eq(
@@ -898,10 +919,50 @@ test "R6 vector: unknown path_frame 不缩放、双轴映射语义" {
   // path_frame=0/未知：返回 authored、不缩放
   assert_eq(vec_path_in_frame(authored, 0.0, 0.0, 200.0, 100.0), authored)
   assert_eq(vec_path_in_frame(authored, 100.0, 50.0, 0.0, 100.0), authored)
+  // R6 resolver：path_frame 未知 → 原样 authored；已知 frame ≠ target → 双轴缩放
+  let n_unknown = {
+    ..Node::make("v", Rect),
+    width: Fixed(200.0),
+    height: Fixed(100.0),
+    style: { ..NodeStyle::default(), path: authored },
+  }
+  assert_eq(vec_node_resolved_path(n_unknown, 200.0, 100.0), authored)
+  assert_eq(vec_node_resolved_path(n_unknown, 0.0, 100.0), authored)
+  let n_framed = {
+    ..Node::make("v", Rect),
+    width: Fixed(200.0),
+    height: Fixed(100.0),
+    style: {
+      ..NodeStyle::default(),
+      path: authored,
+      path_frame_w: 100.0,
+      path_frame_h: 50.0,
+    },
+  }
+  assert_eq(
+    vec_node_resolved_path(n_framed, 200.0, 100.0),
+    "M 0 0 L 200 0 L 200 100 Z",
+  )
+  // frame == target：原样返回 authored（非 canonical 串不被改写）
+  let rel = "M 0 0 l 10 0"
+  let n_same = {
+    ..Node::make("v", Rect),
+    width: Fixed(100.0),
+    height: Fixed(50.0),
+    style: {
+      ..NodeStyle::default(),
+      path: rel,
+      path_frame_w: 100.0,
+      path_frame_h: 50.0,
+    },
+  }
+  assert_eq(vec_node_resolved_path(n_same, 100.0, 50.0), rel)
+  // R6：frame<=0 的 out_of_frame 返回 true
+  assert_true(vec_path_out_of_frame(authored, 0.0, 0.0, 0.0))
 }
 
 ///|
-test "R1 vector: canonical 小数位不被尾零裁剪缩小（0.5/12.34/0.0068）" {
+test "R6/R1 vector: canonical 小数位不被尾零裁剪缩小（0.5/12.34/0.0068）" {
   let d = "M 0.5 0 L 12.34 0 L 12.34 10 Z"
   let canon = match vec_path_parse(d) {
     Some(subs) => vec_subpaths_to_d(subs)
@@ -925,7 +986,14 @@ test "R1 vector: canonical 小数位不被尾零裁剪缩小（0.5/12.34/0.0068�
     Err(e) => fail("改宽失败：" + e)
   }
   let n = vec_spec_node(p, ab, "f1")
-  assert_eq(n.style.path, "M 1 0 L 24.68 0 L 24.68 10 Z")
+  // R6：authored 原串不变；resolved 渲染/查询态为缩放后坐标
+  assert_eq(n.style.path, d)
+  assert_eq(n.style.path_frame_w, 100.0)
+  assert_eq(n.style.path_frame_h, 50.0)
+  assert_eq(
+    vec_node_resolved_path(n, 200.0, 50.0),
+    "M 1 0 L 24.68 0 L 24.68 10 Z",
+  )
 }
 
 ///|
@@ -978,6 +1046,8 @@ test "R2 vector: 缩放后越界必须 Err 且 update/resize 原子失败" {
   let after = vec_spec_node(p, ab, "sg")
   assert_eq(vec_spec_fixed_w(after), 100.0)
   assert_eq(after.style.path, before.style.path)
+  assert_eq(after.style.path_frame_w, before.style.path_frame_w)
+  assert_eq(after.style.path_frame_h, before.style.path_frame_h)
   // resize_canvas：stretch 放大后越界 → 整次失败、原文档不变
   let (q, ab2) = vec_spec_project("sg2", Rect, 100.0, 100.0)
   match q.artboards.get(ab2) {
@@ -996,6 +1066,9 @@ test "R2 vector: 缩放后越界必须 Err 且 update/resize 原子失败" {
   let kept2 = vec_spec_node(q, ab2, "sg2")
   assert_eq(vec_spec_fixed_w(kept2), vec_spec_fixed_w(kept))
   assert_eq(kept2.style.path, kept.style.path)
+  assert_eq(kept2.style.path_frame_w, kept.style.path_frame_w)
+  assert_eq(kept2.style.path_frame_h, kept.style.path_frame_h)
+  assert_eq(kept2.style.path_frame_w, 0.0)
 }
 
 ///|
@@ -1156,16 +1229,16 @@ test "R7 constraints: __free__ Fixed(0) 与非 path 0 合法、path 0 报 invali
     Ok(_) => ()
     Err(e) => fail("free/非 path 的 0 不应失败：" + e)
   }
-  // path 节点 solved 尺寸 0 → 整次失败并点名节点
+  // path 节点 solved 尺寸 0 → 整次失败并点名节点。
+  // R6：edit_node 写路径拒绝 0 尺寸节点，改用低层 update_node 构造 legacy 0×0 fixture
   let (q, ab2) = vec_spec_project("pz", Rect, 0.0, 0.0)
-  match
-    q.edit_node(
-      artboard=ab2,
-      node_id="pz",
-      kvs=[("path", "M 0 0 L 10 0")],
-    ) {
-    Ok(_) => ()
-    Err(e) => fail("准备 path 失败：" + e)
+  match q.artboards.get(ab2) {
+    Some(a) => {
+      let _ = a.doc.update_node("pz", fn(n) {
+        { ..n, style: { ..n.style, path: "M 0 0 L 10 0" } }
+      })
+    }
+    None => abort("画板缺失")
   }
   match q.resize_canvas(artboard=ab2, width=400.0, height=400.0) {
     Ok(_) => fail("path 节点 solved 0 不应成功")
@@ -1175,6 +1248,96 @@ test "R7 constraints: __free__ Fixed(0) 与非 path 0 合法、path 0 报 invali
   let kept = vec_spec_node(q, ab2, "pz")
   assert_eq(kept.style.path, "M 0 0 L 10 0")
   assert_eq(vec_spec_fixed_w(kept), 0.0)
+  // R6：edit_node 对 0×0 path 节点写 path 被拒 invalid_number:w 且零变更
+  let (z, abz) = vec_spec_project("zw", Rect, 0.0, 100.0)
+  match z.edit_node(artboard=abz, node_id="zw", kvs=[("path", "M 0 0 L 10 0")]) {
+    Ok(_) => fail("0 宽节点写 path 应被拒")
+    Err(e) => assert_eq(e, "invalid_number:w")
+  }
+  assert_eq(vec_spec_node(z, abz, "zw").style.path, "")
+}
+
+///|
+test "R6 vector: path 节点 w=0/h=0 写入被拒且文档零变更" {
+  let (p, ab) = vec_spec_project("p0", Rect, 100.0, 100.0)
+  let before_rev = p.revision
+  // 同批 w=0 + path → invalid_number:w，尺寸/path/frame 零变更
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="p0",
+      kvs=[("w", "0"), ("path", "M 0 0 L 10 0")],
+    ) {
+    Ok(_) => fail("w=0 的 path 批不应成功")
+    Err(e) => assert_eq(e, "invalid_number:w")
+  }
+  let n0 = vec_spec_node(p, ab, "p0")
+  assert_eq(vec_spec_fixed_w(n0), 100.0)
+  assert_eq(n0.style.path, "")
+  assert_eq(n0.style.path_frame_w, 0.0)
+  assert_eq(n0.style.path_frame_h, 0.0)
+  assert_eq(p.revision, before_rev)
+  // 同批 h=0 + path → invalid_number:h
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="p0",
+      kvs=[("path", "M 0 0 L 10 0"), ("h", "0")],
+    ) {
+    Ok(_) => fail("h=0 的 path 批不应成功")
+    Err(e) => assert_eq(e, "invalid_number:h")
+  }
+  assert_eq(vec_spec_node(p, ab, "p0").style.path, "")
+  // 已有 path 节点：同批 w=0 未清空 path → invalid_number:w 零变更
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="p0",
+      kvs=[("path", "M 0 0 L 100 0 L 100 50 Z")],
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("准备 path 失败：" + e)
+  }
+  let before = vec_spec_node(p, ab, "p0")
+  match p.edit_node(artboard=ab, node_id="p0", kvs=[("w", "0")]) {
+    Ok(_) => fail("已有 path 改 w=0 不应成功")
+    Err(e) => assert_eq(e, "invalid_number:w")
+  }
+  let after = vec_spec_node(p, ab, "p0")
+  assert_eq(vec_spec_fixed_w(after), 100.0)
+  assert_eq(after.style.path, before.style.path)
+  assert_eq(after.style.path_frame_w, before.style.path_frame_w)
+  // 同批清空 path 允许 w=0（最终无 path）
+  match
+    p.edit_node(
+      artboard=ab,
+      node_id="p0",
+      kvs=[("path", "none"), ("w", "0")],
+    ) {
+    Ok(_) => ()
+    Err(e) => fail("同批清空 path 后 w=0 应合法：" + e)
+  }
+  let cleared = vec_spec_node(p, ab, "p0")
+  assert_eq(cleared.style.path, "")
+  assert_eq(cleared.style.path_frame_w, 0.0)
+  assert_eq(cleared.style.path_frame_h, 0.0)
+}
+
+///|
+test "R6 vector: 非 path 节点改宽不写 path_frame 且 canonical 字节不变" {
+  let (p, ab) = vec_spec_project("np", Rect, 100.0, 50.0)
+  let before = vec_spec_node(p, ab, "np")
+  match p.edit_node(artboard=ab, node_id="np", kvs=[("w", "200"), ("h", "80")]) {
+    Ok(_) => ()
+    Err(e) => fail("非 path 节点改尺寸失败：" + e)
+  }
+  let after = vec_spec_node(p, ab, "np")
+  assert_eq(vec_spec_fixed_w(after), 200.0)
+  assert_eq(vec_spec_fixed_h(after), 80.0)
+  assert_eq(after.style.path_frame_w, 0.0)
+  assert_eq(after.style.path_frame_h, 0.0)
+  assert_eq(after.style.path, "")
+  assert_eq(before.style.path_frame_w, 0.0)
 }
 
 ///|

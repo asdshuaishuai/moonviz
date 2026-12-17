@@ -1213,3 +1213,139 @@ test "R5: vector_issues 不截断到 8 条" {
   let json = vector_issues_json(doc, layout)
   assert_eq(count_needle(json, "vector_path_invalid"), 10)
 }
+
+
+///|
+/// R6：零尺寸 legacy path 由 vector_issues 报 out_of_frame。
+test "R6: 零尺寸 legacy path 由 vector_issues 报 out_of_frame" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6zero", width=200.0, height=200.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let z = {
+        ..Node::make("zp", Rect),
+        width: Fixed(0.0),
+        height: Fixed(0.0),
+        style: { ..NodeStyle::default(), path: "M 0 0 L 10 0" },
+      }
+      let _ = a.doc.insert_node(z, "root")
+    }
+    None => assert_true(false)
+  }
+  let doc = p.artboards.get(ab).unwrap().doc
+  let layout = solve(doc)
+  let issues = vector_issues(doc, layout)
+  let mut found = false
+  for it in issues.iter() {
+    if it.rule == "vector_path_out_of_frame" && it.node_id == "zp" {
+      found = true
+    }
+  }
+  assert_true(found, msg=vector_issues_json(doc, layout))
+}
+
+///|
+/// R1：Document::path_debts 逐节点返回错误码且合法路径为空。
+test "R1: Document::path_debts 逐节点返回错误码且合法路径为空" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r1debt", width=200.0, height=200.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let bad = {
+        ..Node::make("bad", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: { ..NodeStyle::default(), path: "M 0 0 L" },
+      }
+      let _ = a.doc.insert_node(bad, "root")
+      let deg = {
+        ..Node::make("deg", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: { ..NodeStyle::default(), path: "M 0 0 Z" },
+      }
+      let _ = a.doc.insert_node(deg, "root")
+      let ok = {
+        ..Node::make("ok", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: { ..NodeStyle::default(), path: "M 0 0 L 100 0 L 100 50 Z" },
+      }
+      let _ = a.doc.insert_node(ok, "root")
+      let none = {
+        ..Node::make("nn", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: { ..NodeStyle::default(), path: "none" },
+      }
+      let _ = a.doc.insert_node(none, "root")
+      let empty = {
+        ..Node::make("em", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: { ..NodeStyle::default(), path: "" },
+      }
+      let _ = a.doc.insert_node(empty, "root")
+    }
+    None => assert_true(false)
+  }
+  let doc = p.artboards.get(ab).unwrap().doc
+  let debts = doc.path_debts()
+  assert_eq(debts.length(), 2)
+  let mut bad_err = ""
+  let mut deg_err = ""
+  for d in debts.iter() {
+    if d.node_id == "bad" {
+      bad_err = d.error
+    }
+    if d.node_id == "deg" {
+      deg_err = d.error
+    }
+  }
+  assert_true(bad_err.has_prefix("path_invalid:"), msg=bad_err)
+  assert_eq(deg_err, "path_degenerate:no_drawable_segment")
+  // 空文档返回 []
+  let empty_doc = Document::new({ width: 100.0, height: 100.0, })
+  assert_eq(empty_doc.path_debts().length(), 0)
+  // 数值越界（1e300 → path_numeric_range）与内存残留非 Rect path 的防御性债务
+  let p2 = Project::new()
+  let ab2 = p2.create_artboard(name="r1debt2", width=200.0, height=200.0)
+  match p2.artboards.get(ab2) {
+    Some(a) => {
+      let range = {
+        ..Node::make("rng", Rect),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: { ..NodeStyle::default(), path: "M 1e300 0 L 10 10" },
+      }
+      let _ = a.doc.insert_node(range, "root")
+      let nr = {
+        ..Node::make("nt", Text),
+        width: Fixed(100.0),
+        height: Fixed(50.0),
+        style: { ..NodeStyle::default(), path: "M 0 0 L 10 0" },
+      }
+      let _ = a.doc.insert_node(nr, "root")
+    }
+    None => assert_true(false)
+  }
+  let d2 = p2.artboards.get(ab2).unwrap().doc
+  let debts2 = d2.path_debts()
+  assert_eq(debts2.length(), 2)
+  let mut rng_err = ""
+  let mut nr_err = ""
+  for d in debts2.iter() {
+    if d.node_id == "rng" {
+      rng_err = d.error
+    }
+    if d.node_id == "nt" {
+      nr_err = d.error
+    }
+  }
+  assert_true(rng_err.has_prefix("path_numeric_range:"), msg=rng_err)
+  assert_eq(nr_err, "path_requires_rect:text")
+  // 经 JSON 往返后非 Rect path 被丢弃，债务归零
+  let back = Document::from_json(d2.to_json()).unwrap()
+  assert_eq(back.get("nt").unwrap().style.path, "")
+  assert_eq(back.path_debts().length(), 1)
+}

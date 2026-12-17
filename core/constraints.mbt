@@ -167,10 +167,11 @@ fn resize_node(
     }
     _ => ()
   }
-  // 矢量节点随框缩放：路径坐标是节点局部像素，宽高被约束改变后
-  // 必须同步缩放，否则 resize 后 path 与 frame 脱节。
-  // R2：缩放走 strict 入口；非法 legacy path 保持原样（由债面报告），
-  // R7：因子只在 nw/nh > 0 时使用。
+  // R6：resize 不改写 authored path / path_frame，只按解析式缩放校验越界
+  // （读时 resolved 随 solved 尺寸缩放）。legacy path_frame=0 时 frame 取
+  // 旧 Fixed 宽高（旧尺寸即 authored 坐标系）。合法 path 缩放后越界 →
+  // Err 由 resize_canvas 折算为 invalid_resize_size:<node_id> 原子失败；
+  // legacy 非法 path 保持原样（由 vector_issues 债面报告）。
   let ow = match n.width {
     Fixed(v) => v
     _ => 0.0
@@ -187,21 +188,41 @@ fn resize_node(
     Fixed(v) => v
     _ => oh
   }
-  if out.style.path != "" &&
-    ow > 0.0 &&
-    oh > 0.0 &&
-    nw > 0.0 &&
-    nh > 0.0 &&
-    (nw != ow || nh != oh) {
-    // R2/R7：合法 path 缩放后越界 → 本次 resize 原子失败；legacy 非法
-    // path 保持原样（由 vector_issues 债面报告）。
-    let valid = match vec_path_validate(out.style.path) {
-      Ok(_) => true
-      Err(_) => false
+  let ptext = out.style.path.trim()
+  if ptext != "" && ptext != "none" {
+    let fw = match out.style.path_frame_w {
+      f =>
+        if !f.is_nan() && !f.is_inf() && f > 0.0 {
+          f
+        } else if !n.style.path_frame_w.is_nan() &&
+          !n.style.path_frame_w.is_inf() &&
+          n.style.path_frame_w > 0.0 {
+          n.style.path_frame_w
+        } else {
+          ow
+        }
     }
-    match vec_scale_path_strict(out.style.path, nw / ow, nh / oh) {
-      Ok(p) => out = { ..out, style: { ..out.style, path: p } }
-      Err(e) => if valid { return Err(e) }
+    let fh = match out.style.path_frame_h {
+      f =>
+        if !f.is_nan() && !f.is_inf() && f > 0.0 {
+          f
+        } else if !n.style.path_frame_h.is_nan() &&
+          !n.style.path_frame_h.is_inf() &&
+          n.style.path_frame_h > 0.0 {
+          n.style.path_frame_h
+        } else {
+          oh
+        }
+    }
+    if fw > 0.0 && fh > 0.0 && nw > 0.0 && nh > 0.0 && (nw != fw || nh != fh) {
+      let valid = match vec_path_validate(out.style.path) {
+        Ok(_) => true
+        Err(_) => false
+      }
+      match vec_scale_path_strict(out.style.path, nw / fw, nh / fh) {
+        Ok(_) => ()
+        Err(_) => if valid { return Err("path_numeric_range:0") }
+      }
     }
   }
   Ok(out)

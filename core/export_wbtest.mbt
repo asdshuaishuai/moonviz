@@ -1580,3 +1580,55 @@ test "R9: path 混合模式 isolation 与描边默认宽度一致" {
   assert_true(tsx.contains("isolation:'isolate'"), msg=tsx)
   assert_true(tsx.contains("strokeWidth=\"1\""), msg=tsx)
 }
+
+
+///|
+/// R6：SVG/React 使用 resolved path 且零尺寸 viewBox 可渲染。
+test "R6: SVG/React 使用 resolved path 且零尺寸 viewBox 可渲染" {
+  let p = Project::new()
+  let ab = p.create_artboard(name="r6render", width=200.0, height=120.0)
+  match p.artboards.get(ab) {
+    Some(a) => {
+      let n = {
+        ..Node::make("rv", Rect),
+        width: Fixed(200.0),
+        height: Fixed(50.0),
+        x: Fixed(0.0),
+        y: Fixed(0.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#FF0000",
+          path: "M 0 0 L 100 0 L 100 50 Z",
+          path_frame_w: 100.0,
+          path_frame_h: 50.0,
+        },
+      }
+      let _ = a.doc.insert_node(n, "root")
+      let zero = {
+        ..Node::make("zv", Rect),
+        width: Fixed(0.0),
+        height: Fixed(0.0),
+        x: Fixed(0.0),
+        y: Fixed(60.0),
+        style: {
+          ..NodeStyle::default(),
+          fill: "#00FF00",
+          path: "M 0 0 L 10 0",
+        },
+      }
+      let _ = a.doc.insert_node(zero, "root")
+    }
+    None => assert_true(false)
+  }
+  let svg = match p.export_svg(artboard=ab) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(svg.contains("<path d=\"M 0 0 L 200 0 L 200 50 Z\""), msg=svg)
+  let tsx = p.export_react()
+  assert_true(tsx.contains("<path d=\"M 0 0 L 200 0 L 200 50 Z\""), msg=tsx)
+  // 零尺寸 path 节点不输出 viewBox="0 0 0 ..."，钳制为 1×1 可渲染
+  assert_false(tsx.contains("viewBox=\"0 0 0 0\""), msg=tsx)
+  assert_false(tsx.contains("viewBox=\"0 0 0 50\""), msg=tsx)
+  assert_true(tsx.contains("viewBox=\"0 0 1 1\""), msg=tsx)
+}
