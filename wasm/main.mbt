@@ -337,6 +337,162 @@ fn nd_ids_json(ids : Array[String]) -> String {
 }
 
 ///|
+/// 会话协作合并（wasm 对应面）：`spec` 与 CLI `collab-merge` / MCP
+/// `collab_merge` 同一文本规格（`<base_rev> <agent>=<op>[+op...] ...`）。
+/// 纯只读计算：不改会话文档、不递增 seq，故走只读信封。
+pub fn session_collab_merge(handle : Int32, spec : String) -> String {
+  sess_json(handle, fn(_p) {
+    let inner = @core.merge_sessions_from_spec(spec)
+    if inner.has_prefix("{\"ok\":true") {
+      Ok(inner)
+    } else {
+      Err(extract_error_field(inner))
+    }
+  })
+}
+
+///|
+/// 会话动画预设清单（wasm 对应面）：只读、无参数。
+pub fn session_animation_presets(handle : Int32) -> String {
+  sess_json(handle, fn(_p) { Ok(@core.animation_presets_json()) })
+}
+
+///|
+/// 会话单节点动画 CSS（wasm 对应面）：与 MCP `animation_css` 同源。
+pub fn session_animation_css(
+  handle : Int32,
+  node_id : String,
+  preset : String,
+) -> String {
+  sess_json(handle, fn(_p) {
+    let inner = @core.animation_css(node_id, preset)
+    if inner.has_prefix("{\"ok\":true") {
+      Ok(inner)
+    } else {
+      Err(extract_error_field(inner))
+    }
+  })
+}
+
+///|
+/// 会话原型测试（wasm 对应面）：对会话项目副本跑断言脚本，只读——
+/// 不写回会话文档（运行时 set_text 只影响测试副本）。
+pub fn session_protest(
+  handle : Int32,
+  initial : String,
+  script : String,
+) -> String {
+  sess_json(handle, fn(p) {
+    let inner = @core.run_protest_script(p, initial, script)
+    // run_protest_script 的 {"ok":false,...} 有两种：创建失败（error 字段）
+    // 与断言 FAIL（result 字段）。只有前者是边界错误，后者是合法测试结果。
+    if inner.has_prefix("{\"ok\":false,\"error\"") {
+      Err(extract_error_field(inner))
+    } else {
+      Ok(inner)
+    }
+  })
+}
+
+///|
+/// 会话变体探索（wasm 对应面）：`line` 与 CLI `variants` / MCP `variants`
+/// 同一文本规格（fork/score/merge）。
+/// - fork / merge 改画板集合：走 sess_mut_json，回传 canonical mbt 与 seq
+/// - score 只读：走 sess_json，不递增 seq
+/// 未知子命令/用法错误映射为 {"ok":false,"error":...}。
+pub fn session_variants(handle : Int32, line : String) -> String {
+  match session_get(handle) {
+    None => "{\"ok\":false,\"error\":\"invalid_session_handle\"}"
+    Some(p) => {
+      let sub = variants_subcommand(line)
+      if sub == "fork" || sub == "merge" {
+        let inner = @core.variants_command(p, line)
+        if inner.has_prefix("{\"ok\":true") {
+          sess_mut_ok(handle, p, inner)
+        } else {
+          "{\"ok\":false,\"error\":\"\{@core.json_escape(extract_error_field(inner))}\"}"
+        }
+      } else if sub == "score" {
+        let inner = @core.variants_command(p, line)
+        if inner.has_prefix("{\"ok\":true") {
+          sess_json_ok(handle, inner)
+        } else {
+          "{\"ok\":false,\"error\":\"\{@core.json_escape(extract_error_field(inner))}\"}"
+        }
+      } else {
+        let inner = @core.variants_command(p, line)
+        "{\"ok\":false,\"error\":\"\{@core.json_escape(extract_error_field(inner))}\"}"
+      }
+    }
+  }
+}
+
+///|
+/// variants 文本规格的第一个非空词（子命令判别用）。
+fn variants_subcommand(line : String) -> String {
+  for seg in line.split(" ") {
+    let t = seg.trim().to_owned()
+    if t != "" {
+      return t
+    }
+  }
+  ""
+}
+
+///|
+/// 从 core 的 {"ok":false,"error":"<escaped>"} 信封抽 error 文本（去转义）。
+/// 不依赖 @json 解析：core 边界信封的 error 字段恒在末尾且 json_escape
+/// 只产 \" \\ \n \r \t 五种转义，反转义扫描即可。
+fn extract_error_field(inner : String) -> String {
+  let marker = "\"error\":\""
+  let start = match inner.find(marker) {
+    Some(i) => i + marker.length()
+    None => return "unknown_error"
+  }
+  let rest = inner[start:].to_owned()
+  let sb = StringBuilder()
+  let chars : Array[Char] = []
+  for c in rest.iter() {
+    chars.push(c)
+  }
+  let mut j = 0
+  while j < chars.length() {
+    let c = chars[j]
+    if c == '\\' {
+      if j + 1 < chars.length() {
+        let n = chars[j + 1]
+        if n == 'n' {
+          sb.write_char('\n')
+        } else if n == 'r' {
+          sb.write_char('\r')
+        } else if n == 't' {
+          sb.write_char('\t')
+        } else {
+          sb.write_char(n)
+        }
+      }
+      j = j + 2
+      continue
+    }
+    if c == '"' {
+      break
+    }
+    sb.write_char(c)
+    j = j + 1
+  }
+  sb.to_string()
+}
+
+///|
+/// 只读信封 {ok:true,data:<inner>}（inner 自带 ok 信封时保留在 data）。
+fn sess_json_ok(handle : Int32, inner : String) -> String {
+  match session_get(handle) {
+    None => "{\"ok\":false,\"error\":\"invalid_session_handle\"}"
+    Some(_p) => "{\"ok\":true,\"data\":\{inner}}"
+  }
+}
+
+///|
 /// issue #28：原子快照契约。单次调用返回
 /// `{ok, revision, seq, canonical, render, delta:{added,changed,removed}}`——
 /// 宿主三视图（线框/高保真/源码/动画）只消费同一帧；delta 为与上一快照的
@@ -1586,6 +1742,38 @@ pub fn session_critique_in(handle : Int32) -> String {
 ///|
 pub fn session_auto_fix_in(handle : Int32) -> String {
   session_auto_fix(handle, slot_string(g_arg_bytes))
+}
+
+///|
+/// 协作合并 classic 入口：辅槽 = spec。
+pub fn session_collab_merge_in(handle : Int32) -> String {
+  session_collab_merge(handle, slot_string(g_arg_bytes))
+}
+
+///|
+/// 动画 CSS classic 入口：辅槽 = node_id，三槽 = preset。
+pub fn session_animation_css_in(handle : Int32) -> String {
+  session_animation_css(
+    handle,
+    slot_string(g_arg_bytes),
+    slot_string(g_arg2_bytes),
+  )
+}
+
+///|
+/// 原型测试 classic 入口：辅槽 = 初始画板，主槽 = 脚本。
+pub fn session_protest_in(handle : Int32) -> String {
+  session_protest(
+    handle,
+    slot_string(g_arg_bytes),
+    slot_string(g_in_bytes),
+  )
+}
+
+///|
+/// 变体探索 classic 入口：辅槽 = variants 文本规格（fork/score/merge）。
+pub fn session_variants_in(handle : Int32) -> String {
+  session_variants(handle, slot_string(g_arg_bytes))
 }
 
 ///|

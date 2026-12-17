@@ -135,6 +135,12 @@ export class Session {
   /** 动画 CSS 生成。 */
   animationCss(nodeId, preset) { return this.exec(`anim-css ${nodeId} ${preset}`); }
 
+  /** 动画预设清单（anim-list）。 */
+  animationPresets() { return this.exec('anim-list'); }
+
+  /** 变体探索（variants fork/score/merge；与 wasm sessionVariants 同语法）。 */
+  variants(line) { return this.exec(`variants ${line}`); }
+
   /** 版本历史子命令（init/commit/log/undo/redo/checkout/diff）。 */
   history(...args) { return this.exec(['history', ...args].join(' ')); }
 

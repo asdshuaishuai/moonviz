@@ -74,6 +74,10 @@ document.querySelector('#stage').innerHTML = engine.render(mbt).artboards[0].svg
 | `sessionAutoFix(h, ab)` | `{ ok, fixes, detail, mbt? }` | 自动修复（违规严格下降才提交）；成功信封带 canonical mbt。 |
 | `sessionGenerateResponsive(h, ab)` | `{ ok, variants, mbt? }` | 生成 `_tablet`/`_desktop` 变体；成功信封带 canonical mbt（含新画板）。 |
 | `sessionTap(h, ab, x, y)` | `{ ok, changes, current, mbt? }` | 原型运行时 tap；⚡ `set_text`/`set_state` 会写穿会话文档，故信封带 canonical mbt。 |
+| `sessionCollabMerge(h, spec)` | `{ ok, data }` | 只读多 Agent 合并（`base_rev agent=op[+op...] ...`）；冲突与自动解决在 `data` 内。 |
+| `sessionAnimationPresets(h)` / `sessionAnimationCss(h, id, preset)` | `{ ok, data }` | 动画预设清单 / 单节点 CSS `@keyframes`。 |
+| `sessionProtest(h, initial, script)` | `{ ok, data }` | 原型断言脚本（`tap:x:y>board; noviol; render`）。 |
+| `sessionVariants(h, line)` | `{ ok, mbt? }` / `{ ok, data }` | 变体探索（`fork <base> <names>` / `score` / `merge <src> <tgt>`）；fork/merge 回传 canonical mbt，score 只读。 |
 | `sessionSave(h)` / `sessionOpenProjectJson(j)` | `{ ok, data }` / 句柄 | 项目 JSON 快照往返（跨进程持久化）。 |
 | `raw` | wasm 导出 | 高级用法逃生门。 |
 

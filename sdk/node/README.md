@@ -91,7 +91,7 @@ const back   = await DDP.decrypt(free.bytes);        // → { mbt, mode: 'DDP2' 
 
 ### `Session` — stateful CLI session (mirrors the wasm session surface)
 
-`open(engine, seedCommand?) / exec(cmd) / apply(op) / lint(ab) / critique(ab) / autoFix(ab) / constrain(ab, intent) / interactions(ab) / states(ab) / queryNodes(ab) / flows() / spec(ab) / protest(ab, script) / collabMerge(spec) / animationCss(id, preset) / history(...) / exportMbt() / close()` — `constrain` is the natural-language layout intent （居中 | 垂直排列 | 等宽 | 间距 N …, same semantics as the wasm `sessionConstrain`).
+`open(engine, seedCommand?) / exec(cmd) / apply(op) / lint(ab) / critique(ab) / autoFix(ab) / constrain(ab, intent) / interactions(ab) / states(ab) / queryNodes(ab) / flows() / spec(ab) / protest(ab, script) / collabMerge(spec) / animationPresets() / animationCss(id, preset) / variants(line) / history(...) / exportMbt() / close()` — `constrain` is the natural-language layout intent （居中 | 垂直排列 | 等宽 | 间距 N …, same semantics as the wasm `sessionConstrain`).
 
 ### `DDP` — container codec
 

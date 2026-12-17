@@ -942,3 +942,111 @@ test "R2: session_apply_agent op 数值 12x 走 invalid_number" {
   assert_true(r2.contains("invalid_number:x"), msg=r2)
   let _ = session_close(h)
 }
+
+///|
+/// wasm 会话面：collab / animation / protest / variants（P0-1 搁浅模块出井）。
+/// 直传入口与 classic 槽变体都要通，且只读面写操作边界与 mbt 回传契约一致。
+test "契约：会话面 collab/animation/protest/variants 直传与槽变体" {
+  let h = session_open(SEED)
+  assert_true(h >= 0, msg="session_open 应成功")
+  // collab：两 Agent 改不同节点无冲突
+  let cm = session_collab_merge(h, "1 a=fill:btn:#000:#111 b=gap:btn:8:16")
+  assert_true(cm.contains("\"ok\":true"), msg="collab 合并应成功：\{cm}")
+  assert_true(cm.contains("\"sessions\":2"), msg=cm)
+  let cm_bad = session_collab_merge(h, "garbage")
+  assert_true(cm_bad.contains("\"ok\":false"), msg="非法规格应拒绝：\{cm_bad}")
+  assert_true(cm_bad.contains("collab_spec"), msg=cm_bad)
+  // 无效句柄统一 invalid_session_handle
+  let ghost = session_collab_merge(-1, "1 a=fill:btn:#000:#111 b=gap:btn:8:16")
+  assert_true(ghost.contains("invalid_session_handle"), msg=ghost)
+  // animation：预设清单 + 单节点 CSS
+  let ap = session_animation_presets(h)
+  assert_true(ap.contains("\"ok\":true"), msg=ap)
+  assert_true(ap.contains("fade_in"), msg=ap)
+  let ac = session_animation_css(h, "btn", "fade_in")
+  assert_true(ac.contains("\"ok\":true"), msg=ac)
+  assert_true(ac.contains("fade_in"), msg=ac)
+  let ac_bad = session_animation_css(h, "btn", "nope")
+  assert_true(ac_bad.contains("\"ok\":false"), msg=ac_bad)
+  assert_true(ac_bad.contains("unknown_preset"), msg=ac_bad)
+  // animation 引号转义：node_id 含引号不破坏 JSON
+  let ac_esc = session_animation_css(h, "a\"b", "fade_in")
+  assert_true(ac_esc.contains("a\\\"b"), msg=ac_esc)
+  // protest：脚本通过 / 失败如实 FAIL
+  let pt = session_protest(h, "w", "render")
+  assert_true(pt.contains("\"ok\":true"), msg="protest 应通过：\{pt}")
+  assert_true(pt.contains("\"status\":\"PASS\""), msg=pt)
+  let pt_fail = session_protest(h, "w", "tap:1:1>ghost")
+  assert_true(pt_fail.contains("\"status\":\"FAIL\""), msg=pt_fail)
+  let pt_ghost = session_protest(-1, "w", "noviol")
+  assert_true(pt_ghost.contains("invalid_session_handle"), msg=pt_ghost)
+  // variants：fork 回 mbt 且新板入库；score 只读；merge 改文档回 mbt
+  let vf = session_variants(h, "fork w v1,v2")
+  assert_true(vf.contains("\"ok\":true"), msg="variants fork 应成功：\{vf}")
+  assert_true(vf.contains("\"v1\",\"v2\""), msg=vf)
+  assert_true(vf.contains("\"mbt\":\""), msg="fork 增板必须回传 mbt：\{vf}")
+  let boards = session_list_artboards(h)
+  assert_true(boards.contains("v1") && boards.contains("v2"), msg=boards)
+  let vs = session_variants(h, "score")
+  assert_true(vs.contains("\"ok\":true"), msg=vs)
+  assert_true(vs.contains("\"scores\":["), msg=vs)
+  let vs_bad = session_variants(h, "fork w v1")
+  assert_true(vs_bad.contains("\"ok\":false"), msg=vs_bad)
+  assert_true(vs_bad.contains("variant_exists"), msg=vs_bad)
+  let vm = session_variants(h, "merge v1 w")
+  assert_true(vm.contains("\"ok\":true"), msg=vm)
+  assert_true(vm.contains("\"mbt\":\""), msg="merge 改板必须回传 mbt：\{vm}")
+  let v_ghost = session_variants(-1, "score")
+  assert_true(v_ghost.contains("invalid_session_handle"), msg=v_ghost)
+  let _ = session_close(h)
+
+  // classic 槽变体：arg / arg2 / in 槽组合
+  let h2 = session_open(SEED)
+  assert_true(h2 >= 0)
+  arg_reset()
+  for c in "1 a=fill:btn:#000:#111 b=gap:btn:8:16".to_array() {
+    arg_push(c.to_int(), 1)
+  }
+  let cm_in = session_collab_merge_in(h2)
+  assert_true(cm_in.contains("\"ok\":true"), msg=cm_in)
+  arg_reset()
+  for c in "btn".to_array() {
+    arg_push(c.to_int(), 1)
+  }
+  arg2_reset()
+  for c in "fade_in".to_array() {
+    arg2_push(c.to_int(), 1)
+  }
+  let ac_in = session_animation_css_in(h2)
+  assert_true(ac_in.contains("\"ok\":true"), msg=ac_in)
+  assert_true(ac_in.contains("fade_in"), msg=ac_in)
+  arg_reset()
+  for c in "w".to_array() {
+    arg_push(c.to_int(), 1)
+  }
+  in_reset()
+  for c in "render".to_array() {
+    in_push(c.to_int(), 1)
+  }
+  let pt_in = session_protest_in(h2)
+  assert_true(pt_in.contains("\"status\":\"PASS\""), msg=pt_in)
+  arg_reset()
+  for c in "fork w v9".to_array() {
+    arg_push(c.to_int(), 1)
+  }
+  let vf_in = session_variants_in(h2)
+  assert_true(vf_in.contains("\"ok\":true"), msg=vf_in)
+  assert_true(vf_in.contains("v9"), msg=vf_in)
+  let _ = session_close(h2)
+}
+
+///|
+/// 空集合路径：variants score 在零画板会话也必须是合法 JSON 空数组。
+test "契约：variants score 零画板输出合法空 scores 数组" {
+  let h = session_open("")
+  assert_true(h >= 0, msg="空文档应可开会话")
+  let vs = session_variants(h, "score")
+  assert_true(vs.contains("\"ok\":true"), msg=vs)
+  assert_true(vs.contains("\"scores\":[]"), msg=vs)
+  let _ = session_close(h)
+}

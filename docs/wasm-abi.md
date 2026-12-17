@@ -67,7 +67,7 @@ let ptr = render_mbt_in();
 let json = read_moonstr(ptr);   // §2 判别式读取
 ```
 
-带 `_in` 后缀的入口当前 27 个，与 `wasm/moon.pkg` classic exports 段
+带 `_in` 后缀的入口当前 31 个，与 `wasm/moon.pkg` classic exports 段
 一一对应。一般槽位规则：主槽放文档级长文本，辅槽放 op/artboard 参数
 文本，三槽放 intent/value 自由文本。**特例 `session_generate_in`：
 主槽 = design spec（issue #24 必带）、辅槽 = intent、三槽 = name**——
@@ -106,6 +106,15 @@ name 是新画板名而非既有画板引用，故不走 constrain_in 的 arg=ar
 | session_critique_in | — | artboard | — | |
 | session_auto_fix_in | — | artboard | — | |
 | session_history_in | — | history line | — | |
+| session_collab_merge_in | — | collab spec（`<base_rev> <agent>=<op>[+op...] ...`） | — | 只读信封 {ok,data} |
+| session_animation_css_in | — | node_id | preset | 只读信封 {ok,data} |
+| session_protest_in | 断言脚本（`tap:x:y>board; noviol; render`） | 初始画板 | — | 只读信封 {ok,data} |
+| session_variants_in | — | variants 文本规格（fork/score/merge） | — | fork/merge 回传 canonical mbt；score 只读 |
+
+直接导出（无 `_in` 变体）补充：`session_collab_merge(handle, spec)`、
+`session_animation_presets(handle)`、`session_animation_css(handle, node_id, preset)`、
+`session_protest(handle, initial, script)`、`session_variants(handle, line)`——
+均与上表槽变体同语义、同信封。
 
 ## 6. 防漂移
 

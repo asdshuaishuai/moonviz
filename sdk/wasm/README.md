@@ -74,6 +74,10 @@ document.querySelector('#stage').innerHTML = engine.render(mbt).artboards[0].svg
 | `sessionAutoFix(h, ab)` | `{ ok, fixes, detail, mbt? }` | Auto-fix violations (commits only when violations strictly decrease); success envelope carries canonical mbt. |
 | `sessionGenerateResponsive(h, ab)` | `{ ok, variants, mbt? }` | Generate `_tablet`/`_desktop` variants; success envelope carries canonical mbt (with the new boards). |
 | `sessionTap(h, ab, x, y)` | `{ ok, changes, current, mbt? }` | Prototype runtime tap; ⚡ `set_text`/`set_state` writes through to the session doc, so the envelope carries canonical mbt. |
+| `sessionCollabMerge(h, spec)` | `{ ok, data }` | Read-only collab merge (`base_rev agent=op[+op...] ...`); conflicts + auto-resolution inside `data`. |
+| `sessionAnimationPresets(h)` / `sessionAnimationCss(h, id, preset)` | `{ ok, data }` | Animation preset list / per-node CSS `@keyframes`. |
+| `sessionProtest(h, initial, script)` | `{ ok, data }` | Prototype assertion script (`tap:x:y>board; noviol; render`). |
+| `sessionVariants(h, line)` | `{ ok, mbt? }` / `{ ok, data }` | Variant exploration (`fork <base> <names>` / `score` / `merge <src> <tgt>`); fork/merge carry canonical mbt, score is read-only. |
 | `sessionSave(h)` / `sessionOpenProjectJson(j)` | `{ ok, data }` / handle | Project-JSON snapshot round-trip (cross-process persistence). |
 | `raw` | wasm exports | Escape hatch for advanced use. |
 

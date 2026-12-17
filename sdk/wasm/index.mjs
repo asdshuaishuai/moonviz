@@ -215,6 +215,35 @@ export async function createEngine(source) {
       return JSON.parse(exports.session_query_nodes(handle, artboard));
     },
 
+    /** 多 Agent 合并（只读信封 {ok, data}；spec 与 CLI `collab-merge` 同语法）。 */
+    sessionCollabMerge(handle, spec) {
+      return JSON.parse(exports.session_collab_merge(handle, spec));
+    },
+
+    /** 动画预设清单（只读信封 {ok, data}）。 */
+    sessionAnimationPresets(handle) {
+      return JSON.parse(exports.session_animation_presets(handle));
+    },
+
+    /** 单节点动画 CSS（只读信封 {ok, data}；node_id + preset）。 */
+    sessionAnimationCss(handle, nodeId, preset) {
+      return JSON.parse(exports.session_animation_css(handle, nodeId, preset));
+    },
+
+    /** 原型测试脚本（只读信封 {ok, data}；initial 为初始画板，script 为断言 DSL）。 */
+    sessionProtest(handle, initial, script) {
+      return JSON.parse(exports.session_protest(handle, initial, script));
+    },
+
+    /**
+     * 变体探索（fork/score/merge；与 CLI `variants` 同文本规格）。
+     * fork/merge 是改文档面：成功信封带 canonical mbt（宿主应保存供下次
+     * sessionOpen 使用）；score 只读（data 为 {ok, scores}）。
+     */
+    sessionVariants(handle, line) {
+      return JSON.parse(exports.session_variants(handle, line));
+    },
+
     /** 其余 session_* 以 raw 导出直用（spec/infer/用户组件…）。改文档面（constrain/auto_fix/generate/responsive/tap/component_compile）成功信封均带 canonical mbt，宿主应保存供下次 sessionOpen 使用。 */
     raw: exports,
   };

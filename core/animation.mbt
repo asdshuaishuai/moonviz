@@ -640,11 +640,11 @@ pub fn animation_css(node_id : String, preset : String) -> String {
   }
   match clip {
     None =>
-      "{\"ok\":false,\"error\":\"unknown_preset: \{preset}（press/fade_in/slide_in_right/modal_present/shake/pop）\"}"
+      "{\"ok\":false,\"error\":\"unknown_preset: \{json_escape(preset)}（press/fade_in/slide_in_right/modal_present/shake/pop）\"}"
     Some(c) => {
       let tl = Timeline::new()
       tl.add(c)
-      "{\"ok\":true,\"node\":\"\{node_id}\",\"preset\":\"\{preset}\",\"css\":\"\{json_escape(tl.to_css())}\"}"
+      "{\"ok\":true,\"node\":\"\{json_escape(node_id)}\",\"preset\":\"\{json_escape(preset)}\",\"css\":\"\{json_escape(tl.to_css())}\"}"
     }
   }
 }
