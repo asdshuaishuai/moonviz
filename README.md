@@ -1,9 +1,9 @@
 # MoonViz — The Agent-Driven Prototype Design Engine for the AI Era
 
-## What's New in the Next Release
+## What's New in 0.2.1
 
-**dev (0.2.1-dev, unreleased) — Sketch interoperability v1 and unified device
-classes, plus the follow-up fixes from the 0.2.0 review.**
+**0.2.1 — Sketch interoperability v1 and unified device classes, plus the
+follow-up fixes from the 0.2.0 review.**
 
 - **Unified device classes (v3.2)** — standards are unified by device capability,
   not per-platform: `wear` / `mobile` / `wide` (pad / foldable) / `pc` / `web`,

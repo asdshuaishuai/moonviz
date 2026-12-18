@@ -1,8 +1,8 @@
 # MoonViz 发展路线图
 
-> 当前基线：**v0.2.0**（moonc ≥ 0.10.20 · tag engine-v0.2.0 已发布，GitHub Release 已上架） · `moon test` 全绿（默认目标 + native） · 组件目录 65×118 · 仓库 200+ commits
+> 当前基线：**v0.2.1**（moonc ≥ 0.10.20 · tag engine-v0.2.1 已挂，GitHub Release 待构建） · `moon test` 全绿（默认目标 + native） · 组件目录 65×118 · 仓库 200+ commits
 
-## dev（0.2.1-dev，未发布）
+## 0.2.1（Sketch 互操作 v1 + 统一设备类标准）
 
 0.2.0 已发布；以下能力与修复在 dev 线累积，随下一基线归档。
 
